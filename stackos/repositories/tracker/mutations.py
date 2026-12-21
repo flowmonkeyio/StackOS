@@ -155,42 +155,6 @@ _TICKET_JSON_PATCH_FIELDS = (
 )
 
 
-def _review_scope_changed(ticket: TrackerTicket, patch: dict[str, Any]) -> bool:
-    if {
-        "parent_ticket_key",
-        "dependency_keys",
-        "add_dependency_keys",
-        "remove_dependency_keys",
-    } & patch.keys():
-        return True
-    if "context_json" in patch:
-        context = ticket.context_json or {}
-        proposed = redact_secrets(_jsonable(patch["context_json"])) or {}
-        if any(
-            not json_equal(proposed.get(key), context.get(key))
-            for key in ("review_basis", "contract_revision")
-        ):
-            return True
-    return any(
-        field in patch
-        and not json_equal(
-            redact_secrets(_jsonable(patch[field]))
-            if field in _TICKET_JSON_PATCH_FIELDS
-            else _clean_text(patch[field]),
-            getattr(ticket, field),
-        )
-        for field in (
-            "title",
-            "goal",
-            "source_json",
-            "definition_of_done_json",
-            "constraints_json",
-            "expected_changes_json",
-            "allowed_paths_json",
-        )
-    )
-
-
 class TrackerMutationMixin:
     """Tracker task/ticket mutation helpers."""
 
@@ -1792,7 +1756,7 @@ class TrackerMutationMixin:
         retire_review = (
             reviewed
             and previous_review is not None
-            and _review_scope_changed(ticket, patch_json)
+            and self._review_scope_changed(ticket, patch_json)
             and (
                 "completion_evidence_json" not in patch_json
                 or json_equal(
@@ -1862,36 +1826,6 @@ class TrackerMutationMixin:
         """Validate without changing rows, timestamps, revisions or emitting events."""
         self._validate_ticket_patch_fields(patch_json)
         self._validate_workflow_mirror_ticket_patch_fields(ticket, patch_json)
-        if self._direct_write:
-            task = self._s.get(TrackerTask, ticket.task_id)
-            if task is None:
-                raise NotFoundError("ticket task not found")
-            # Assigned corrections reopen an accepted child in two operations.
-            # Preserve that route without granting a fresh claim or acceptance.
-            correcting = (ticket.status, patch_json.get("status")) in (
-                (TrackerItemStatus.COMPLETE, "in-progress"),
-                (TrackerItemStatus.IN_PROGRESS, "not-started"),
-            )
-            self._check_delivery_edit(
-                task,
-                taking_work="assignee" in patch_json or ("status" in patch_json and not correcting),
-            )
-            delivery = (task.metadata_json or {}).get("delivery")
-            if (
-                isinstance(delivery, dict)
-                and delivery.get("handoff_id")
-                and "completion_evidence_json" in patch_json
-            ):
-                evidence = redact_secrets(_jsonable(patch_json["completion_evidence_json"]))
-                proposed = (
-                    evidence.get("automatic_delivery") if isinstance(evidence, dict) else None
-                )
-                if not json_equal(
-                    proposed, (ticket.completion_evidence_json or {}).get("automatic_delivery")
-                ):
-                    raise ConflictError(
-                        "Preserve the ticket's automatic_delivery evidence when updating it."
-                    )
         for field in _TICKET_TEXT_PATCH_FIELDS + _TICKET_JSON_PATCH_FIELDS:
             if field not in patch_json:
                 continue
@@ -1924,6 +1858,45 @@ class TrackerMutationMixin:
                 ) from exc
             if field == "context_json":
                 self._validate_correction_intent(value)
+        if self._direct_write:
+            task = self._s.get(TrackerTask, ticket.task_id)
+            if task is None:
+                raise NotFoundError("ticket task not found")
+            # Assigned corrections reopen an accepted child in two operations.
+            # Preserve that route without granting a fresh claim or acceptance.
+            correcting = (ticket.status, patch_json.get("status")) in (
+                (TrackerItemStatus.COMPLETE, "in-progress"),
+                (TrackerItemStatus.IN_PROGRESS, "not-started"),
+            )
+            delivery = (task.metadata_json or {}).get("delivery")
+            # Feedback and requeue on a sibling remain available to an assigned
+            # verifier. Only the current worker owns its in-flight assignment.
+            active_child = (
+                isinstance(delivery, dict)
+                and delivery.get("ticket_key") == ticket.key
+                and reviewed_child(self._s, ticket)
+            )
+            self._check_delivery_edit(
+                task,
+                taking_work="assignee" in patch_json
+                or ("status" in patch_json and (not correcting or active_child))
+                or (active_child and self._review_scope_changed(ticket, patch_json)),
+            )
+            if (
+                isinstance(delivery, dict)
+                and delivery.get("handoff_id")
+                and "completion_evidence_json" in patch_json
+            ):
+                evidence = redact_secrets(_jsonable(patch_json["completion_evidence_json"]))
+                proposed = (
+                    evidence.get("automatic_delivery") if isinstance(evidence, dict) else None
+                )
+                if not json_equal(
+                    proposed, (ticket.completion_evidence_json or {}).get("automatic_delivery")
+                ):
+                    raise ConflictError(
+                        "Preserve the ticket's automatic_delivery evidence when updating it."
+                    )
         new_status = ticket.status
         if "status" in patch_json:
             try:
@@ -1992,6 +1965,49 @@ class TrackerMutationMixin:
                 ticket_reference_ref(reference)
         return dependency_preview
 
+    def _review_scope_changed(self, ticket: TrackerTicket, patch: dict[str, Any]) -> bool:
+        # A terminal display lane masks the declaration used to enforce gate order.
+        lane = _clean_text(patch.get("lane_key"))
+        if (
+            lane
+            and lane != "done"
+            and lane != self._workflow_gate_lane_keys([ticket]).get(ticket.id)
+        ):
+            return True
+        if {
+            "parent_ticket_key",
+            "dependency_keys",
+            "add_dependency_keys",
+            "remove_dependency_keys",
+        } & patch.keys():
+            return True
+        if "context_json" in patch:
+            context = ticket.context_json or {}
+            proposed = redact_secrets(_jsonable(patch["context_json"])) or {}
+            if any(
+                not json_equal(proposed.get(key), context.get(key))
+                for key in ("review_basis", "contract_revision")
+            ):
+                return True
+        return any(
+            field in patch
+            and not json_equal(
+                redact_secrets(_jsonable(patch[field]))
+                if field in _TICKET_JSON_PATCH_FIELDS
+                else _clean_text(patch[field]),
+                getattr(ticket, field),
+            )
+            for field in (
+                "title",
+                "goal",
+                "source_json",
+                "definition_of_done_json",
+                "constraints_json",
+                "expected_changes_json",
+                "allowed_paths_json",
+            )
+        )
+
     def _validate_ticket_completion(
         self,
         tracker: TaskTracker,
@@ -2017,7 +2033,7 @@ class TrackerMutationMixin:
         if ticket.status == TrackerItemStatus.COMPLETE:
             previous = ticket.completion_evidence_json or {}
             if (
-                _review_scope_changed(ticket, patch_json)
+                self._review_scope_changed(ticket, patch_json)
                 or not json_equal(
                     (evidence or {}).get("independent_review"), previous.get("independent_review")
                 )

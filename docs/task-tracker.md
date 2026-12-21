@@ -1343,7 +1343,9 @@ executable child, including discovery.
 
 **Automatic delivery.** The runner supplies validated delivery and review
 outcomes internally. Copying `automatic_delivery` into a public patch cannot
-authorize completion.
+authorize completion. Take over delivery before changing the active worker's
+ticket scope or criteria. An assigned verifier can still record feedback and
+requeue an accepted child through the existing correction process.
 
 **Terminal delivery.** Main checks the actual candidate, author, independent
 reviewer and supporting proof. StackOS checks the record's structure and
@@ -1418,7 +1420,7 @@ Check `valid`, apply with `dry_run=false` and confirm the status and evidence.
 
 Reopen accepted work before changing the scope or review. Keep scope and
 dependency edits separate from completion. Reopening or revising the scope,
-criteria, dependencies or review basis retires the manual approval. Refresh
+criteria, declared lane, dependencies or review basis retires the manual approval. Refresh
 the basis and obtain fresh review of the resulting candidate and contract.
 The workflow still requires integrated verification against the accepted contract.
 

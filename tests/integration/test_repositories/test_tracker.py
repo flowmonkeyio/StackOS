@@ -3660,6 +3660,16 @@ def test_tracked_child_review_gate(session, project_id):
     assert repo.update_ticket(**args, patch_json=complete).data.ticket.status.value == "complete"
 
     assert not repo.brief(**args).ticket.outcome
+    for dry in (True, False):
+        result = repo.update_ticket_list(
+            project_id=project_id,
+            dry_run=dry,
+            updates_json=[
+                {"ticket_key": "impl-a", "patch_json": {"lane_key": "verification"}},
+            ],
+        ).data
+        assert not result.valid
+        assert "reopen" in result.results[0].error
     # A completed ticket can receive annotations, but cannot lose its review
     # or silently acquire new scope while it remains complete.
     annotated = {"independent_review": review, "trace": "retained"}
@@ -3693,6 +3703,7 @@ def test_tracked_child_review_gate(session, project_id):
         {"context_json": {"review_basis": basis, "contract_revision": 3}},
         {"definition_of_done_json": ["Unreviewed"]},
         {"goal": "Different work"},
+        {"lane_key": "verification"},
     ):
         for dry in (True, False):
             with pytest.raises(
@@ -3701,6 +3712,10 @@ def test_tracked_child_review_gate(session, project_id):
             ):
                 repo.update_ticket(**args, patch_json=patch, dry_run=dry)
     assert repo.verify(**args).ready
+    # Restating the existing declaration is harmless even under the done display lane.
+    for lane in ("done", "implementation"):
+        repo.update_ticket(**args, patch_json={"lane_key": lane})
+        assert repo.verify(**args).ready
     # Agents merge full JSON fields. A read/merge on reopen must not reinstate
     # the approval, including when later rows in a batch inspect the result.
     reopen = {"status": "in-progress", "completion_evidence_json": annotated}

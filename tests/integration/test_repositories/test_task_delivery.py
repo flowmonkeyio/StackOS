@@ -34,7 +34,7 @@ from stackos.operations.tracker.write_handlers import (
     tracker_start_delivery,
     tracker_update_ticket,
 )
-from stackos.repositories.base import NotFoundError, ValidationError
+from stackos.repositories.base import ConflictError, NotFoundError, ValidationError
 from stackos.repositories.run_plans import RunPlanRepository
 from stackos.repositories.tracker import TrackerRepository
 from tests.helpers.native_task_routes import (
@@ -6761,6 +6761,23 @@ def test_verification_entry_delivers_and_reviews_children_before_verifier(
                 candidates.append(commit(tmp_path, f"implemented-{len(candidates)}"))
             else:
                 assert packet["candidate"]["commit_sha"] == candidates[-1]
+                assert packet["brief"]["ticket"]["definition_of_done_json"] == ["Verify the change"]
+                # Another writer cannot substitute work while the reviewer is
+                # checking this exact assignment.
+                with Session(session.get_bind()) as concurrent:
+                    direct = TrackerRepository.for_direct_write(concurrent, project_id)
+                    for change in (
+                        {"definition_of_done_json": ["Different criteria"]},
+                        {"status": "not-started"},
+                    ):
+                        for dry in (True, False):
+                            with pytest.raises(ConflictError, match="Take over"):
+                                direct.update_ticket(
+                                    project_id=project_id,
+                                    ticket_key=key,
+                                    dry_run=dry,
+                                    patch_json=change,
+                                )
         elif key == verifier:
             receipt = next(r for r in packet["accepted_receipts"] if r["key"] == "implementation")
             evidence = receipt["completion_evidence_json"]["automatic_delivery"]
@@ -6768,7 +6785,7 @@ def test_verification_entry_delivers_and_reviews_children_before_verifier(
             assert evidence["candidate"]["commit_sha"] == candidates[-1]
             if correction and not resumed:
                 with Session(session.get_bind()) as active:
-                    active_repo = TrackerRepository(active)
+                    active_repo = TrackerRepository.for_direct_write(active, project_id)
                     for patch in [
                         {"context_json": {"correction": "Missed caller"}},
                         {"status": "in-progress"},
