@@ -1751,8 +1751,13 @@ class TrackerMutationMixin:
         """Apply row fields to either a preview copy or the actual ticket."""
         metadata = self._ticket_metadata_after_patch(ticket, patch_json)
         now = _utcnow()
-        reviewed = reviewed_child(self._s, ticket)
+        previous_status = ticket.status
         previous_review = (ticket.completion_evidence_json or {}).get("independent_review")
+        # Older plans can supply the same receipt voluntarily. The runner
+        # recognizes it, so those receipts have the same retirement rules.
+        reviewed = reviewed_child(self._s, ticket) or (
+            previous_review is not None and accepted(ticket, ticket.completion_evidence_json)
+        )
         retire_review = (
             reviewed
             and previous_review is not None
@@ -1774,8 +1779,6 @@ class TrackerMutationMixin:
                     retire_review = True
                     ticket.outcome = None
                 if reviewed and new_status == TrackerItemStatus.COMPLETE:
-                    # A rejection from a previous attempt is not the accepted outcome.
-                    ticket.outcome = None
                     retire_review = runner_accepted
                 ticket.status = new_status
                 if new_status == TrackerItemStatus.IN_PROGRESS:
@@ -1810,6 +1813,15 @@ class TrackerMutationMixin:
             evidence = dict(ticket.completion_evidence_json)
             evidence.pop("independent_review", None)
             ticket.completion_evidence_json = evidence
+        if (
+            ticket.status == TrackerItemStatus.COMPLETE
+            and previous_status != ticket.status
+            and "outcome" not in patch_json
+            and "independent_review" in (ticket.completion_evidence_json or {})
+            and accepted(ticket, ticket.completion_evidence_json)
+        ):
+            # Do not carry a rejection into the accepted manual outcome.
+            ticket.outcome = None
         ticket.metadata_json = metadata
         return now
 

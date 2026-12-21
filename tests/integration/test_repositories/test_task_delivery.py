@@ -3198,6 +3198,7 @@ def stopped_review_fixture(
     workflow=False,
     review_status="blocked",
     delivery_role="delivery_agent",
+    require_review=True,
 ):
     """Real admission/runner, disposable Git/SQLite, controlled native edge only."""
     from hashlib import sha256
@@ -3216,7 +3217,11 @@ def stopped_review_fixture(
                 "key": "replacement-fixture",
                 "title": "Disposable replacement fixture",
                 "steps": [
-                    {"id": "verify", "title": "Verify", "policy_refs": ["require_child_review"]}
+                    {
+                        "id": "verify",
+                        "title": "Verify",
+                        "policy_refs": ["require_child_review"] if require_review else [],
+                    }
                 ],
             },
         ).data
@@ -3356,14 +3361,15 @@ def _complete_manually(repo, project_id, ticket_key, candidate, *, outcome=None)
     return review
 
 
+@pytest.mark.parametrize("require_review", [True, False])
 @pytest.mark.parametrize("outcome", ["Accepted manual correction", None])
 def test_manual_acceptance_supersedes_blocked_review_in_verifier_prompt(
-    session, project_id, tmp_path, monkeypatch, outcome
+    session, project_id, tmp_path, monkeypatch, outcome, require_review
 ):
     from stackos import task_delivery
 
     arguments, request, before, calls = stopped_review_fixture(
-        session, project_id, tmp_path, monkeypatch, workflow=True
+        session, project_id, tmp_path, monkeypatch, workflow=True, require_review=require_review
     )
     repo = TrackerRepository(session)
     assert before["automatic_delivery"]["review"]["validated_outcome"] == "blocked"
@@ -3391,6 +3397,50 @@ def test_manual_acceptance_supersedes_blocked_review_in_verifier_prompt(
     recovered = repo.brief(project_id=project_id, ticket_key="work").ticket
     assert recovered.completion_evidence_json == {**before, "independent_review": review}
     assert RunPlanRepository(session).get(arguments["run_plan_id"]).status == "completed"
+
+
+@pytest.mark.parametrize("require_review", [True, False])
+def test_requeued_native_acceptance_supersedes_manual_candidate(
+    session, project_id, tmp_path, monkeypatch, require_review
+):
+    from stackos import task_delivery
+
+    arguments, _, _, _ = stopped_review_fixture(
+        session, project_id, tmp_path, monkeypatch, workflow=True, require_review=require_review
+    )
+    repo = TrackerRepository(session)
+    old = commit(tmp_path, "manual-fix")
+    _complete_manually(repo, project_id, "work", old, outcome="Manual acceptance")
+    for status in ("in-progress", "not-started"):
+        repo.update_ticket(project_id=project_id, ticket_key="work", patch_json={"status": status})
+
+    candidates = []
+    verifier = []
+
+    def launch(_host, _directory, _instructions, prompt, _schema, **kwargs):
+        packet = json.loads(prompt)
+        if packet["workflow_step"]:
+            verifier.append(packet)
+            return AgentRunResult(0, thread_id="workflow-verifier", result=generic_result())
+        if packet["phase"] == "delivery":
+            candidates.append(commit(tmp_path, "native-fix"))
+        return AgentRunResult(
+            0,
+            thread_id=kwargs["resume_thread_id"],
+            result=generic_result(outputs={"commit_sha": candidates[-1]}),
+        )
+
+    monkeypatch.setattr(task_delivery, "run_agent", launch)
+    task_delivery.start_delivery(**arguments)
+    arguments["scheduler"].run()
+    session.expire_all()
+    ticket = repo.brief(project_id=project_id, ticket_key="work").ticket
+    assert ticket.status == "complete"
+    receipt = next(item for item in verifier[0]["accepted_receipts"] if item["key"] == "work")
+    assert candidates[0] != old
+    for evidence in (ticket.completion_evidence_json, receipt["completion_evidence_json"]):
+        assert evidence["automatic_delivery"]["candidate"]["commit_sha"] == candidates[0]
+        assert "independent_review" not in evidence
 
 
 def test_mirror_rewind_tracks_accepted_manual_candidate_not_native_history(

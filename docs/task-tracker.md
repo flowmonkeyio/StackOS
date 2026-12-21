@@ -1338,7 +1338,9 @@ Check the frozen step's `policy_refs_json` in `runPlan.getStep` (raw). With
 completion. Groups and generated step mirrors keep their own lifecycle.
 [Tracked delivery](../plugins/engineering/workflows/tracked-delivery.yaml)
 opts in on `verify-delivery` from 0.8.13. Existing plans retain their policy
-refs. Independent review remains part of the delivery method for every
+refs. When an older plan voluntarily supplies a valid review record, the
+runner uses it until reopening or a later acceptance replaces it.
+Independent review remains part of the delivery method for every
 executable child, including discovery.
 
 **Automatic delivery.** The runner supplies validated delivery and review

@@ -3774,9 +3774,15 @@ def test_review_policy_uses_frozen_step_and_distinguishes_group(session, project
     # Merely naming a step verify-delivery cannot change its stored contract.
     repo, _, _, _, _ = _workflow_graph_fixture(session, project_id, entry="verify-delivery")
     args = {"project_id": project_id, "ticket_key": "impl-a"}
-    repo.update_ticket(**args, patch_json={"status": "in-progress"})
+    # Arbitrary project evidence with a similar key stays project-owned.
+    other = {"independent_review": {"comment": "context outside the policy"}}
+    repo.update_ticket(
+        **args, patch_json={"status": "in-progress", "completion_evidence_json": other}
+    )
     repo.update_ticket(**args, patch_json={"status": "complete"})
     assert not any(c["key"] == "independent-review" for c in repo.verify(**args).checks)
+    repo.update_ticket(**args, patch_json={"status": "in-progress"})
+    assert repo.brief(**args).ticket.completion_evidence_json == other
 
 
 def test_review_policy_protects_executable_kind_and_preserves_groups(session, project_id):
