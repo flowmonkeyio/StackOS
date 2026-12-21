@@ -2812,3 +2812,110 @@ def test_doctor_installation_skips_model_catalog_probes(
     res_full = CliRunner().invoke(app, ["doctor", "--json"], catch_exceptions=False)
     assert res_full.exit_code == 0, res_full.stdout
     assert observed_include_models == [False, True]
+
+
+def test_cli_install_no_launchd_bootstrap_defers_load_and_validates_flags(
+    sandbox: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    bad = CliRunner().invoke(app, ["install", "--no-launchd-bootstrap", "--skip-doctor"])
+    assert bad.exit_code == 2
+    assert "only valid with --launchd" in (bad.stderr if hasattr(bad, "stderr") else bad.output)
+
+    settings = Settings(
+        data_dir=sandbox / ".local" / "share" / "stackos",
+        state_dir=sandbox / ".local" / "state" / "stackos",
+    )
+    plist = sandbox / "Library" / "LaunchAgents" / "com.stackos.daemon.plist"
+    plist.parent.mkdir(parents=True, exist_ok=True)
+    plist.write_text("<plist><dict>stale</dict></plist>", encoding="utf-8")
+    events: list[str] = []
+
+    monkeypatch.setattr(launchd_cli.shutil, "which", lambda _name: "/bin/launchctl")
+    monkeypatch.setattr(launchd_cli, "_launchd_domain", lambda: "gui/501")
+    monkeypatch.setattr(
+        launchd_cli, "_launchd_bootout", lambda _p: events.append("bootout") or (True, "unloaded")
+    )
+    monkeypatch.setattr(
+        launchd_cli,
+        "_launchd_bootstrap",
+        lambda _p: events.append("bootstrap") or (True, "loaded"),
+    )
+
+    ok_first, msg_first = launchd_cli._install_launchd_autostart(
+        settings,
+        home=sandbox,
+        force=True,
+        host="127.0.0.1",
+        port=5180,
+        log_level="INFO",
+        bootstrap=False,
+    )
+    assert ok_first is True
+    assert "launchd bootstrap deferred" in msg_first
+    assert events == ["bootout"]
+
+    ok_second, msg_second = launchd_cli._install_launchd_autostart(
+        settings,
+        home=sandbox,
+        force=True,
+        host="127.0.0.1",
+        port=5180,
+        log_level="INFO",
+        bootstrap=False,
+    )
+    assert ok_second is True
+    assert "already current" in msg_second and "launchd bootstrap deferred" in msg_second
+    assert events == ["bootout"]
+
+
+def test_cli_install_prepared_integrations_reconciles_mcp_and_launcher_only(
+    sandbox: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    conflict = CliRunner().invoke(
+        app,
+        ["install", "--prepared-integrations", "--mcp-only", "--skip-doctor"],
+    )
+    assert conflict.exit_code == 2
+
+    called: list[str] = []
+    monkeypatch.setattr(installer, "detect_mode", lambda: "package")
+    monkeypatch.setattr(
+        upgrade_cli,
+        "prepare_for_upgrade",
+        lambda *_a, **_k: pytest.fail("prepared-integrations must not run prepare_for_upgrade"),
+    )
+    monkeypatch.setattr(
+        migrate_module,
+        "upgrade_to_head",
+        lambda *_a, **_k: pytest.fail("prepared-integrations must not run migrations"),
+    )
+    monkeypatch.setattr(
+        installer,
+        "copy_skills",
+        lambda *_a, **_k: pytest.fail("prepared-integrations must not copy skills"),
+    )
+    monkeypatch.setattr(
+        installer,
+        "copy_plugins",
+        lambda *_a, **_k: pytest.fail("prepared-integrations must not copy plugins"),
+    )
+    monkeypatch.setattr(
+        installer,
+        "ensure_browser_launcher",
+        lambda **_k: called.append("launcher") or (True, "launcher ready"),
+    )
+    monkeypatch.setattr(
+        installer,
+        "repair_mcp_hosts",
+        lambda **_k: called.append("mcp") or (True, ["codex ok"]),
+    )
+
+    res = CliRunner().invoke(
+        app,
+        ["install", "--prepared-integrations", "--skip-doctor"],
+        catch_exceptions=False,
+    )
+    assert res.exit_code == 0, res.stdout
+    assert called == ["launcher", "mcp"]

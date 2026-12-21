@@ -109,10 +109,24 @@ def install(
             help="Only install or repair the global stackos.browser launcher.",
         ),
     ] = False,
+    prepared_integrations: Annotated[
+        bool,
+        typer.Option(
+            "--prepared-integrations",
+            help="Only reconcile MCP host registrations and the global stackos.browser launcher.",
+        ),
+    ] = False,
     launchd: Annotated[
         bool,
         typer.Option("--launchd", help="Also install the launchd plist (macOS)."),
     ] = False,
+    launchd_bootstrap: Annotated[
+        bool,
+        typer.Option(
+            "--launchd-bootstrap/--no-launchd-bootstrap",
+            help="Bootstrap the launchd job immediately when --launchd is set.",
+        ),
+    ] = True,
     force: Annotated[
         bool,
         typer.Option(
@@ -138,16 +152,25 @@ def install(
     """
     from stackos import install as installer
 
-    selectors = [skills_only, mcp_only, plugins_only, browser_launcher_only]
+    selectors = [
+        skills_only,
+        mcp_only,
+        plugins_only,
+        browser_launcher_only,
+        prepared_integrations,
+    ]
     if sum(1 for s in selectors if s) > 1:
         typer.echo(
-            "error: --skills-only, --mcp-only, --plugins-only, and --browser-launcher-only "
-            "are mutually exclusive.",
+            "error: --skills-only, --mcp-only, --plugins-only, --browser-launcher-only, "
+            "and --prepared-integrations are mutually exclusive.",
             err=True,
         )
         raise typer.Exit(code=2)
     if force and not launchd:
         typer.echo("error: --force is only valid with --launchd.", err=True)
+        raise typer.Exit(code=2)
+    if not launchd_bootstrap and not launchd:
+        typer.echo("error: --no-launchd-bootstrap is only valid with --launchd.", err=True)
         raise typer.Exit(code=2)
     supported_mcp_hosts = {
         "codex",
@@ -172,10 +195,11 @@ def install(
             err=True,
         )
         raise typer.Exit(code=2)
-    do_skills = skills_only or not (mcp_only or plugins_only or browser_launcher_only)
-    do_mcp = mcp_only or not (skills_only or plugins_only or browser_launcher_only)
-    do_plugins = plugins_only or not (skills_only or mcp_only or browser_launcher_only)
-    do_browser_launcher = browser_launcher_only or not (skills_only or mcp_only or plugins_only)
+    any_selector = any(selectors)
+    do_skills = skills_only or not any_selector
+    do_mcp = mcp_only or prepared_integrations or not any_selector
+    do_plugins = plugins_only or not any_selector
+    do_browser_launcher = browser_launcher_only or prepared_integrations or not any_selector
 
     mode = installer.detect_mode()
     typer.echo(f"==> Install mode: {mode}")
@@ -207,7 +231,7 @@ def install(
     ensure_token(settings.token_path)
     typer.echo(f"==> Bootstrap state ready: {settings.state_dir}")
 
-    if not (skills_only or mcp_only or plugins_only or browser_launcher_only):
+    if not any_selector:
         from stackos.db.migrate import upgrade_to_head
 
         migration_result = upgrade_to_head(settings)
@@ -257,6 +281,7 @@ def install(
             raise typer.Exit(code=1)
 
     if launchd:
+        bootstrap_kwargs: dict[str, bool] = {} if launchd_bootstrap else {"bootstrap": False}
         ok, message = launchd_service._install_launchd_autostart(
             settings,
             home=_doctor_home(),
@@ -264,6 +289,7 @@ def install(
             host=settings.host,
             port=settings.port,
             log_level=settings.log_level,
+            **bootstrap_kwargs,
         )
         if not ok:
             typer.echo(f"==> launchd autostart failed: {message}", err=True)

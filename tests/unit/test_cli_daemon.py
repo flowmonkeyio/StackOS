@@ -257,16 +257,101 @@ def test_discover_daemon_processes_removes_stale_pid_file(
 
 def test_wait_for_daemon_uses_health_endpoint(monkeypatch: pytest.MonkeyPatch) -> None:
     calls: list[tuple[str, int, float]] = []
+    sleeps: list[float] = []
 
     def fake_health(host: str, port: int, *, timeout: float) -> bool:
         calls.append((host, port, timeout))
-        return len(calls) == 2
+        return len(calls) == 4
 
     monkeypatch.setattr(daemon_processes, "_daemon_health_ok", fake_health)
-    monkeypatch.setattr(daemon_processes.time, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(daemon_processes.time, "sleep", lambda seconds: sleeps.append(seconds))
 
-    assert daemon_processes._wait_for_daemon("127.0.0.1", 5180, timeout=1.0) is True
-    assert calls == [("127.0.0.1", 5180, 0.25), ("127.0.0.1", 5180, 0.25)]
+    assert daemon_processes._wait_for_daemon("127.0.0.1", 5180, timeout=5.0) is True
+    assert len(calls) == 4
+    assert all(host == "127.0.0.1" and port == 5180 and 0.25 < t <= 2.0 for host, port, t in calls)
+    assert [round(s, 2) for s in sleeps] == [0.05, 0.10, 0.20]
+
+
+def test_wait_for_daemon_succeeds_when_health_response_exceeds_250ms(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import urllib.request
+
+    observed_timeouts: list[float] = []
+
+    class _SlowHealthyResponse:
+        status = 200
+
+        def __enter__(self) -> _SlowHealthyResponse:
+            return self
+
+        def __exit__(self, *_exc: object) -> None:
+            return None
+
+    def fake_urlopen(_req: object, timeout: float = 0.25) -> _SlowHealthyResponse:
+        observed_timeouts.append(timeout)
+        if timeout <= 0.30:
+            raise TimeoutError("health took 350ms")
+        return _SlowHealthyResponse()
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+
+    outcome = daemon_processes._wait_for_daemon_with_diagnostics("127.0.0.1", 5180, timeout=2.0)
+    assert outcome.ok is True
+    assert outcome.attempts == 1
+    assert observed_timeouts and observed_timeouts[0] >= 1.5
+
+
+def test_spawn_detached_daemon_fails_fast_when_child_exits_immediately(
+    sandbox: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import time as real_time
+
+    settings = Settings(
+        data_dir=sandbox / ".local" / "share" / "stackos",
+        state_dir=sandbox / ".local" / "state" / "stackos",
+    )
+    settings.ensure_dirs()
+    polls = 0
+
+    class _CrashingChild:
+        pid = 98765
+
+        def poll(self) -> int | None:
+            nonlocal polls
+            polls += 1
+            return 3 if polls >= 1 else None
+
+    monkeypatch.setattr(daemon_processes, "_tcp_can_connect", lambda *_a, **_k: False)
+    monkeypatch.setattr(
+        daemon_processes,
+        "_probe_daemon_health",
+        lambda *_a, **_k: daemon_processes._HealthProbeOutcome(
+            ok=False,
+            category="port_unreachable",
+        ),
+    )
+    monkeypatch.setattr(
+        daemon_processes.subprocess,
+        "Popen",
+        lambda *_a, **_k: _CrashingChild(),
+    )
+
+    t0 = real_time.monotonic()
+    ok, msg = daemon_processes._spawn_detached_daemon(
+        settings,
+        "127.0.0.1",
+        5180,
+        log_level="INFO",
+        log_path=settings.log_path,
+        cwd=sandbox,
+        ready_timeout=20.0,
+    )
+    elapsed = real_time.monotonic() - t0
+    assert ok is False
+    assert "daemon exited with code 3" in msg
+    assert elapsed < 1.0
 
 
 def test_mcp_bridge_workspace_hints_rejects_filesystem_root(
@@ -919,3 +1004,123 @@ def test_cli_restart_refuses_non_stackos_listener(
 
     assert result.exit_code == 1
     assert "non-StackOS process pid(s): 999" in result.stderr
+
+
+def test_launchd_runtime_summary_sanitizes_private_paths_and_env() -> None:
+    raw = """
+gui/501/com.stackos.daemon = {
+    active count = 0
+    path = /Users/private-engineer/Library/LaunchAgents/com.stackos.daemon.plist
+    type = LaunchAgent
+    state = spawn scheduled
+    program = /Applications/StackOS.app/Contents/Resources/stackos/.venv/bin/python
+    arguments = {
+        /Applications/StackOS.app/Contents/Resources/stackos/.venv/bin/python
+        -m
+        stackos
+        serve
+    }
+    environment = {
+        HOME => /Users/private-engineer
+        SECRET_MARKER => super-secret-value
+    }
+    runs = 2
+    pid = 84059
+    last exit code = 3
+}
+"""
+    summary = launchd_cli._launchd_runtime_summary(raw)
+    assert summary == {
+        "loaded": True,
+        "state": "spawn scheduled",
+        "pid": 84059,
+        "runs": 2,
+        "last_exit_code": "3",
+    }
+    rendered = str(summary)
+    assert "private-engineer" not in rendered
+    assert "super-secret-value" not in rendered
+
+
+@pytest.mark.parametrize(
+    ("mode", "expected_fragment"),
+    [
+        ("crash", "daemon exited before becoming ready"),
+        ("port_closed", "port 127.0.0.1:5180 not yet listening"),
+        ("probe_timeout", "port 127.0.0.1:5180 listening, health probe timed out"),
+    ],
+)
+def test_cli_restart_launchd_diagnostics_and_fenced_upgrade_guidance(
+    sandbox: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    mode: str,
+    expected_fragment: str,
+) -> None:
+    _write_launchd_plist(sandbox, Settings())
+    monkeypatch.setattr(
+        upgrade_cli,
+        "prepare_for_upgrade",
+        lambda *_a, **_k: {
+            "status": "quiesced",
+            "fenced": True,
+            "upgrade_id": "upgrade-fenced-123",
+        },
+    )
+    monkeypatch.setattr(launchd_cli, "_launchd_loaded", lambda: (False, "not loaded"))
+    monkeypatch.setattr(launchd_cli, "_launchd_bootstrap", lambda _p: (True, "launchd job loaded"))
+    monkeypatch.setattr(daemon_processes, "_discover_daemon_processes", lambda *_a: ([], []))
+    monkeypatch.setattr(daemon_processes, "_tcp_can_connect", lambda *_a, **_k: False)
+    monkeypatch.setattr(daemon_processes.time, "sleep", lambda _s: None)
+
+    if mode == "crash":
+        monkeypatch.setattr(
+            launchd_cli,
+            "_launchd_runtime_summary",
+            lambda *_a, **_k: {
+                "loaded": True,
+                "state": "spawn scheduled",
+                "pid": None,
+                "runs": 1,
+                "last_exit_code": "3",
+            },
+        )
+        monkeypatch.setattr(
+            daemon_processes,
+            "_probe_daemon_health",
+            lambda *_a, **_k: daemon_processes._HealthProbeOutcome(
+                ok=False,
+                category="port_unreachable",
+            ),
+        )
+    else:
+        cat = "port_unreachable" if mode == "port_closed" else "health_timeout"
+        monkeypatch.setattr(
+            launchd_cli,
+            "_launchd_runtime_summary",
+            lambda *_a, **_k: {
+                "loaded": True,
+                "state": "running",
+                "pid": 84059,
+                "runs": 1,
+                "last_exit_code": "(never exited)",
+            },
+        )
+        monkeypatch.setattr(
+            daemon_processes,
+            "_wait_for_daemon_with_diagnostics",
+            lambda *_a, **_k: daemon_processes._WaitReadinessOutcome(
+                ok=False,
+                attempts=5,
+                elapsed_ms=500.0,
+                last_category=cat,  # type: ignore[arg-type]
+            ),
+        )
+
+    result = CliRunner().invoke(app, ["restart", "--timeout", "0.4"])
+    assert result.exit_code == 1
+    assert expected_fragment in result.stderr
+    if mode == "crash":
+        assert "last_exit_code=3" in result.stderr
+    else:
+        assert "state=running, pid=84059, runs=1" in result.stderr
+    assert "stackos finish-upgrade --upgrade-id upgrade-fenced-123" in result.stderr

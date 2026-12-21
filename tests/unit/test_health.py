@@ -189,3 +189,42 @@ def test_openapi_exposes_ui_critical_contract_paths(client: TestClient) -> None:
     assert "get" in paths["/api/v1/projects/{project_id}/workflow-templates"]
     assert "get" in paths["/api/v1/projects/{project_id}/run-plans"]
     assert "get" in paths["/api/v1/run-plans/{run_plan_id}"]
+
+
+def test_get_health_runs_db_check_off_event_loop_thread(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """GET /api/v1/health must offload synchronous SQLite SELECT 1 via run_in_threadpool."""
+    import asyncio
+    import threading
+    from types import SimpleNamespace
+
+    import stackos.api.health as health_api
+
+    observed_threads: list[int] = []
+
+    def fake_check_db(_engine: object) -> str:
+        observed_threads.append(threading.get_ident())
+        return "ok"
+
+    monkeypatch.setattr(health_api, "_check_db", fake_check_db)
+    fake_request = SimpleNamespace(
+        app=SimpleNamespace(
+            state=SimpleNamespace(
+                started_at=0.0,
+                engine=object(),
+                scheduler_running=True,
+            )
+        )
+    )
+
+    async def invoke() -> tuple[int, health_api.HealthResponse]:
+        loop_thread = threading.get_ident()
+        res = await health_api.get_health(fake_request)  # type: ignore[arg-type]
+        return loop_thread, res
+
+    loop_tid, response = asyncio.run(invoke())
+    assert response.db_status == "ok"
+    assert response.scheduler_running is True
+    assert len(observed_threads) == 1
+    assert observed_threads[0] != loop_tid

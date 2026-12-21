@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import plistlib
+import re
 import shutil
 import subprocess
 import time
@@ -73,6 +74,50 @@ def _launchd_loaded() -> tuple[bool, str]:
     except RuntimeError as exc:
         return False, str(exc)
     return _launchctl(["print", service])
+
+
+_LAUNCHD_STATE_RE = re.compile(r"^\s*state = ([A-Za-z0-9_ -]+?)\s*$")
+_LAUNCHD_PID_RE = re.compile(r"^\s*pid = (\d+)\s*$")
+_LAUNCHD_RUNS_RE = re.compile(r"^\s*runs = (\d+)\s*$")
+_LAUNCHD_EXIT_RE = re.compile(r"^\s*last exit code = ([A-Za-z0-9_() -]+?)\s*$")
+
+
+def _launchd_runtime_summary(
+    raw_output: str | None = None,
+) -> dict[str, bool | int | str | None]:
+    """Extract only sanitized runtime fields (state, pid, runs, last_exit_code)."""
+    if raw_output is None:
+        loaded, message = _launchd_loaded()
+        if not loaded:
+            return {
+                "loaded": False,
+                "state": None,
+                "pid": None,
+                "runs": None,
+                "last_exit_code": None,
+            }
+        raw_output = message
+
+    state: str | None = None
+    pid: int | None = None
+    runs: int | None = None
+    last_exit_code: str | None = None
+    for line in raw_output.splitlines():
+        if state is None and (match := _LAUNCHD_STATE_RE.match(line)):
+            state = match.group(1)
+        elif pid is None and (match := _LAUNCHD_PID_RE.match(line)):
+            pid = int(match.group(1))
+        elif runs is None and (match := _LAUNCHD_RUNS_RE.match(line)):
+            runs = int(match.group(1))
+        elif last_exit_code is None and (match := _LAUNCHD_EXIT_RE.match(line)):
+            last_exit_code = match.group(1)
+    return {
+        "loaded": True,
+        "state": state,
+        "pid": pid,
+        "runs": runs,
+        "last_exit_code": last_exit_code,
+    }
 
 
 def _launchd_bootout(
@@ -331,6 +376,7 @@ def _install_launchd_autostart(
     host: str,
     port: int,
     log_level: str,
+    bootstrap: bool = True,
 ) -> tuple[bool, str]:
     if shutil.which("launchctl") is None:
         return False, "launchctl is not on PATH; launchd autostart requires macOS."
@@ -351,6 +397,11 @@ def _install_launchd_autostart(
     )
 
     if plist_path.exists() and plist_path.read_bytes() == content:
+        if not bootstrap:
+            return (
+                True,
+                f"launchd plist already current at {plist_path}; launchd bootstrap deferred",
+            )
         ok, message = _launchd_bootstrap(plist_path)
         if not ok:
             return (
@@ -374,6 +425,9 @@ def _install_launchd_autostart(
     tmp_path = plist_path.with_name(f".{plist_path.name}.tmp")
     tmp_path.write_bytes(content)
     os.replace(tmp_path, plist_path)
+
+    if not bootstrap:
+        return True, f"installed launchd plist at {plist_path}; launchd bootstrap deferred"
 
     ok, message = _launchd_bootstrap(plist_path)
     if not ok:
@@ -403,6 +457,7 @@ __all__ = [
     "_launchd_loaded",
     "_launchd_plist_content",
     "_launchd_plist_path",
+    "_launchd_runtime_summary",
     "_launchd_service",
     "_loaded_launchd_plist",
     "_uninstall_launchd_autostart",

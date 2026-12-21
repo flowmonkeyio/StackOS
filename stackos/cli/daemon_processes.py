@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import os
 import shutil
 import signal
@@ -9,11 +10,53 @@ import socket
 import subprocess
 import sys
 import time
+from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
 from stackos.config import Settings
 
 from .constants import _LOOPBACK_HOSTS
+
+ProbeCategory = Literal[
+    "ok",
+    "port_unreachable",
+    "health_timeout",
+    "http_status",
+    "probe_error",
+]
+
+_WAIT_POLL_BACKOFF_SECONDS: tuple[float, ...] = (0.05, 0.10, 0.20)
+_MIN_PROBE_TIMEOUT_SECONDS = 0.25
+_MAX_PROBE_TIMEOUT_SECONDS = 2.0
+_UNREACHABLE_ERRNOS = frozenset(
+    {
+        errno.ECONNREFUSED,
+        errno.EADDRNOTAVAIL,
+        errno.ENETUNREACH,
+        errno.EHOSTUNREACH,
+    }
+)
+
+
+@dataclass(frozen=True)
+class _HealthProbeOutcome:
+    ok: bool
+    category: ProbeCategory
+    status_code: int | None = None
+    duration_ms: float = 0.0
+
+
+@dataclass(frozen=True)
+class _WaitReadinessOutcome:
+    ok: bool
+    attempts: int
+    elapsed_ms: float
+    last_category: ProbeCategory
+    last_status_code: int | None = None
+    last_probe_ms: float = 0.0
+    early_exit_reason: str | None = None
 
 
 def _tcp_can_connect(host: str, port: int, timeout: float = 0.5) -> bool:
@@ -36,26 +79,185 @@ def _is_loopback_host(host: str) -> bool:
         return False
 
 
-def _wait_for_daemon(host: str, port: int, *, timeout: float = 20.0) -> bool:
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if _daemon_health_ok(host, port, timeout=0.25):
-            return True
-        time.sleep(0.2)
-    return _daemon_health_ok(host, port, timeout=0.25)
+def _probe_daemon_health(host: str, port: int, *, timeout: float = 0.5) -> _HealthProbeOutcome:
+    """Probe the unauthenticated health endpoint and classify failure mode."""
+    from urllib.error import HTTPError, URLError
+    from urllib.request import Request, urlopen
+
+    t0 = time.monotonic()
+    request = Request(f"http://{host}:{port}/api/v1/health", method="GET")
+    try:
+        with urlopen(request, timeout=timeout) as response:
+            dt = round((time.monotonic() - t0) * 1000, 2)
+            if 200 <= response.status < 300:
+                return _HealthProbeOutcome(
+                    ok=True,
+                    category="ok",
+                    status_code=response.status,
+                    duration_ms=dt,
+                )
+            return _HealthProbeOutcome(
+                ok=False,
+                category="http_status",
+                status_code=response.status,
+                duration_ms=dt,
+            )
+    except HTTPError as exc:
+        return _HealthProbeOutcome(
+            ok=False,
+            category="http_status",
+            status_code=exc.code,
+            duration_ms=round((time.monotonic() - t0) * 1000, 2),
+        )
+    except TimeoutError:
+        return _HealthProbeOutcome(
+            ok=False,
+            category="health_timeout",
+            duration_ms=round((time.monotonic() - t0) * 1000, 2),
+        )
+    except URLError as exc:
+        dt = round((time.monotonic() - t0) * 1000, 2)
+        reason = exc.reason
+        if isinstance(reason, TimeoutError):
+            return _HealthProbeOutcome(ok=False, category="health_timeout", duration_ms=dt)
+        if isinstance(reason, ConnectionRefusedError) or (
+            isinstance(reason, OSError) and reason.errno in _UNREACHABLE_ERRNOS
+        ):
+            return _HealthProbeOutcome(ok=False, category="port_unreachable", duration_ms=dt)
+        return _HealthProbeOutcome(ok=False, category="probe_error", duration_ms=dt)
+    except ConnectionRefusedError:
+        return _HealthProbeOutcome(
+            ok=False,
+            category="port_unreachable",
+            duration_ms=round((time.monotonic() - t0) * 1000, 2),
+        )
+    except OSError as exc:
+        dt = round((time.monotonic() - t0) * 1000, 2)
+        if exc.errno in _UNREACHABLE_ERRNOS:
+            return _HealthProbeOutcome(ok=False, category="port_unreachable", duration_ms=dt)
+        return _HealthProbeOutcome(ok=False, category="probe_error", duration_ms=dt)
 
 
 def _daemon_health_ok(host: str, port: int, *, timeout: float = 0.5) -> bool:
     """Return True iff the daemon's unauthenticated health endpoint is ready."""
-    from urllib.error import HTTPError, URLError
-    from urllib.request import Request, urlopen
+    return _probe_daemon_health(host, port, timeout=timeout).ok
 
-    request = Request(f"http://{host}:{port}/api/v1/health", method="GET")
-    try:
-        with urlopen(request, timeout=timeout) as response:
-            return 200 <= response.status < 300
-    except (HTTPError, OSError, URLError, TimeoutError):
-        return False
+
+_DEFAULT_DAEMON_HEALTH_OK = _daemon_health_ok
+
+
+def _describe_readiness_failure(
+    outcome: _WaitReadinessOutcome,
+    *,
+    host: str,
+    port: int,
+) -> str:
+    """Render a sanitized diagnostic describing the final readiness probe state."""
+    if outcome.last_category == "port_unreachable":
+        return f"port {host}:{port} not yet listening"
+    if outcome.last_category == "health_timeout":
+        return f"port {host}:{port} listening, health probe timed out"
+    if outcome.last_category == "http_status" and outcome.last_status_code is not None:
+        return f"health endpoint on {host}:{port} returned HTTP {outcome.last_status_code}"
+    return f"health probe failed on {host}:{port}"
+
+
+def _wait_for_daemon_with_diagnostics(
+    host: str,
+    port: int,
+    *,
+    timeout: float = 20.0,
+    abort_check: Callable[[], str | None] | None = None,
+) -> _WaitReadinessOutcome:
+    """Poll daemon health with fast backoff, adaptive probe timeouts, and early-exit checks."""
+    if _wait_for_daemon is not _DEFAULT_WAIT_FOR_DAEMON:
+        t0 = time.monotonic()
+        ok = _wait_for_daemon(host, port, timeout=timeout)
+        return _WaitReadinessOutcome(
+            ok=ok,
+            attempts=1,
+            elapsed_ms=round((time.monotonic() - t0) * 1000, 2),
+            last_category="ok" if ok else "port_unreachable",
+            last_status_code=200 if ok else None,
+        )
+
+    started_at = time.monotonic()
+    deadline = started_at + max(0.0, timeout)
+    attempts = 0
+    last = _HealthProbeOutcome(ok=False, category="port_unreachable")
+
+    def _run_probe(probe_timeout: float) -> _HealthProbeOutcome:
+        if _daemon_health_ok is not _DEFAULT_DAEMON_HEALTH_OK:
+            t_probe = time.monotonic()
+            ok = _daemon_health_ok(host, port, timeout=probe_timeout)
+            return _HealthProbeOutcome(
+                ok=ok,
+                category="ok" if ok else "port_unreachable",
+                status_code=200 if ok else None,
+                duration_ms=round((time.monotonic() - t_probe) * 1000, 2),
+            )
+        return _probe_daemon_health(host, port, timeout=probe_timeout)
+
+    while True:
+        remaining = deadline - time.monotonic()
+        probe_timeout = min(
+            _MAX_PROBE_TIMEOUT_SECONDS,
+            max(_MIN_PROBE_TIMEOUT_SECONDS, remaining),
+        )
+        attempts += 1
+        last = _run_probe(probe_timeout)
+        if last.ok:
+            return _WaitReadinessOutcome(
+                ok=True,
+                attempts=attempts,
+                elapsed_ms=round((time.monotonic() - started_at) * 1000, 2),
+                last_category="ok",
+                last_status_code=last.status_code,
+                last_probe_ms=last.duration_ms,
+            )
+        if abort_check is not None and (reason := abort_check()):
+            final_check = _run_probe(_MIN_PROBE_TIMEOUT_SECONDS)
+            if final_check.ok:
+                return _WaitReadinessOutcome(
+                    ok=True,
+                    attempts=attempts + 1,
+                    elapsed_ms=round((time.monotonic() - started_at) * 1000, 2),
+                    last_category="ok",
+                    last_status_code=final_check.status_code,
+                    last_probe_ms=final_check.duration_ms,
+                )
+            return _WaitReadinessOutcome(
+                ok=False,
+                attempts=attempts,
+                elapsed_ms=round((time.monotonic() - started_at) * 1000, 2),
+                last_category=last.category,
+                last_status_code=last.status_code,
+                last_probe_ms=last.duration_ms,
+                early_exit_reason=reason,
+            )
+        now = time.monotonic()
+        if now >= deadline:
+            break
+        backoff = _WAIT_POLL_BACKOFF_SECONDS[min(attempts - 1, len(_WAIT_POLL_BACKOFF_SECONDS) - 1)]
+        sleep_for = min(backoff, max(0.0, deadline - now))
+        if sleep_for > 0:
+            time.sleep(sleep_for)
+
+    return _WaitReadinessOutcome(
+        ok=False,
+        attempts=attempts,
+        elapsed_ms=round((time.monotonic() - started_at) * 1000, 2),
+        last_category=last.category,
+        last_status_code=last.status_code,
+        last_probe_ms=last.duration_ms,
+    )
+
+
+def _wait_for_daemon(host: str, port: int, *, timeout: float = 20.0) -> bool:
+    return _wait_for_daemon_with_diagnostics(host, port, timeout=timeout).ok
+
+
+_DEFAULT_WAIT_FOR_DAEMON = _wait_for_daemon
 
 
 def _daemon_args(host: str, port: int, log_level: str) -> list[str]:
@@ -109,11 +311,20 @@ def _spawn_detached_daemon(
     except OSError as exc:
         return False, f"failed to spawn daemon: {exc}; log={log_path}"
 
-    if _wait_for_daemon(host, port, timeout=ready_timeout):
+    outcome = _wait_for_daemon_with_diagnostics(
+        host,
+        port,
+        timeout=ready_timeout,
+        abort_check=lambda: (
+            f"daemon exited with code {rc}" if (rc := process.poll()) is not None else None
+        ),
+    )
+    if outcome.ok:
         return True, f"started daemon pid={process.pid}; url=http://{host}:{port}; log={log_path}"
     exit_code = process.poll()
     if exit_code is None:
-        return False, f"daemon did not become ready on {host}:{port}; log={log_path}"
+        detail = _describe_readiness_failure(outcome, host=host, port=port)
+        return False, f"daemon did not become ready on {host}:{port} ({detail}); log={log_path}"
     return False, f"daemon exited with code {exit_code}; log={log_path}"
 
 

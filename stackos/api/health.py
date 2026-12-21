@@ -13,6 +13,7 @@ import time
 from typing import Literal
 
 from fastapi import APIRouter, Request
+from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
@@ -59,10 +60,11 @@ async def get_health(request: Request) -> HealthResponse:
     started_at: float = getattr(state, "started_at", time.monotonic())
     engine: Engine | None = getattr(state, "engine", None)
     scheduler_running: bool = getattr(state, "scheduler_running", False)
+    db_status = await run_in_threadpool(_check_db, engine)
 
     return HealthResponse(
         daemon_uptime_s=round(time.monotonic() - started_at, 3),
-        db_status=_check_db(engine),
+        db_status=db_status,
         scheduler_running=scheduler_running,
         version=__version__,
         milestone=__milestone__,

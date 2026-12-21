@@ -558,17 +558,100 @@ def restart(
         if not restart_via_launchd:
             typer.echo("restart: no running daemon found")
 
+    def _emit_fenced_upgrade_hint() -> None:
+        if (
+            maintenance
+            and maintenance.get("fenced")
+            and (upgrade_id := maintenance.get("upgrade_id"))
+        ):
+            typer.echo(
+                f"restart: managed upgrade {upgrade_id} remains fenced; once the daemon is "
+                f"healthy, run `stackos finish-upgrade --upgrade-id {upgrade_id}` instead of "
+                "deleting state.",
+                err=True,
+            )
+
     if restart_via_launchd:
         assert launchd_plist is not None
         ok, message = launchd._launchd_bootstrap(launchd_plist)
         if not ok:
             typer.echo(f"restart: launchd bootstrap failed: {message}", err=True)
+            _emit_fenced_upgrade_hint()
             raise typer.Exit(code=1)
-        if not daemon_processes._wait_for_daemon(daemon_host, daemon_port, timeout=timeout):
-            typer.echo(
-                f"restart: launchd job loaded but daemon did not become ready; {message}",
-                err=True,
-            )
+
+        probe_checks = 0
+
+        def _check_launchd_early_exit() -> str | None:
+            nonlocal probe_checks
+            probe_checks += 1
+            if probe_checks < 2 and probe_checks % 2 != 0:
+                return None
+            summary = launchd._launchd_runtime_summary()
+            if not summary.get("loaded"):
+                return None
+            state = summary.get("state")
+            runs = summary.get("runs")
+            last_exit = summary.get("last_exit_code")
+            if (
+                state != "running"
+                and isinstance(runs, int)
+                and runs >= 1
+                and last_exit not in (None, "0", "(never exited)")
+                and not daemon_processes._tcp_can_connect(daemon_host, daemon_port, timeout=0.1)
+            ):
+                return (
+                    f"launchd job exited before readiness (state={state or 'exited'}, "
+                    f"last_exit_code={last_exit}, runs={runs})"
+                )
+            return None
+
+        outcome = daemon_processes._wait_for_daemon_with_diagnostics(
+            daemon_host,
+            daemon_port,
+            timeout=timeout,
+            abort_check=_check_launchd_early_exit,
+        )
+        if not outcome.ok:
+            if outcome.early_exit_reason:
+                typer.echo(
+                    f"restart: launchd job loaded but daemon exited before becoming ready; "
+                    f"{outcome.early_exit_reason}",
+                    err=True,
+                )
+            else:
+                summary = launchd._launchd_runtime_summary()
+                if (
+                    summary.get("loaded")
+                    and summary.get("state") != "running"
+                    and summary.get("last_exit_code") not in (None, "0", "(never exited)")
+                ):
+                    typer.echo(
+                        "restart: launchd job loaded but daemon exited before becoming ready; "
+                        f"launchd job exited before readiness "
+                        f"(state={summary.get('state') or 'exited'}, "
+                        f"last_exit_code={summary.get('last_exit_code')}, "
+                        f"runs={summary.get('runs')})",
+                        err=True,
+                    )
+                else:
+                    probe_detail = daemon_processes._describe_readiness_failure(
+                        outcome,
+                        host=daemon_host,
+                        port=daemon_port,
+                    )
+                    ld_parts: list[str] = []
+                    if summary.get("loaded"):
+                        for key in ("state", "pid", "runs", "last_exit_code"):
+                            val = summary.get(key)
+                            if val is not None:
+                                ld_parts.append(f"{key}={val}")
+                    ld_suffix = f" ({', '.join(ld_parts)})" if ld_parts else ""
+                    typer.echo(
+                        f"restart: launchd job loaded but daemon did not become ready "
+                        f"({probe_detail}){ld_suffix}; {message}",
+                        err=True,
+                    )
+            _emit_fenced_upgrade_hint()
             raise typer.Exit(code=1)
         typer.echo(f"restart: {message}; url=http://{daemon_host}:{daemon_port}")
         if maintenance and maintenance.get("fenced"):
@@ -586,6 +669,7 @@ def restart(
     )
     if not ok:
         typer.echo(f"restart: {message}", err=True)
+        _emit_fenced_upgrade_hint()
         raise typer.Exit(code=1)
     typer.echo(f"restart: {message}")
     if maintenance and maintenance.get("fenced"):
@@ -671,11 +755,13 @@ def autostart_status(
     home = _doctor_home()
     plist_path = launchd._launchd_plist_path(home)
     loaded, message = launchd._launchd_loaded()
+    runtime_summary = launchd._launchd_runtime_summary(message) if loaded else None
     payload = {
         "plist_path": str(plist_path),
         "plist_present": plist_path.exists(),
         "launchd_loaded": loaded,
         "launchctl_message": message,
+        "runtime_summary": runtime_summary,
     }
     if json_output:
         typer.echo(json.dumps(payload, sort_keys=True))
