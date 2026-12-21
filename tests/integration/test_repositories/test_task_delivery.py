@@ -2700,6 +2700,7 @@ def test_taskwide_nested_fork_join_and_frozen_mirrors(
                 {
                     "id": "gather",
                     "title": "Gather",
+                    "policy_refs": ["require_child_review"],
                     "instructions": ["Frozen instruction"],
                     "input_refs": ["dataset"],
                 },
@@ -2749,6 +2750,7 @@ def test_taskwide_nested_fork_join_and_frozen_mirrors(
             key=key,
             title=key,
             kind=kind,
+            definition_of_done_json=[f"Verify {key}"] if kind == "ticket" else [],
             parent_ticket_key=None if key == "join" and bound_only_join else parent,
             dependency_keys=dependencies,
             run_plan_id=plan.id,
@@ -2820,7 +2822,8 @@ def test_taskwide_nested_fork_join_and_frozen_mirrors(
     scheduler.run()
     session.expire_all()
     snapshot = repo.get(project_id=project_id, task_key=f"workflow-{plan.id}")
-    assert snapshot.tasks[0].metadata_json["delivery"]["status"] == "complete"
+    delivery = snapshot.tasks[0].metadata_json["delivery"]
+    assert delivery["status"] == "complete", delivery.get("reason")
     assert all(t.status == "complete" for t in snapshot.tickets)
     assert [c[0] for c in calls] == [
         "left",
@@ -3212,7 +3215,9 @@ def stopped_review_fixture(
                 "schema_version": "stackos.run-plan.v1",
                 "key": "replacement-fixture",
                 "title": "Disposable replacement fixture",
-                "steps": [{"id": "verify", "title": "Verify"}],
+                "steps": [
+                    {"id": "verify", "title": "Verify", "policy_refs": ["require_child_review"]}
+                ],
             },
         ).data
         started = plans.start(plan.id, project_id=project_id)
@@ -3224,6 +3229,7 @@ def stopped_review_fixture(
             "run_plan_step_id": step.id,
             "parent_ticket_key": f"{task_key}-verify",
             "dependency_keys": [f"{task_key}-verify"],
+            "definition_of_done_json": ["Verify work"],
         }
     else:
         repo.create_task(project_id=project_id, key=task_key, title="Replace reviewer")
@@ -3246,13 +3252,14 @@ def stopped_review_fixture(
             "review_agent": {"name": "reviewer", "instructions": "Independently verify"},
         },
     )
-    repo.update_ticket(
-        project_id=project_id,
-        ticket_key="work",
-        patch_json={
-            "completion_evidence_json": {"automatic_delivery": {"repair_count": repair_count}}
-        },
-    )
+    if not workflow:
+        repo.update_ticket(
+            project_id=project_id,
+            ticket_key="work",
+            patch_json={
+                "completion_evidence_json": {"automatic_delivery": {"repair_count": repair_count}}
+            },
+        )
     calls = []
 
     def launch(_host, directory, _instructions, prompt, _schema, **kwargs):
@@ -3308,13 +3315,138 @@ def stopped_review_fixture(
     return arguments, request, before, calls
 
 
+def _complete_manually(repo, project_id, ticket_key, candidate, *, outcome=None):
+    args = {"project_id": project_id, "ticket_key": ticket_key}
+    ticket = repo.brief(**args).ticket
+    basis = {"candidate_revision": candidate, "contract_revision": "2", "author": "builder"}
+    repo.update_ticket(
+        **args,
+        patch_json={
+            "blocker_reason": None,
+            "context_json": {**(ticket.context_json or {}), "review_basis": basis},
+        },
+    )
+    review = {
+        "decision": "approved",
+        "reviewer": "independent",
+        "basis": basis,
+        "ticket_key": ticket_key,
+        "checks": [
+            {
+                "criterion": criterion,
+                "executed": True,
+                "status": "passed",
+                "environment": "fixture",
+                "evidence_refs": ["proof.txt"],
+            }
+            for criterion in ticket.definition_of_done_json
+        ],
+    }
+    repo.update_ticket(
+        **args,
+        patch_json={
+            "status": "complete",
+            **({"outcome": outcome} if outcome else {}),
+            "completion_evidence_json": {
+                **ticket.completion_evidence_json,
+                "independent_review": review,
+            },
+        },
+    )
+    return review
+
+
+@pytest.mark.parametrize("outcome", ["Accepted manual correction", None])
+def test_manual_acceptance_supersedes_blocked_review_in_verifier_prompt(
+    session, project_id, tmp_path, monkeypatch, outcome
+):
+    from stackos import task_delivery
+
+    arguments, request, before, calls = stopped_review_fixture(
+        session, project_id, tmp_path, monkeypatch, workflow=True
+    )
+    repo = TrackerRepository(session)
+    assert before["automatic_delivery"]["review"]["validated_outcome"] == "blocked"
+    sha = commit(tmp_path, "manual-fix")
+    review = _complete_manually(repo, project_id, "work", sha, outcome=outcome)
+
+    def launch(_host, _directory, _instructions, prompt, _schema, **kwargs):
+        calls.append((json.loads(prompt), kwargs))
+        return AgentRunResult(0, thread_id="workflow-verifier", result=generic_result())
+
+    monkeypatch.setattr(task_delivery, "run_agent", launch)
+    task_delivery.start_delivery(**arguments)
+    arguments["scheduler"].run()
+    session.expire_all()
+    assert len(calls) == 3
+    packet = calls[-1][0]
+    assert packet["workflow_step"]["step_id"] == "verify"
+    receipt = next(item for item in packet["accepted_receipts"] if item["key"] == "work")
+    assert receipt.get("outcome") == outcome
+    assert receipt["contract_revision"] == review["basis"]["contract_revision"]
+    assert receipt["completion_evidence_json"] == {
+        "independent_review": {key: value for key, value in review.items() if key != "checks"}
+    }
+    assert request["expected_candidate_commit_sha"] not in json.dumps(receipt)
+    recovered = repo.brief(project_id=project_id, ticket_key="work").ticket
+    assert recovered.completion_evidence_json == {**before, "independent_review": review}
+    assert RunPlanRepository(session).get(arguments["run_plan_id"]).status == "completed"
+
+
+def test_mirror_rewind_tracks_accepted_manual_candidate_not_native_history(
+    session, project_id, tmp_path, monkeypatch
+):
+    from stackos import task_delivery
+
+    arguments, _, _, _ = stopped_review_fixture(
+        session, project_id, tmp_path, monkeypatch, workflow=True
+    )
+    repo = TrackerRepository(session)
+    sha = commit(tmp_path, "manual-fix")
+    _complete_manually(repo, project_id, "work", sha)
+    plans = RunPlanRepository(session)
+    plan = plans.get(arguments["run_plan_id"])
+    plans.record_step(
+        run_plan_id=plan.id,
+        run_id=plan.run_id,
+        step_id="verify",
+        status=RunPlanStepStatus.SUCCESS,
+    )
+    snapshot = repo.get(project_id=project_id, task_key=arguments["task_key"])
+    before = {ticket.key: ticket for ticket in snapshot.tickets}
+    mirror = before[f"workflow-{plan.id}-verify"]
+    reset = [mirror.model_copy(update={"status": "not-started"})]
+    occurrence = {"candidate": {}, "task_contract_revision": 1, "ticket_contract_revision": 1}
+    evidence = {"delivery": {"occurrence": occurrence}}
+    assert task_delivery._rewind_progress(before, reset, evidence, "delivery")
+    evidence["attempts"] = [deepcopy(evidence)]
+    child = before["work"]
+    child.outcome = "Different summary"
+    assert not task_delivery._rewind_progress(before, reset, evidence, "delivery")
+    # A fresh accepted basis can change without a new native attempt.
+    for basis in (
+        child.context_json["review_basis"],
+        child.completion_evidence_json["independent_review"]["basis"],
+    ):
+        basis["candidate_revision"] = "newly-reviewed-revision"
+    assert task_delivery._rewind_progress(before, reset, evidence, "delivery")
+
+
 def test_review_replacement_replay_after_workflow_closeout(
     session, project_id, tmp_path, monkeypatch
 ):
     from stackos import task_delivery
 
-    arguments, request, _before, calls = stopped_review_fixture(
+    arguments, request, before, calls = stopped_review_fixture(
         session, project_id, tmp_path, monkeypatch, workflow=True
+    )
+    repo = TrackerRepository(session)
+    repo.update_ticket(
+        project_id=project_id,
+        ticket_key="work",
+        patch_json={
+            "completion_evidence_json": {**before, "independent_review": {"decision": "rejected"}}
+        },
     )
 
     def launch(_host, _directory, _instructions, prompt, _schema, **kwargs):
@@ -3335,6 +3467,9 @@ def test_review_replacement_replay_after_workflow_closeout(
     session.expire_all()
     plan = RunPlanRepository(session).get(arguments["run_plan_id"], project_id=project_id)
     assert plan.status == "completed"
+    evidence = repo.brief(project_id=project_id, ticket_key="work").ticket.completion_evidence_json
+    assert "independent_review" not in evidence
+    assert evidence["automatic_delivery"]["review"]["validated_outcome"] == "success"
     replay = task_delivery.start_delivery(**arguments, replace_review=request)
     assert replay["review_replacement"] == receipt["review_replacement"]
     assert not arguments["scheduler"].jobs
@@ -6562,6 +6697,7 @@ def test_verification_entry_delivers_and_reviews_children_before_verifier(
                 {
                     "id": "verify-delivery",
                     "title": "Verify",
+                    "policy_refs": ["require_child_review"],
                     "depends_on": ["review-design"],
                 },
                 {
@@ -6573,10 +6709,6 @@ def test_verification_entry_delivers_and_reviews_children_before_verifier(
             ],
         },
     ).data
-    from stackos.db.models import RunPlan
-
-    session.get(RunPlan, plan.id).template_key = "engineering.tracked-delivery"
-    session.commit()
     started = plans.start(plan.id, project_id=project_id)
     plans.claim_step(run_plan_id=plan.id, run_id=started.run_id, step_id="review-design")
     plans.record_step(
@@ -6596,6 +6728,7 @@ def test_verification_entry_delivers_and_reviews_children_before_verifier(
         task_key=task_key,
         key="implementation",
         title="Implement the change",
+        definition_of_done_json=["Verify the change"],
         parent_ticket_key=verifier,
         dependency_keys=[verifier],
         run_plan_id=plan.id,
@@ -6680,7 +6813,8 @@ def test_verification_entry_delivers_and_reviews_children_before_verifier(
         ("implementation", "review"),
         (verifier, "delivery"),
     ]
-    assert calls == child_and_verifier * (2 if correction else 1) + [(reviewer, "review")]
+    expected = child_and_verifier * (2 if correction else 1) + [(reviewer, "review")]
+    assert calls == expected, snapshot.tasks[0].metadata_json["delivery"].get("reason")
     assert plans.get(plan.id).status == "completed"
     assert snapshot.tasks[0].metadata_json["delivery"]["status"] == "complete"
     assert all(ticket.status == "complete" for ticket in snapshot.tickets)
@@ -9571,6 +9705,7 @@ def test_descendant_rejected_revalidation_recovers_through_current_independent_r
         "incomplete",
         "unreviewed",
         "historical-review",
+        "superseded-by-manual-review",
         "changed-dependency",
     ],
 )
@@ -9621,7 +9756,11 @@ def test_evidence_only_revalidation_admits_current_accepted_dependency_advance(
     assert first.status == "complete"
     original = deepcopy(first.completion_evidence_json["automatic_delivery"])
     repo.create_ticket(
-        project_id=project_id, task_key="deliver", key="dependency", title="Accepted dependency"
+        project_id=project_id,
+        task_key="deliver",
+        key="dependency",
+        title="Accepted dependency",
+        definition_of_done_json=["Verify dependency"],
     )
     run()
     dependency = repo.brief(project_id=project_id, ticket_key="dependency").ticket
@@ -9632,6 +9771,11 @@ def test_evidence_only_revalidation_admits_current_accepted_dependency_advance(
     assert sha != original["candidate"]["commit_sha"]
     if fault == "unrelated-head":
         sha = commit(tmp_path, "unreviewed-source")
+    if fault == "superseded-by-manual-review":
+        repo.update_ticket(
+            project_id=project_id, ticket_key="dependency", patch_json={"status": "in-progress"}
+        )
+        _complete_manually(repo, project_id, "dependency", "another-candidate")
     if fault in {"incomplete", "unreviewed", "historical-review"}:
         evidence = dependency_evidence["automatic_delivery"]
         if fault == "historical-review":

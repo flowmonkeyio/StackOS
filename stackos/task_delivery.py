@@ -59,6 +59,7 @@ from stackos.repositories.managed_upgrades import ManagedUpgradeRepository
 from stackos.repositories.run_plan_output_contracts import validate_step_expected_outputs
 from stackos.repositories.run_plans import RunPlanRepository, RunPlanSecretValidationError
 from stackos.repositories.tracker import TrackerRepository
+from stackos.repositories.tracker.acceptance import manual_review_accepted
 from stackos.repositories.tracker.board import task_column
 from stackos.repositories.tracker.events import record_execution_change
 from stackos.repositories.tracker.schema import (
@@ -1766,7 +1767,16 @@ def _rewind_progress(
     # its attempt number, timestamps, summaries and arbitrary domain outputs.
     accepted = {}
     for key, ticket in completed.items():
-        receipt = (ticket.completion_evidence_json or {}).get("automatic_delivery")
+        completion = ticket.completion_evidence_json or {}
+        if (
+            not _is_mirror(ticket)
+            and "independent_review" in completion
+            and (review := _current_manual_review(ticket.model_dump()))
+        ):
+            basis = review["basis"]
+            accepted[key] = (basis["contract_revision"], None, basis["candidate_revision"])
+            continue
+        receipt = completion.get("automatic_delivery")
         if _is_mirror(ticket) or not isinstance(receipt, dict):
             receipt = {}
         accepted[key] = (
@@ -2642,6 +2652,18 @@ def _ticket_evidence_ref(ticket: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _current_manual_review(ticket: dict[str, Any]) -> dict[str, Any] | None:
+    review = (ticket.get("completion_evidence_json") or {}).get("independent_review")
+    if ticket.get("status") == "complete" and manual_review_accepted(
+        ticket_key=ticket["key"],
+        context_json=ticket.get("context_json"),
+        definition_of_done_json=ticket.get("definition_of_done_json"),
+        review=review,
+    ):
+        return review
+    return None
+
+
 def _ticket_prompt_copy(ticket: dict[str, Any], *, current: bool = False) -> dict[str, Any]:
     """Keep the current contract; related tickets supply outcomes and exact recovery refs."""
     evidence = ticket.get("completion_evidence_json") or {}
@@ -2677,6 +2699,19 @@ def _ticket_prompt_copy(ticket: dict[str, Any], *, current: bool = False) -> dic
         and (current or key in identity)
     }
     result["evidence_ref"] = _ticket_evidence_ref(ticket)
+    if not current and (review := _current_manual_review(ticket)):
+        # A takeover retains the native sessions and their last decision for audit.
+        # Only the accepted manual candidate belongs in the next agent's prompt.
+        result["contract_revision"] = review["basis"]["contract_revision"]
+        result["completion_evidence_json"] = {
+            "independent_review": {
+                key: deepcopy(review[key])
+                for key in ("ticket_key", "basis", "reviewer", "decision")
+            }
+        }
+        if ticket.get("outcome") is not None:
+            result["outcome"] = ticket["outcome"]
+        return result
     projected = {
         key: deepcopy(automatic[key])
         for key in ("attempt", "repair_count", "repair_pass_used", "candidate")
@@ -3045,6 +3080,7 @@ def _evidence_only_candidate(
             and item.get("key") != ticket.get("key")
             and item.get("project_id") == ticket.get("project_id")
             and item.get("status") == "complete"
+            and _current_manual_review(item) is None
             and (
                 accepted := (item.get("completion_evidence_json") or {}).get(
                     "automatic_delivery", {}
@@ -3102,7 +3138,7 @@ def _save_evidence(
             **patch,
         },
         actor=ACTOR,
-        _runner_accepted=accepted,
+        _runner_accepted=accepted and patch.get("status") == "complete",
         commit=False,
     )
     _refresh_runtime_evidence(
