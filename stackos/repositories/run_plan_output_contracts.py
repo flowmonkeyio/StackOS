@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from collections.abc import Sequence
 from typing import Any
 
@@ -11,20 +10,10 @@ from jsonschema.exceptions import SchemaError
 from pydantic import ValidationError as SchemaValidationError
 
 from stackos.db.models import RunPlanStep, RunPlanStepStatus
-from stackos.repositories.base import ValidationError
+from stackos.repositories.base import ValidationError, json_equal
 from stackos.workflows.template_schema import OutputCoverageSpec
 
 _MAX_ISSUES = 20
-
-
-def _json_equal(left: Any, right: Any) -> bool:
-    # Python equality conflates JSON booleans and numbers (True == 1).
-    try:
-        return json.dumps(left, sort_keys=True, allow_nan=False) == json.dumps(
-            right, sort_keys=True, allow_nan=False
-        )
-    except (TypeError, ValueError):
-        return False
 
 
 def _at_path(value: Any, path: list[str]) -> Any:
@@ -46,7 +35,7 @@ def _coverage_records(
         for record in records
         if isinstance(record, dict)
         and all(
-            key in record and _json_equal(record[key], value)
+            key in record and json_equal(record[key], value)
             for key, value in relation.where.items()
         )
     ]
@@ -104,7 +93,7 @@ def _coverage_issue(
         seen.add(identity)
         if identity not in accepted:
             return "coverage_extra", "reported identity is absent from accepted source"
-        if not _json_equal(reported_record, accepted[identity]):
+        if not json_equal(reported_record, accepted[identity]):
             return "coverage_record", "reported record differs from current accepted source"
     if seen != accepted.keys():
         return "coverage_missing", "result omits accepted source records"

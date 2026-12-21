@@ -3664,7 +3664,25 @@ def test_tracked_child_review_gate(session, project_id):
     # or silently acquire new scope while it remains complete.
     annotated = {"independent_review": review, "trace": "retained"}
     repo.update_ticket(**args, patch_json={"completion_evidence_json": annotated})
+
+    class Context(BaseModel):
+        review_basis: dict
+        contract_revision: int
+        trace: str
+
+    context = Context(review_basis=basis, contract_revision=2, trace="retained")
+    for dry in (True, False):
+        repo.update_ticket(**args, patch_json={"context_json": context}, dry_run=dry)
+    assert repo.brief(**args).ticket.context_json == context.model_dump()
     for patch in (
+        {
+            "completion_evidence_json": dict(
+                annotated,
+                independent_review=dict(
+                    review, checks=[dict(c, executed=1) for c in review["checks"]]
+                ),
+            )
+        },
         {"completion_evidence_json": {}},
         {
             "completion_evidence_json": dict(

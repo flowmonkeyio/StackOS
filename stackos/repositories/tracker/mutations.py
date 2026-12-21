@@ -36,6 +36,7 @@ from stackos.repositories.base import (
     Envelope,
     NotFoundError,
     ValidationError,
+    json_equal,
     validate_transition,
 )
 from stackos.repositories.run_plan_state import TERMINAL_PLAN_STATUSES, TERMINAL_RUN_STATUSES
@@ -164,14 +165,20 @@ def _review_scope_changed(ticket: TrackerTicket, patch: dict[str, Any]) -> bool:
         return True
     if "context_json" in patch:
         context = ticket.context_json or {}
-        proposed = patch["context_json"] or {}
+        proposed = redact_secrets(_jsonable(patch["context_json"])) or {}
         if any(
-            proposed.get(key) != context.get(key)
-            for key in ("review_basis", "contract_revision", "correction")
+            not json_equal(proposed.get(key), context.get(key))
+            for key in ("review_basis", "contract_revision")
         ):
             return True
     return any(
-        field in patch and patch[field] != getattr(ticket, field)
+        field in patch
+        and not json_equal(
+            redact_secrets(_jsonable(patch[field]))
+            if field in _TICKET_JSON_PATCH_FIELDS
+            else _clean_text(patch[field]),
+            getattr(ticket, field),
+        )
         for field in (
             "title",
             "goal",
@@ -1788,8 +1795,12 @@ class TrackerMutationMixin:
             and _review_scope_changed(ticket, patch_json)
             and (
                 "completion_evidence_json" not in patch_json
-                or (patch_json["completion_evidence_json"] or {}).get("independent_review")
-                == previous_review
+                or json_equal(
+                    (_jsonable(patch_json["completion_evidence_json"]) or {}).get(
+                        "independent_review"
+                    ),
+                    previous_review,
+                )
             )
         )
         if "status" in patch_json:
@@ -1871,11 +1882,13 @@ class TrackerMutationMixin:
                 and delivery.get("handoff_id")
                 and "completion_evidence_json" in patch_json
             ):
-                evidence = patch_json["completion_evidence_json"]
+                evidence = redact_secrets(_jsonable(patch_json["completion_evidence_json"]))
                 proposed = (
                     evidence.get("automatic_delivery") if isinstance(evidence, dict) else None
                 )
-                if proposed != (ticket.completion_evidence_json or {}).get("automatic_delivery"):
+                if not json_equal(
+                    proposed, (ticket.completion_evidence_json or {}).get("automatic_delivery")
+                ):
                     raise ConflictError(
                         "Preserve the ticket's automatic_delivery evidence when updating it."
                     )
@@ -2005,11 +2018,15 @@ class TrackerMutationMixin:
             previous = ticket.completion_evidence_json or {}
             if (
                 _review_scope_changed(ticket, patch_json)
-                or (evidence or {}).get("independent_review") != previous.get("independent_review")
+                or not json_equal(
+                    (evidence or {}).get("independent_review"), previous.get("independent_review")
+                )
                 or (
                     self._direct_write
-                    and (evidence or {}).get("automatic_delivery")
-                    != previous.get("automatic_delivery")
+                    and not json_equal(
+                        (evidence or {}).get("automatic_delivery"),
+                        previous.get("automatic_delivery"),
+                    )
                 )
             ):
                 raise ValidationError(

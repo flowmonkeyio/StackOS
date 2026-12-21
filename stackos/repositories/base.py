@@ -1,6 +1,6 @@
 """Shared repository utilities.
 
-Lives at the bottom of every repo module's import graph. The four
+Lives at the bottom of every repo module's import graph. The five
 exported abstractions are:
 
 - ``RepositoryError`` + subclasses — typed, transport-agnostic
@@ -10,6 +10,7 @@ exported abstractions are:
   ``total_estimate``).
 - ``Envelope[T]`` — mutating-method return wrapper
   (``data``, ``run_id``, ``project_id``).
+- ``json_equal`` — type-sensitive comparison of JSON records.
 - ``validate_transition`` — pure helper that consumes the per-table
   transition maps declared in ``stackos.db.models``.
 
@@ -26,6 +27,7 @@ Design notes:
 
 from __future__ import annotations
 
+import json
 from enum import Enum
 from typing import Any
 
@@ -275,6 +277,16 @@ def cursor_paginate_desc(
     return Page(items=items, next_cursor=next_cursor, total_estimate=total_estimate)
 
 
+def json_equal(left: Any, right: Any) -> bool:
+    # Python equality conflates JSON booleans and numbers (True == 1).
+    try:
+        return json.dumps(left, sort_keys=True, allow_nan=False) == json.dumps(
+            right, sort_keys=True, allow_nan=False
+        )
+    except (TypeError, ValueError):
+        return False
+
+
 def validate_transition(
     current: Enum,
     next_status: Enum,
@@ -320,5 +332,6 @@ __all__ = [
     "RepositoryError",
     "ValidationError",
     "cursor_paginate",
+    "json_equal",
     "validate_transition",
 ]

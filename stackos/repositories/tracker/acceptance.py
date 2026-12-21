@@ -5,6 +5,7 @@ from typing import Any, TypeGuard
 from sqlmodel import Session
 
 from stackos.db.models import RunPlanStep, TrackerItemStatus, TrackerTicket, TrackerTicketKind
+from stackos.repositories.base import json_equal
 from stackos.repositories.tracker.workflow import is_workflow_step_mirror_ticket
 
 
@@ -84,7 +85,7 @@ def manual_review_accepted(
     reviewer = review.get("reviewer")
     if not _text(reviewer) or reviewer.strip().casefold() == basis["author"].strip().casefold():
         return False
-    if review.get("basis") != basis or review.get("ticket_key") != ticket_key:
+    if not json_equal(review.get("basis"), basis) or review.get("ticket_key") != ticket_key:
         return False
     checks = review.get("checks")
     criteria = definition_of_done_json
