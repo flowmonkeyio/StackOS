@@ -1595,17 +1595,19 @@ def inspect_all(
     home_dir = home or default_home()
     definitions = _definitions()
     bases = {d.policy.host_key: _catalog_account(d, data_dir=data_dir) for d in definitions}
-    with ThreadPoolExecutor(
-        max_workers=len(definitions),
-        thread_name_prefix="stackos-host-inspect",
-    ) as executor:
-        futures = [
-            executor.submit(
-                _inspect_definition, definition, home_dir, include_models=include_models
-            )
-            for definition in definitions
-        ]
-        results = [future.result() for future in futures]
+    results: list[HostMcpResult] = []
+    if definitions:
+        with ThreadPoolExecutor(
+            max_workers=len(definitions),
+            thread_name_prefix="stackos-host-inspect",
+        ) as executor:
+            futures = [
+                executor.submit(
+                    _inspect_definition, definition, home_dir, include_models=include_models
+                )
+                for definition in definitions
+            ]
+            results = [future.result() for future in futures]
     # Observation lifetime includes waiting for every sibling, not just the
     # native command. Recheck both executable and A -> B -> A account identity.
     for index, definition in enumerate(definitions):
@@ -1713,12 +1715,13 @@ def repair_all(*, home: Path | None = None) -> HostMcpAggregate:
         return current
 
     definitions = _definitions()
-    with ThreadPoolExecutor(
-        max_workers=len(definitions),
-        thread_name_prefix="stackos-host-repair",
-    ) as executor:
-        futures = [executor.submit(_repair_one, definition) for definition in definitions]
-        results.extend(future.result() for future in futures)
+    if definitions:
+        with ThreadPoolExecutor(
+            max_workers=len(definitions),
+            thread_name_prefix="stackos-host-repair",
+        ) as executor:
+            futures = [executor.submit(_repair_one, definition) for definition in definitions]
+            results.extend(future.result() for future in futures)
     return _aggregate(results)
 
 

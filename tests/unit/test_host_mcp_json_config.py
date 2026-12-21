@@ -116,3 +116,10 @@ def test_antigravity_refuses_entry_replaced_while_preparing_atomic_write(
     assert not result.ok and "changed" in result.message.lower()
     assert json.loads(path.read_text()) == external
     assert not list(path.parent.glob(f".{path.name}.*"))
+
+
+def test_inspect_all_handles_empty_definitions(tmp_path, monkeypatch):
+    monkeypatch.setattr(service, "_definitions", lambda: ())
+    aggregate = service.inspect_all(home=tmp_path, include_models=False)
+    assert aggregate.results == []
+    assert aggregate.ok
