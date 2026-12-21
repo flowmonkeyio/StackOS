@@ -372,7 +372,7 @@ function readinessFromDoctor(result, { installation = false } = {}) {
   };
 }
 
-function checkHealth(timeoutMs = 1000) {
+function checkHealth(timeoutMs = 2000) {
   return new Promise((resolve) => {
     const req = http.get(HEALTH_URL, (res) => {
       let body = "";
@@ -568,6 +568,136 @@ async function prepareUpdate(archivePath) {
   };
 }
 
+function parseLastJsonObject(result) {
+  const direct = parseJsonResult(result);
+  if (direct && typeof direct === "object") {
+    return direct;
+  }
+  if (!result || typeof result.stdout !== "string" || !result.stdout.trim()) {
+    return null;
+  }
+  const lines = result.stdout
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  for (let index = lines.length - 1; index >= 0; index -= 1) {
+    const line = lines[index];
+    if (!line.startsWith("{")) {
+      continue;
+    }
+    try {
+      const parsed = JSON.parse(line);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        return parsed;
+      }
+    } catch (_error) {
+      // Keep scanning upward for the JSON receipt envelope.
+    }
+  }
+  return null;
+}
+
+function extractUpgradeFailureInfo(payload) {
+  if (!payload || typeof payload !== "object") {
+    return {
+      receipt: null,
+      upgradeId: null,
+      isPartialHold: false,
+      isImmediateCrash: false,
+      isSlowReadiness: false
+    };
+  }
+  const serviceCmd =
+    payload.finishUpgrade ||
+    payload.start ||
+    payload.restart ||
+    payload.externalRepair?.restart ||
+    null;
+  const installCmd = payload.install || payload.externalRepair?.install || null;
+  const receipt = parseLastJsonObject(serviceCmd);
+  const isPartialHold = Boolean(
+    receipt &&
+      (receipt.status === "partial" ||
+        receipt.recovery_required === true ||
+        (Array.isArray(receipt.checkpoints) &&
+          receipt.checkpoints.some((item) => item && item.status === "held")))
+  );
+  const combinedStderr = [
+    payload.finishUpgrade?.stderr,
+    payload.start?.stderr,
+    payload.restart?.stderr,
+    payload.externalRepair?.restart?.stderr,
+    payload.stderr
+  ]
+    .filter((item) => typeof item === "string" && item.trim())
+    .join("\n");
+  const combinedStdout = [
+    installCmd?.stdout,
+    serviceCmd?.stdout,
+    payload.stdout
+  ]
+    .filter((item) => typeof item === "string" && item.trim())
+    .join("\n");
+  const combined = `${combinedStderr}\n${combinedStdout}`;
+
+  let upgradeId = null;
+  if (typeof receipt?.upgrade_id === "string" && /^upgrade-[A-Za-z0-9_-]+$/.test(receipt.upgrade_id)) {
+    upgradeId = receipt.upgrade_id;
+  } else {
+    const idMatch = combined.match(/(?:managed upgrade|upgrade|--upgrade-id)\s+(upgrade-[A-Za-z0-9_-]+)/i);
+    if (idMatch) {
+      upgradeId = idMatch[1];
+    }
+  }
+
+  const isImmediateCrash =
+    /(?:daemon exited with code|daemon exited before becoming ready|launchd job exited before readiness|last_exit_code=(?!0\b|\(never exited\)))/i.test(
+      combinedStderr
+    );
+  const isSlowReadiness =
+    /(?:did not become ready|health check timed out|not yet listening|health probe timed out)/i.test(
+      combinedStderr
+    ) ||
+    Boolean(payload.health && payload.health.ok === false);
+
+  return {
+    receipt,
+    upgradeId,
+    isPartialHold,
+    isImmediateCrash,
+    isSlowReadiness
+  };
+}
+
+function isLateReadinessRecoverable(payload) {
+  if (!payload || typeof payload !== "object" || payload.ok !== false) {
+    return false;
+  }
+  if (payload.commandMode === "packaged-missing") {
+    return false;
+  }
+  const info = extractUpgradeFailureInfo(payload);
+  if (info.isPartialHold || info.isImmediateCrash) {
+    return false;
+  }
+  const phase = typeof payload.phase === "string" ? payload.phase : null;
+  if (
+    phase === "restart" ||
+    phase === "health" ||
+    phase === "prepared-launchd-restart"
+  ) {
+    return true;
+  }
+  if (
+    phase === null &&
+    Array.isArray(payload.args) &&
+    (payload.args[0] === "start" || payload.args[0] === "restart")
+  ) {
+    return true;
+  }
+  return false;
+}
+
 function parseJsonResult(result) {
   if (!result || !result.stdout) {
     return null;
@@ -619,10 +749,18 @@ async function ensureDaemonReady(options = 20) {
       health
     };
   }
-  return startDaemon({
+  const started = await startDaemon({
     ...lifecycle,
     timeoutSeconds
   });
+  if (started.ok && (!started.health || !started.health.ok)) {
+    return {
+      ...started,
+      ok: false,
+      phase: "health"
+    };
+  }
+  return started;
 }
 
 // Every ready launch (including repair) retries an incomplete download. The
@@ -651,7 +789,7 @@ async function installOrRepair(options = 240) {
   const shouldRunDoctor = lifecycle.runDoctor !== false;
   const installArgs =
     process.platform === "darwin"
-      ? ["install", "--launchd", "--force", "--skip-doctor"]
+      ? ["install", "--launchd", "--no-launchd-bootstrap", "--force", "--skip-doctor"]
       : ["install", "--skip-doctor"];
   await reportProgress(lifecycle, "Preparing local files...", 30);
   const install = await runStackos(installArgs, {
@@ -726,24 +864,23 @@ async function repairBrowserLauncher(options = 60) {
 }
 
 async function repairPreparedIntegrations(options = 60) {
-  const mcp = await repairMcpRegistrations(options);
-  if (!mcp.ok) {
-    return mcp;
-  }
-  const launcher = await repairBrowserLauncher(options);
-  if (!launcher.ok) {
-    return {
-      ok: false,
-      phase: "browser-launcher",
-      mcp,
-      launcher
-    };
+  const lifecycle = normalizeLifecycleOptions(options, 60);
+  const timeoutSeconds = lifecycle.timeoutSeconds;
+  await reportProgress(lifecycle, "Refreshing app connections...", 32);
+  const integrations = await runStackos(
+    ["install", "--prepared-integrations", "--skip-doctor"],
+    {
+      timeoutMs: timeoutSeconds * 1000,
+      onStdout: createInstallProgressReporter(lifecycle)
+    }
+  );
+  if (!integrations.ok) {
+    return integrations;
   }
   return {
+    ...integrations,
     ok: true,
-    phase: "external-registration",
-    mcp,
-    launcher
+    phase: "external-registration"
   };
 }
 
@@ -765,10 +902,13 @@ async function repairPreparedInstall(options = 180) {
   }
 
   await reportProgress(lifecycle, "Repairing autostart...", 46);
-  const install = await runStackos(["install", "--launchd", "--force", "--skip-doctor"], {
-    timeoutMs: timeoutSeconds * 1000,
-    onStdout: createInstallProgressReporter(lifecycle)
-  });
+  const install = await runStackos(
+    ["install", "--launchd", "--no-launchd-bootstrap", "--force", "--skip-doctor"],
+    {
+      timeoutMs: timeoutSeconds * 1000,
+      onStdout: createInstallProgressReporter(lifecycle)
+    }
+  );
   if (!install.ok) {
     return {
       ok: false,
@@ -960,6 +1100,126 @@ async function inspectMcpHosts(options = {}) {
   };
 }
 
+async function recoverLateReadiness({
+  failurePayload,
+  version,
+  userDataPath,
+  payloadInfo = readPackagedBuildInfo(),
+  runDoctor: shouldRunDoctor = false,
+  checkHealthFn = checkHealth,
+  runStackosFn = runStackos,
+  runDoctorFn = runDoctor
+} = {}) {
+  if (!isLateReadinessRecoverable(failurePayload)) {
+    return {
+      ok: false,
+      pending: false,
+      recoverable: false,
+      reason: "not-recoverable"
+    };
+  }
+
+  const health = await checkHealthFn();
+  if (!health || !health.ok) {
+    return {
+      ok: false,
+      pending: true,
+      health
+    };
+  }
+
+  const info = extractUpgradeFailureInfo(failurePayload);
+  const phase = typeof failurePayload.phase === "string" ? failurePayload.phase : null;
+  const shouldFinishUpgrade = Boolean(
+    info.upgradeId ||
+      failurePayload.skipped === false ||
+      phase === "restart" ||
+      phase === "health" ||
+      phase === "prepared-launchd-restart"
+  );
+
+  let finishUpgrade = null;
+  if (shouldFinishUpgrade) {
+    const finishArgs = info.upgradeId
+      ? ["finish-upgrade", "--upgrade-id", info.upgradeId]
+      : ["finish-upgrade"];
+    finishUpgrade = await runStackosFn(finishArgs, { timeoutMs: 120000 });
+    const finishReceipt = parseLastJsonObject(finishUpgrade);
+    if (
+      !finishUpgrade.ok ||
+      (finishReceipt &&
+        (finishReceipt.status === "partial" ||
+          finishReceipt.fenced === true ||
+          finishReceipt.recovery_required === true))
+    ) {
+      return {
+        ...failurePayload,
+        ok: false,
+        pending: false,
+        phase: "restart",
+        start: finishUpgrade,
+        finishUpgrade,
+        health
+      };
+    }
+  }
+
+  let doctor = null;
+  let readiness = {
+    ok: true,
+    status: "health-ready",
+    code: null,
+    repair: null
+  };
+  if (shouldRunDoctor) {
+    doctor = await runDoctorFn();
+    readiness = readinessFromDoctor(doctor, { installation: true });
+    if (!readiness.ok) {
+      return {
+        ...failurePayload,
+        ok: false,
+        pending: false,
+        phase: "doctor",
+        doctor,
+        readiness,
+        finishUpgrade,
+        health
+      };
+    }
+  }
+
+  const confirmedHealth = await checkHealthFn();
+  if (!confirmedHealth || !confirmedHealth.ok) {
+    return {
+      ok: false,
+      pending: true,
+      health: confirmedHealth
+    };
+  }
+
+  if (userDataPath && version && failurePayload.skipped === false) {
+    const installKey =
+      failurePayload.installKey || installKeyFor({ version, payloadInfo });
+    writeInstallState(userDataPath, {
+      version,
+      installKey,
+      payloadInfo,
+      prepared: true,
+      preparedAt: new Date().toISOString()
+    });
+  }
+
+  return {
+    ok: true,
+    pending: false,
+    phase: "ready",
+    health: confirmedHealth,
+    finishUpgrade,
+    doctor,
+    readiness
+  };
+}
+
 function daemonLogPath() {
   return path.join(os.homedir(), ".local", "state", "stackos", "daemon.log");
 }
@@ -976,22 +1236,27 @@ module.exports = {
   daemonJsonGet,
   autostartStatus,
   ensureDaemonReady,
+  extractUpgradeFailureInfo,
   installOrRepair,
   installKeyFor,
   installStatePath,
   inspectMcpHosts,
+  isLateReadinessRecoverable,
   prepareBrowserRuntime,
   prepareInstalledVersion,
   prepareUpdate,
   parseDoctorPayload,
+  parseLastJsonObject,
   parseMcpHostStatusPayload,
   readinessFromDoctor,
   readAuthToken,
   readInstallState,
   readPackagedBuildInfo,
+  recoverLateReadiness,
   packagedLaunchdIsCurrent,
   repairMcpRegistrations,
   repairBrowserLauncher,
+  repairPreparedIntegrations,
   repairPreparedInstall,
   resolveStackosCommand,
   restartDaemon,

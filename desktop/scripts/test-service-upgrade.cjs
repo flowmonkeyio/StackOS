@@ -389,6 +389,14 @@ async function main() {
       fs.readFileSync(launcherRepairLog, "utf8").trim().split("\n"),
       ["install", "--browser-launcher-only", "--skip-doctor"]
     );
+    fs.writeFileSync(launcherRepairLog, "");
+    const combinedIntegrationsRepair = await service.repairPreparedIntegrations({ timeoutSeconds: 5 });
+    assert.equal(combinedIntegrationsRepair.ok, true);
+    assert.equal(combinedIntegrationsRepair.phase, "external-registration");
+    assert.deepEqual(
+      fs.readFileSync(launcherRepairLog, "utf8").trim().split("\n"),
+      ["install", "--prepared-integrations", "--skip-doctor"]
+    );
     delete process.env.STACKOS_DESKTOP_CLI;
     delete process.env.STACKOS_TEST_BROWSER_LAUNCHER_LOG;
 
@@ -491,6 +499,334 @@ if (process.argv[2] === "restart") {
     assert.deepEqual(JSON.parse(partialInstall.start.stdout), partialReceipt);
     assert.match(partialInstall.start.stderr, /finish-upgrade --upgrade-id upgrade-partial-fixture/);
     assert.deepEqual(service.readInstallState(failedUpgradeUserDataPath), lastGoodState);
+    assert.equal(service.isLateReadinessRecoverable(partialInstall), false);
+    delete process.env.STACKOS_DESKTOP_CLI;
+
+    // Verify classification of crash vs slow-startup vs non-readiness phases.
+    const crashRestart = {
+      ok: false,
+      phase: "restart",
+      skipped: false,
+      start: {
+        ok: false,
+        exitCode: 1,
+        stdout: "restart: managed upgrade upgrade-crash-1; failed restart leaves checkpoints fenced for repair/retry.\n",
+        stderr: "restart: launchd job loaded but daemon exited before becoming ready; launchd job exited before readiness (state=spawn scheduled, last_exit_code=78: EX_CONFIG, runs=0)\n"
+      }
+    };
+    assert.equal(service.isLateReadinessRecoverable(crashRestart), false);
+    assert.equal(service.extractUpgradeFailureInfo(crashRestart).isImmediateCrash, true);
+
+    const slowFencedRestart = {
+      ok: false,
+      phase: "restart",
+      skipped: false,
+      version: "1.0.0",
+      payloadInfo: payloadB,
+      install: {
+        ok: true,
+        exitCode: 0,
+        stdout: "==> Managed upgrade: quiesced; run `stackos restart` after install\n==> launchd bootstrap deferred\n",
+        stderr: ""
+      },
+      start: {
+        ok: false,
+        exitCode: 1,
+        stdout: "restart: managed upgrade upgrade-late-42; failed restart leaves checkpoints fenced for repair/retry.\n",
+        stderr: [
+          "restart: launchd job loaded but daemon did not become ready (port 127.0.0.1:5180 not yet listening) (state=running, pid=84059, runs=1); launchd job loaded",
+          "restart: managed upgrade upgrade-late-42 remains fenced; once the daemon is healthy, run `stackos finish-upgrade --upgrade-id upgrade-late-42` instead of deleting state."
+        ].join("\n")
+      }
+    };
+    assert.equal(service.isLateReadinessRecoverable(slowFencedRestart), true);
+    assert.equal(service.extractUpgradeFailureInfo(slowFencedRestart).upgradeId, "upgrade-late-42");
+    assert.equal(service.isLateReadinessRecoverable({ ok: false, phase: "install" }), false);
+    assert.equal(service.isLateReadinessRecoverable({ ok: false, phase: "doctor" }), false);
+    assert.equal(service.isLateReadinessRecoverable({ ok: false, phase: "external-registration" }), false);
+    assert.equal(service.isLateReadinessRecoverable({ ok: false, phase: "prepared-launchd-repair" }), false);
+    assert.equal(
+      service.isLateReadinessRecoverable({
+        ok: false,
+        args: ["start", "--timeout", "20"],
+        stderr: "start: daemon did not become ready on 127.0.0.1:5180 (port 127.0.0.1:5180 not yet listening)"
+      }),
+      true
+    );
+
+    // Verify recoverLateReadiness postflight ordering, install-state writes, and partial-hold rejection.
+    const lateUserData = makeUserDataPath();
+    tempPaths.push(lateUserData);
+    await service.prepareInstalledVersion({
+      version: "1.0.0",
+      userDataPath: lateUserData,
+      payloadInfo: payloadA,
+      installOrRepairFn: okInstall
+    });
+    const baselineLateState = service.readInstallState(lateUserData);
+
+    const stillDown = await service.recoverLateReadiness({
+      failurePayload: slowFencedRestart,
+      version: "1.0.0",
+      userDataPath: lateUserData,
+      payloadInfo: payloadB,
+      checkHealthFn: async () => ({ ok: false, error: "ECONNREFUSED" }),
+      runStackosFn: async () => {
+        throw new Error("must not invoke finish-upgrade while unhealthy");
+      }
+    });
+    assert.equal(stillDown.ok, false);
+    assert.equal(stillDown.pending, true);
+    assert.deepEqual(service.readInstallState(lateUserData), baselineLateState);
+
+    const partialLate = await service.recoverLateReadiness({
+      failurePayload: slowFencedRestart,
+      version: "1.0.0",
+      userDataPath: lateUserData,
+      payloadInfo: payloadB,
+      checkHealthFn: async () => ({ ok: true, statusCode: 200 }),
+      runStackosFn: async (args) => {
+        assert.deepEqual(args, ["finish-upgrade", "--upgrade-id", "upgrade-late-42"]);
+        return {
+          ok: false,
+          exitCode: 1,
+          stdout: JSON.stringify(partialReceipt),
+          stderr: "upgrade upgrade-late-42 continuation remains incomplete (status partial)"
+        };
+      }
+    });
+    assert.equal(partialLate.ok, false);
+    assert.equal(partialLate.pending, false);
+    assert.deepEqual(service.readInstallState(lateUserData), baselineLateState);
+
+    const failedDoctorLate = await service.recoverLateReadiness({
+      failurePayload: slowFencedRestart,
+      version: "1.0.0",
+      userDataPath: lateUserData,
+      payloadInfo: payloadB,
+      runDoctor: true,
+      checkHealthFn: async () => ({ ok: true, statusCode: 200 }),
+      runStackosFn: async () => ({
+        ok: true,
+        exitCode: 0,
+        stdout: JSON.stringify({ upgrade_id: "upgrade-late-42", status: "continued", fenced: false }),
+        stderr: ""
+      }),
+      runDoctorFn: async () => ({
+        ok: false,
+        exitCode: 9,
+        stdout: JSON.stringify({
+          ok: false,
+          code: 9,
+          checks: { daemon_up: true },
+          installation: { ok: false, code: 9 }
+        }),
+        stderr: ""
+      })
+    });
+    assert.equal(failedDoctorLate.ok, false);
+    assert.equal(failedDoctorLate.pending, false);
+    assert.equal(failedDoctorLate.phase, "doctor");
+    assert.deepEqual(service.readInstallState(lateUserData), baselineLateState);
+
+    const finishCalls = [];
+    const recoveredOk = await service.recoverLateReadiness({
+      failurePayload: slowFencedRestart,
+      version: "1.0.0",
+      userDataPath: lateUserData,
+      payloadInfo: payloadB,
+      checkHealthFn: async () => ({ ok: true, statusCode: 200 }),
+      runStackosFn: async (args) => {
+        finishCalls.push(args);
+        return {
+          ok: true,
+          exitCode: 0,
+          stdout: JSON.stringify({ upgrade_id: "upgrade-late-42", status: "continued", fenced: false }),
+          stderr: ""
+        };
+      }
+    });
+    assert.equal(recoveredOk.ok, true);
+    assert.equal(recoveredOk.pending, false);
+    assert.equal(recoveredOk.phase, "ready");
+    assert.deepEqual(finishCalls, [["finish-upgrade", "--upgrade-id", "upgrade-late-42"]]);
+    assert.equal(
+      service.readInstallState(lateUserData).installKey,
+      service.installKeyFor({ version: "1.0.0", payloadInfo: payloadB })
+    );
+
+    // Exercise main.js end-to-end late-readiness monitor, failureCopy, retry, and before-quit cancellation.
+    {
+      const src = path.resolve(__dirname, "../src");
+      const timers = new Map();
+      let nextTimerId = 1;
+      const appHandlers = new Map();
+      const loadedUrls = [];
+      let availabilityStarts = 0;
+      let browserPrepCalls = 0;
+      let prepareInstallResult = slowFencedRestart;
+      let ensureReadyResult = { ok: true, alreadyRunning: true };
+      let recoverHandler = async () => ({ ok: false, pending: true });
+
+      const fakeService = {
+        DAEMON_URL: "http://127.0.0.1:5180/",
+        setPackagedRuntime() {},
+        readPackagedBuildInfo: () => payloadB,
+        extractUpgradeFailureInfo: service.extractUpgradeFailureInfo,
+        isLateReadinessRecoverable: service.isLateReadinessRecoverable,
+        prepareInstalledVersion: async () => prepareInstallResult,
+        ensureDaemonReady: async () => ensureReadyResult,
+        prepareBrowserRuntime: () => { browserPrepCalls += 1; },
+        recoverLateReadiness: async (opts) => recoverHandler(opts)
+      };
+
+      const electronStub = {
+        app: {
+          isPackaged: true,
+          isReady: () => true,
+          setName() {},
+          setAsDefaultProtocolClient() {},
+          getVersion: () => "1.0.0",
+          getPath: () => lateUserData,
+          on(name, cb) { appHandlers.set(name, cb); },
+          whenReady: () => ({ then() {} })
+        },
+        BrowserWindow: class {
+          constructor() {
+            this.webContents = {
+              on() {},
+              setWindowOpenHandler() {},
+              executeJavaScript: async () => true
+            };
+          }
+          isDestroyed() { return false; }
+          show() {}
+          focus() {}
+          async loadURL(url) { loadedUrls.push(url); }
+        },
+        nativeTheme: { shouldUseDarkColors: false, on() {} },
+        ipcMain: { handle() {} },
+        Menu: { buildFromTemplate: (t) => t, setApplicationMenu() {} },
+        dialog: { showMessageBox: async () => {} },
+        shell: { openExternal() {}, openPath() {} },
+        powerMonitor: { on() {} }
+      };
+
+      const harness = {
+        __dirname: src,
+        URL,
+        Date,
+        encodeURIComponent,
+        JSON,
+        Math,
+        Number,
+        String,
+        Boolean,
+        Promise,
+        process: { platform: "darwin" },
+        console,
+        setTimeout(fn) {
+          const id = nextTimerId++;
+          timers.set(id, fn);
+          return { id, unref() {} };
+        },
+        clearTimeout(handle) {
+          const id = handle && typeof handle === "object" ? handle.id : handle;
+          timers.delete(id);
+        },
+        require(name) {
+          if (name === "electron") return electronStub;
+          if (name === "node:path") return path;
+          if (name === "node:fs") return fs;
+          if (name === "./service") return fakeService;
+          if (name === "./deep-links") return { resolveStackosDeepLink: () => null };
+          if (name === "./menu-template") return { buildApplicationMenuTemplate: () => [] };
+          if (name === "./notifications") return { createNotificationController: () => ({ start: async () => ({ ok: true }), stop() {} }), registerNotificationIpc: () => () => {} };
+          if (name === "./updates") return { createUpdateController: () => ({ state: {} }) };
+          if (name === "./backups") return { createBackupController: () => ({}), registerBackupIpc() {} };
+          if (name === "./availability") return { createAvailabilityController: () => ({ start() { availabilityStarts += 1; } }) };
+          return {};
+        }
+      };
+
+      vm.runInNewContext(mainSource, harness);
+
+      // Verify failureCopy with real service helpers mounted.
+      const crashCopy = harness.failureCopy("Setup failed", crashRestart);
+      assert.match(crashCopy.summary, /exited before becoming ready/);
+      assert.match(crashCopy.repair, /daemon log/);
+      assert.doesNotMatch(crashCopy.repair, /waiting for the local service in the background/);
+
+      const slowCopy = harness.failureCopy("Setup failed", slowFencedRestart);
+      assert.match(slowCopy.repair, /waiting for the local service in the background/);
+      assert.match(slowCopy.repair, /upgrade-late-42/);
+
+      const partialCopy = harness.failureCopy("Setup failed", partialInstall);
+      assert.match(partialCopy.repair, /finish-upgrade --upgrade-id upgrade-partial-fixture/);
+      assert.doesNotMatch(partialCopy.repair, /open automatically/);
+
+      // Mount window and availability controller and run late-readiness recovery flow.
+      vm.runInNewContext(
+        "availabilityController = createAvailabilityController({}); createWindow();",
+        harness
+      );
+      loadedUrls.length = 0;
+
+      await harness.prepareAndLoadStackOS();
+      assert.equal(availabilityStarts, 0);
+      assert.equal(timers.size, 1, "recoverable restart timeout must arm one background poll timer");
+      assert.match(decodeURIComponent(loadedUrls.at(-1)), /waiting for the local service in the background/);
+
+      // Tick 1: daemon still not ready -> stays pending and re-arms timer.
+      const [firstId, firstTick] = [...timers.entries()][0];
+      timers.delete(firstId);
+      await firstTick();
+      assert.equal(availabilityStarts, 0);
+      assert.equal(timers.size, 1);
+
+      // Tick 2: daemon becomes healthy and postflight succeeds -> starts availability and opens DAEMON_URL!
+      recoverHandler = async () => ({ ok: true, pending: false, phase: "ready" });
+      const [secondId, secondTick] = [...timers.entries()][0];
+      timers.delete(secondId);
+      await secondTick();
+      assert.equal(timers.size, 0);
+      assert.equal(availabilityStarts, 1);
+      assert.equal(browserPrepCalls, 1);
+      assert.equal(loadedUrls.at(-1), fakeService.DAEMON_URL);
+
+      // Postflight hold stops background polling without opening workspace.
+      availabilityStarts = 0;
+      loadedUrls.length = 0;
+      recoverHandler = async () => ({
+        ...partialInstall,
+        ok: false,
+        pending: false
+      });
+      await harness.prepareAndLoadStackOS();
+      assert.equal(timers.size, 1);
+      const [holdId, holdTick] = [...timers.entries()][0];
+      timers.delete(holdId);
+      await holdTick();
+      assert.equal(timers.size, 0, "terminal postflight failure must stop polling");
+      assert.equal(availabilityStarts, 0);
+      assert.doesNotMatch(loadedUrls.at(-1), /^http:\/\/127\.0\.0\.1:5180\/$/);
+      assert.match(decodeURIComponent(loadedUrls.at(-1)), /upgrade-partial-fixture/);
+
+      // Manual retry cancels previous timer; before-quit cancels active timer permanently.
+      recoverHandler = async () => ({ ok: false, pending: true });
+      await harness.prepareAndLoadStackOS();
+      assert.equal(timers.size, 1);
+      prepareInstallResult = { ok: true, phase: "ready", skipped: false };
+      await harness.prepareAndLoadStackOS();
+      assert.equal(timers.size, 0, "manual retry must cancel prior late-readiness timer");
+      assert.equal(loadedUrls.at(-1), fakeService.DAEMON_URL);
+
+      prepareInstallResult = slowFencedRestart;
+      await harness.prepareAndLoadStackOS();
+      assert.equal(timers.size, 1);
+      appHandlers.get("before-quit")();
+      assert.equal(timers.size, 0, "before-quit must cancel active late-readiness timer");
+    }
 
     console.log("desktop service upgrade test ok");
   } finally {

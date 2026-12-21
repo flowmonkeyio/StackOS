@@ -123,6 +123,7 @@ async function installReadiness() {
     const cli = path.join(root, "stackos");
     const fixture = path.join(root, "result.json");
     const cliMarker = path.join(root, "cli-host-status.hits");
+    const installArgsLog = path.join(root, "cli-install-args.jsonl");
     const restartIndex = process.argv.indexOf("--restart-report");
     const restart = restartIndex < 0 ? null : JSON.parse(fs.readFileSync(process.argv[restartIndex + 1], "utf8"));
     fs.writeFileSync(cli, `#!${process.execPath}
@@ -139,6 +140,9 @@ if (command === "doctor") {
   console.log(typeof result.payload === "string" ? result.payload : JSON.stringify(result.payload));
   process.exitCode = result.exitCode;
 } else if (command === "install" || command === "restart") {
+  if (command === "install") {
+    fs.appendFileSync(${JSON.stringify(installArgsLog)}, JSON.stringify(process.argv.slice(2)) + "\\n");
+  }
   const replay = command === "restart" ? ${JSON.stringify(restart)} : null;
   if (replay) {
     process.stdout.write(replay.stdout);
@@ -218,6 +222,20 @@ if (command === "doctor") {
         assert.deepEqual(result.doctor.parsed.info, test.payload.info);
         assert.equal(result.doctor.readiness.ok, test.payload.ok);
       }
+    }
+    const recordedInstalls = fs
+      .readFileSync(installArgsLog, "utf8")
+      .trim()
+      .split("\n")
+      .map(JSON.parse);
+    assert.equal(recordedInstalls.length, cases.length);
+    for (const argv of recordedInstalls) {
+      assert.deepEqual(
+        argv,
+        process.platform === "darwin"
+          ? ["install", "--launchd", "--no-launchd-bootstrap", "--force", "--skip-doctor"]
+          : ["install", "--skip-doctor"]
+      );
     }
     console.log("desktop real install result consumer test ok");
   } finally {
