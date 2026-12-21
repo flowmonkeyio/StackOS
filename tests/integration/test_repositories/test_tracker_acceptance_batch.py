@@ -4,7 +4,8 @@ import pytest
 from sqlalchemy import event
 from sqlmodel import select
 
-from stackos.db.models import TrackerTicket
+from stackos.db.models import RunPlanStepStatus, TrackerTicket
+from stackos.repositories.run_plans import RunPlanRepository
 from stackos.repositories.tracker import TrackerRepository
 from tests.integration.test_repositories.test_tracker import (
     _ticket_create_state,
@@ -171,8 +172,20 @@ def test_batch_keeps_declared_gate_lane_through_completion(session, project_id, 
     )
 
 
-def test_batch_keeps_written_edge_type_until_dependencies_change(session, project_id, review_batch):
+@pytest.mark.parametrize("step_closed", [False, True])
+def test_batch_keeps_written_edge_type_until_dependencies_change(
+    session, project_id, review_batch, step_closed
+):
     repo, parent = review_batch
+    if step_closed:
+        mirror = repo.brief(project_id=project_id, ticket_key=parent).ticket
+        RunPlanRepository(session).record_step(
+            run_plan_id=mirror.run_plan_id,
+            run_id=mirror.run_id,
+            step_id="deliver",
+            status=RunPlanStepStatus.SUCCESS,
+            result_json={"summary": "Done"},
+        )
     _assert_batch(
         session,
         project_id,
@@ -186,6 +199,122 @@ def test_batch_keeps_written_edge_type_until_dependencies_change(session, projec
         ],
         [2],
     )
+
+
+@pytest.mark.parametrize("nested", [False, True])
+def test_review_requires_a_path_from_the_real_step(session, project_id, review_batch, nested):
+    repo, parent = review_batch
+    if nested:
+        mirror = repo.brief(project_id=project_id, ticket_key=parent).ticket
+        repo.create_ticket(
+            project_id=project_id,
+            task_key=mirror.task_key,
+            key="bundle",
+            title="Bundle",
+            parent_ticket_key=parent,
+            kind="group",
+            run_plan_id=mirror.run_plan_id,
+            run_plan_step_id=mirror.run_plan_step_id,
+            status="in-progress",
+        )
+    _assert_batch(
+        session,
+        project_id,
+        repo,
+        [
+            (
+                "impl-b",
+                {
+                    "parent_ticket_key": "bundle" if nested else None,
+                    "dependency_keys": ["bundle"] if nested else [],
+                },
+            ),
+            ("impl-b", _complete("impl-b")),
+        ],
+        [1],
+    )
+    result = repo.verify(project_id=project_id, ticket_key="impl-b")
+    assert any(not check["passed"] and parent in check["detail"] for check in result.checks)
+    if nested:
+        _assert_batch(
+            session,
+            project_id,
+            repo,
+            [
+                ("bundle", {"dependency_keys": [parent]}),
+                ("impl-b", _complete("impl-b")),
+            ],
+            [],
+        )
+
+
+def _exclusion(parent):
+    return {
+        "delivery_scope": {
+            "disposition": "excluded",
+            "parent_ticket_key": parent,
+            "reason": "Operator excluded scope",
+            "source_ref": "operator:scope",
+        }
+    }
+
+
+def test_exclusion_settles_containment_only(session, project_id, review_batch):
+    repo, parent = review_batch
+    _assert_batch(
+        session,
+        project_id,
+        repo,
+        [
+            ("impl-a", {"status": "aborted", "metadata_json": _exclusion(parent)}),
+            ("impl-b", {"lane_key": "verification", "add_dependency_keys": ["impl-a"]}),
+            ("impl-b", _complete("impl-b")),
+            ("impl-b", {"remove_dependency_keys": ["impl-a"]}),
+            ("impl-b", _complete("impl-b")),
+        ],
+        [2],
+    )
+    mirror = repo.brief(project_id=project_id, ticket_key=parent).ticket
+    handoff = f"workflow-{mirror.run_plan_id}-handoff"
+    repo.update_ticket(
+        project_id=project_id, ticket_key=handoff, patch_json={"add_dependency_keys": ["impl-b"]}
+    )
+    for key in ("impl-b", parent, handoff):
+        result = repo.verify(project_id=project_id, ticket_key=key)
+        assert all(
+            check["passed"] for check in result.checks if check["key"].startswith("workflow-")
+        )
+    for projection in ("full", "ui"):
+        snapshot = repo.get(project_id=project_id, task_key=mirror.task_key, projection=projection)
+        assert not any("can bypass" in w or "terminal child" in w for w in snapshot.graph.warnings)
+        if projection == "ui":
+            assert all(
+                "delivery_scope" not in (ticket.metadata_json or {}) for ticket in snapshot.tickets
+            )
+
+
+@pytest.mark.parametrize("marker", [None, {"source_ref": " "}, {"parent_ticket_key": "wrong"}])
+def test_bare_or_malformed_exclusion_still_requires_gate_path(
+    session, project_id, review_batch, marker
+):
+    repo, parent = review_batch
+    repo.update_ticket(project_id=project_id, ticket_key="impl-a", patch_json={"status": "aborted"})
+    if marker:
+        # Legacy invalid records must not waive a delivery obligation.
+        row = session.exec(select(TrackerTicket).where(TrackerTicket.key == "impl-a")).one()
+        row.metadata_json = {"delivery_scope": {**_exclusion(parent)["delivery_scope"], **marker}}
+        session.commit()
+    _assert_batch(
+        session,
+        project_id,
+        repo,
+        [
+            ("impl-b", {"lane_key": "verification"}),
+            ("impl-b", _complete("impl-b")),
+        ],
+        [1],
+    )
+    assert any("can bypass" in w for w in repo.get(project_id=project_id).graph.warnings)
 
 
 @pytest.mark.parametrize("nested", [False, True])
@@ -221,6 +350,25 @@ def test_join_must_follow_a_path_inside_its_group(session, project_id, nested):
         any("join is attached to bundle but is not reachable" in w for w in warnings) is not nested
     )
     assert any("can bypass delivery work (join)" in w for w in warnings) is not nested
+
+
+@pytest.mark.parametrize("lane", [" verification ", " done "])
+def test_padded_lane_restatement_preserves_terminal_gate(session, project_id, review_batch, lane):
+    repo, _ = review_batch
+    _assert_batch(
+        session,
+        project_id,
+        repo,
+        [
+            ("impl-a", {"lane_key": "verification", "add_dependency_keys": ["impl-b"]}),
+            ("impl-b", _complete("impl-b")),
+            ("impl-a", _complete("impl-a")),
+            ("impl-a", {"lane_key": lane}),
+        ],
+        [],
+    )
+    result = repo.verify(project_id=project_id, ticket_key="impl-a")
+    assert any(c["key"] == "workflow-child-gate-contained" and c["passed"] for c in result.checks)
 
 
 def test_verify_completed_child_identifies_missing_approval(session, project_id, review_batch):

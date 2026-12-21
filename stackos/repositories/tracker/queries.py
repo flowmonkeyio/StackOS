@@ -87,6 +87,7 @@ from stackos.repositories.tracker.utils import (
     ACTIVATES_DEPENDENCY_TYPE,
     DEFAULT_TRACKER_KEY,
     TERMINAL_TRACKER_STATUSES,
+    _clean_text,
     _is_closed_tracker_scope,
     _is_dependency_satisfied,
     _is_terminal_tracker_status,
@@ -100,6 +101,7 @@ from stackos.repositories.tracker.workflow import (
 from stackos.repositories.tracker.workflow_graph_analysis import (
     bypassing_workflow_gate_children,
     dependency_path_exists,
+    is_excluded_child,
     is_workflow_gate_child,
     terminal_workflow_children,
     workflow_scope_paths,
@@ -726,10 +728,34 @@ class TrackerQueryMixin:
             parent = (projected_tickets or {}).get(ticket.parent_ticket_id) or self._s.get(
                 TrackerTicket, ticket.parent_ticket_id
             )
+        if reviewed_child(self._s, ticket) and not is_excluded_child(ticket, parent):
+            step = self._s.get(RunPlanStep, ticket.run_plan_step_id)
+            mirror_key = workflow_step_ticket_key(ticket.run_plan_id, step.step_id)
+            # Direct children are checked below against their own mirror's scope.
+            # A nested or step-bound child also needs an unbroken path from it.
+            if (
+                parent is None
+                or parent.key != mirror_key
+                or parent.task_id != ticket.task_id
+                or not is_workflow_step_mirror_ticket(parent, step)
+            ):
+                checks.append(
+                    {
+                        "key": "workflow-child-reachable-from-mirror",
+                        "passed": self._reachable_from_mirror(
+                            ticket, step, mirror_key, projected_tickets, dependency_overrides
+                        ),
+                        "detail": (
+                            f"Connect {ticket.key} to workflow step {mirror_key} through "
+                            "an activation edge followed by dependencies within that step."
+                        ),
+                    }
+                )
         if (
             parent is not None
             and parent.run_plan_id == ticket.run_plan_id
             and parent.run_plan_step_id == ticket.run_plan_step_id
+            and not is_excluded_child(ticket, parent)
         ):
             siblings = self._workflow_child_rows(parent, projected_tickets)
             if not _is_closed_tracker_scope(parent.status, [child.status for child in siblings]):
@@ -787,7 +813,7 @@ class TrackerQueryMixin:
                             ),
                         }
                     )
-        if ticket.parent_ticket_id is None:
+        if self._is_workflow_step_mirror_ticket(ticket):
             children = self._workflow_child_rows(ticket, projected_tickets)
             if children:
                 open_children = [
@@ -883,6 +909,54 @@ class TrackerQueryMixin:
                     )
         return checks
 
+    def _reachable_from_mirror(
+        self,
+        ticket: TrackerTicket,
+        step: RunPlanStep,
+        mirror_key: str,
+        projected_tickets: dict[int, TrackerTicket] | None,
+        dependency_overrides: dict[int, dict[int, str]] | None,
+    ) -> bool:
+        mirror = self._ticket_by_key(ticket.tracker_id, mirror_key, missing_ok=True)
+        if (
+            mirror is None
+            or mirror.task_id != ticket.task_id
+            or not is_workflow_step_mirror_ticket(mirror, step)
+        ):
+            return False
+        mirror_id = _required_id(mirror.id, "mirror")
+        scope = self._workflow_step_parents(ticket, projected_tickets)
+        edges = self._workflow_dependency_edges(set(scope), dependency_overrides)
+        return dependency_path_exists(
+            mirror_id,
+            _required_id(ticket.id, "ticket"),
+            {
+                (source, target)
+                for (source, target), kind in edges.items()
+                if source != mirror_id
+                or (kind == ACTIVATES_DEPENDENCY_TYPE and scope[target] == mirror_id)
+            },
+        )
+
+    def _workflow_step_parents(
+        self, ticket: TrackerTicket, projected_tickets: dict[int, TrackerTicket] | None
+    ) -> dict[int, int | None]:
+        rows = self._s.exec(
+            select(TrackerTicket.id, TrackerTicket.parent_ticket_id).where(
+                TrackerTicket.task_id == ticket.task_id,
+                TrackerTicket.run_plan_id == ticket.run_plan_id,
+                TrackerTicket.run_plan_step_id == ticket.run_plan_step_id,
+            )
+        )
+        parents: dict[int, int | None] = {}
+        for node_id, owner_id in rows:
+            if node_id is None:
+                continue
+            if projected_tickets and node_id in projected_tickets:
+                owner_id = projected_tickets[node_id].parent_ticket_id
+            parents[node_id] = owner_id
+        return parents
+
     def _workflow_child_rows(
         self,
         step_ticket: TrackerTicket,
@@ -901,14 +975,14 @@ class TrackerQueryMixin:
             )
         )
 
-        if not projected_tickets:
-            return children
-        # Reparenting moves a child into or out of this scope for later checks.
-        return [child for child in children if child.id not in projected_tickets] + [
-            child
-            for child in projected_tickets.values()
-            if child.parent_ticket_id == step_ticket.id
-        ]
+        if projected_tickets:
+            # Reparenting moves a child into or out of this scope for later checks.
+            children = [child for child in children if child.id not in projected_tickets] + [
+                child
+                for child in projected_tickets.values()
+                if child.parent_ticket_id == step_ticket.id
+            ]
+        return [child for child in children if not is_excluded_child(child, step_ticket)]
 
     def _terminal_workflow_child_rows(
         self,
@@ -973,8 +1047,10 @@ class TrackerQueryMixin:
         for ticket_id, change_kind, patch_lane, after_lane, before_lane in revisions:
             if ticket_id not in unresolved:
                 continue
-            for lane in (patch_lane, after_lane, before_lane):
-                if isinstance(lane, str) and lane and lane != "done":
+            for value in (patch_lane, after_lane, before_lane):
+                # Revisions retain raw caller patches; the writer trims lane fields.
+                lane = _clean_text(value) if isinstance(value, str) else None
+                if lane and lane != "done":
                     lanes[ticket_id] = lane
                     unresolved.remove(ticket_id)
                     break
@@ -1034,31 +1110,31 @@ class TrackerQueryMixin:
         projected_tickets: dict[int, TrackerTicket] | None,
     ) -> tuple[bool, set[tuple[int, int]]]:
         parent_id = _required_id(parent.id, "parent")
-        child_ids = {c.id for c in children if c.id is not None}
+        child_ids = {
+            c.id
+            for c in children
+            if c.id is not None
+            and c.task_id == parent.task_id
+            and c.run_plan_id == parent.run_plan_id
+            and c.run_plan_step_id == parent.run_plan_step_id
+        }
         owners: dict[int, int] = {}
         if any(c.kind == TrackerTicketKind.GROUP for c in children):
             # A join can depend on leaves inside a sibling group. Read only
             # attachment IDs in this step, then overlay any batch reparenting.
-            rows = self._s.exec(
-                select(TrackerTicket.id, TrackerTicket.parent_ticket_id).where(
-                    TrackerTicket.task_id == parent.task_id,
-                    TrackerTicket.run_plan_id == parent.run_plan_id,
-                    TrackerTicket.run_plan_step_id == parent.run_plan_step_id,
-                )
-            )
-            for node_id, owner_id in rows:
-                if node_id is None:
-                    continue
-                if projected_tickets and node_id in projected_tickets:
-                    owner_id = projected_tickets[node_id].parent_ticket_id
+            for node_id, owner_id in self._workflow_step_parents(parent, projected_tickets).items():
                 if owner_id is not None:
                     owners[node_id] = owner_id
         scope = {parent_id, *child_ids, *owners}
         edges = self._workflow_dependency_edges(scope, dependency_overrides)
-        bridged = any(
-            edges.get((parent_id, child_id)) == ACTIVATES_DEPENDENCY_TYPE for child_id in child_ids
+        activated = {
+            child_id
+            for child_id in child_ids
+            if edges.get((parent_id, child_id)) == ACTIVATES_DEPENDENCY_TYPE
+        }
+        return bool(activated), workflow_scope_paths(
+            parent_id, child_ids, owners, set(edges), activated
         )
-        return bridged, workflow_scope_paths(parent_id, child_ids, owners, set(edges))
 
     def _workflow_dependency_edges(
         self,

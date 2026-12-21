@@ -4,7 +4,38 @@ from __future__ import annotations
 
 from collections.abc import Hashable, Iterable
 
+from stackos.db.models import TrackerTicket
+from stackos.repositories.tracker.schema import (
+    TrackerDeliveryScopeExclusion,
+    TrackerTicketOut,
+    TrackerTicketSummaryOut,
+)
+
+type Ticket = TrackerTicket | TrackerTicketOut | TrackerTicketSummaryOut
+
 _WORKFLOW_GATE_LANES = {"verification", "review", "release", "docs", "qa"}
+
+
+def is_excluded_child(ticket: Ticket, parent: Ticket | None) -> bool:
+    """A validated scope decision settles containment, never an explicit dependency."""
+    if (
+        parent is None
+        or parent.id == ticket.id
+        or parent.id != ticket.parent_ticket_id
+        or parent.task_id != ticket.task_id
+        or parent.project_id != ticket.project_id
+        or not isinstance(ticket.metadata_json, dict)
+    ):
+        return False
+    try:
+        return (
+            TrackerDeliveryScopeExclusion.from_metadata(
+                ticket.metadata_json, status=ticket.status, parent_ticket_key=parent.key
+            )
+            is not None
+        )
+    except ValueError:
+        return False
 
 
 def is_workflow_gate_child(
@@ -48,6 +79,7 @@ def workflow_scope_paths[Node: Hashable](
     children: set[Node],
     parent_by_node: dict[Node, Node],
     dependency_edges: set[tuple[Node, Node]],
+    activation_targets: set[Node],
 ) -> set[tuple[Node, Node]]:
     """Retain sibling paths through descendants, never through another branch.
 
@@ -55,6 +87,11 @@ def workflow_scope_paths[Node: Hashable](
     a path through a nested group never substitutes for a direct activation.
     """
     direct = children | {parent}
+    dependency_edges = {
+        (source, target)
+        for source, target in dependency_edges
+        if source != parent or target in activation_targets
+    }
     if not parent_by_node:
         return {edge for edge in dependency_edges if edge[0] in direct and edge[1] in direct}
     descendants: dict[Node, set[Node]] = {}
@@ -137,6 +174,7 @@ def bypassing_workflow_gate_children[Node: Hashable](
 __all__ = [
     "bypassing_workflow_gate_children",
     "dependency_path_exists",
+    "is_excluded_child",
     "is_workflow_gate_child",
     "terminal_workflow_children",
     "workflow_scope_paths",

@@ -66,13 +66,13 @@ from stackos.repositories.tracker.schema import (
     TaskDeliveryStateOut,
     TaskDeliveryStopContextOut,
     TrackerCorrectionIntent,
-    TrackerDeliveryScopeExclusion,
     TrackerTicketOut,
     TrackerTicketSummaryOut,
 )
 from stackos.repositories.tracker.setup import _delivery_host, _delivery_role_defaults
 from stackos.repositories.tracker.utils import TERMINAL_TRACKER_STATUSES
 from stackos.repositories.tracker.workflow import workflow_step_ticket_key
+from stackos.repositories.tracker.workflow_graph_analysis import is_excluded_child
 from stackos.task_candidates import archive_candidate, archive_layout, archive_source_digest
 from stackos.workflows.run_plan_schema import (
     find_run_plan_secret_findings,
@@ -1803,25 +1803,7 @@ def _rewind_progress(
 
 
 def _excluded_child(ticket, tickets_by_key):
-    """Legacy/malformed markers remain obligations; scope is attachment-specific."""
-    parent = tickets_by_key.get(ticket.parent_ticket_key)
-    if (
-        parent is None
-        or parent.id == ticket.id
-        or parent.id != ticket.parent_ticket_id
-        or parent.task_id != ticket.task_id
-        or parent.project_id != ticket.project_id
-    ):
-        return False
-    try:
-        return (
-            TrackerDeliveryScopeExclusion.from_metadata(
-                ticket.metadata_json, status=ticket.status, parent_ticket_key=parent.key
-            )
-            is not None
-        )
-    except ValueError:
-        return False
+    return is_excluded_child(ticket, tickets_by_key.get(ticket.parent_ticket_key))
 
 
 def _pending_step_child(tickets_by_key, mirror):

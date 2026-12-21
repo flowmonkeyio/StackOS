@@ -3,10 +3,13 @@
 
 from __future__ import annotations
 
+from sqlmodel import col, select
+
 from stackos.db.models import (
     TrackerItemStatus,
     TrackerLinkKind,
     TrackerSourceKind,
+    TrackerTicket,
     TrackerTicketKind,
 )
 from stackos.repositories.tracker.schema import (
@@ -26,6 +29,7 @@ from stackos.repositories.tracker.utils import (
 from stackos.repositories.tracker.workflow_graph_analysis import (
     bypassing_workflow_gate_children,
     dependency_path_exists,
+    is_excluded_child,
     is_workflow_gate_child,
     terminal_workflow_children,
     workflow_scope_paths,
@@ -139,6 +143,41 @@ class TrackerGraphMixin:
                         label=link.link_kind.value,
                     )
                 )
+        if summary:
+            # The UI deliberately omits ticket metadata. Recover only possible
+            # scope decisions for diagnostics without widening public snapshots.
+            ids = {
+                t.id
+                for t in tickets
+                if t.parent_ticket_id is not None
+                and t.status
+                in {
+                    TrackerItemStatus.DEFERRED,
+                    TrackerItemStatus.SKIPPED,
+                    TrackerItemStatus.ABORTED,
+                }
+            }
+            if ids:
+                scopes = dict(
+                    self._s.exec(
+                        select(
+                            TrackerTicket.id, col(TrackerTicket.metadata_json)["delivery_scope"]
+                        ).where(col(TrackerTicket.id).in_(ids))
+                    ).all()
+                )
+                tickets = [
+                    t.model_copy(
+                        update={
+                            "metadata_json": {
+                                **(t.metadata_json or {}),
+                                "delivery_scope": scopes[t.id],
+                            }
+                        }
+                    )
+                    if scopes.get(t.id) is not None
+                    else t
+                    for t in tickets
+                ]
         return TrackerGraphOut(
             nodes=nodes,
             edges=edges,
@@ -165,8 +204,10 @@ class TrackerGraphMixin:
     ) -> list[str]:
         warnings: list[str] = []
         tickets_by_task: dict[str, list[TrackerTicketOut]] = {}
+        tickets_by_key = {ticket.key: ticket for ticket in tickets}
         for ticket in tickets:
-            tickets_by_task.setdefault(ticket.task_key, []).append(ticket)
+            if not is_excluded_child(ticket, tickets_by_key.get(ticket.parent_ticket_key or "")):
+                tickets_by_task.setdefault(ticket.task_key, []).append(ticket)
         dependency_keys_by_task: dict[str, set[tuple[str, str]]] = {}
         for task_key, task_tickets in tickets_by_task.items():
             task_ticket_keys = {ticket.key for ticket in task_tickets}
@@ -309,7 +350,9 @@ class TrackerGraphMixin:
         }
         children_by_parent: dict[str, list[TrackerTicketOut]] = {}
         for ticket in tickets:
-            if ticket.parent_ticket_key:
+            if ticket.parent_ticket_key and not is_excluded_child(
+                ticket, tickets_by_key.get(ticket.parent_ticket_key)
+            ):
                 children_by_parent.setdefault(ticket.parent_ticket_key, []).append(ticket)
         paths_by_parent: dict[str, set[tuple[str, str]]] = {}
         for parent_key, children in children_by_parent.items():
@@ -326,8 +369,16 @@ class TrackerGraphMixin:
                     and row.run_plan_step_id == parent.run_plan_step_id
                     and row.parent_ticket_key
                 }
+            child_keys = {
+                child.key
+                for child in children
+                if child.task_id == parent.task_id
+                and child.run_plan_id == parent.run_plan_id
+                and child.run_plan_step_id == parent.run_plan_step_id
+            }
+            directly_bridged = {key for key in child_keys if (parent.key, key) in activation_edges}
             paths = workflow_scope_paths(
-                parent_key, {c.key for c in children}, owners, dependency_edges
+                parent_key, child_keys, owners, dependency_edges, directly_bridged
             )
             paths_by_parent[parent_key] = paths
             open_children = [
@@ -348,9 +399,6 @@ class TrackerGraphMixin:
                 )
             if _is_closed_tracker_scope(parent.status, [child.status for child in children]):
                 continue
-            directly_bridged = [
-                child.key for child in children if (parent.key, child.key) in activation_edges
-            ]
             if not directly_bridged:
                 warnings.append(
                     "Workflow step "
