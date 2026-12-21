@@ -1041,11 +1041,27 @@ gui/501/com.stackos.daemon = {
     assert "private-engineer" not in rendered
     assert "super-secret-value" not in rendered
 
+    ex_config_summary = launchd_cli._launchd_runtime_summary(
+        "gui/501/com.stackos.daemon = {\n"
+        "    state = spawn scheduled\n"
+        "    runs = 0\n"
+        "    last exit code = 78: EX_CONFIG\n"
+        "}\n"
+    )
+    assert ex_config_summary == {
+        "loaded": True,
+        "state": "spawn scheduled",
+        "pid": None,
+        "runs": 0,
+        "last_exit_code": "78: EX_CONFIG",
+    }
+
 
 @pytest.mark.parametrize(
     ("mode", "expected_fragment"),
     [
         ("crash", "daemon exited before becoming ready"),
+        ("ex_config", "daemon exited before becoming ready"),
         ("port_closed", "port 127.0.0.1:5180 not yet listening"),
         ("probe_timeout", "port 127.0.0.1:5180 listening, health probe timed out"),
     ],
@@ -1072,7 +1088,7 @@ def test_cli_restart_launchd_diagnostics_and_fenced_upgrade_guidance(
     monkeypatch.setattr(daemon_processes, "_tcp_can_connect", lambda *_a, **_k: False)
     monkeypatch.setattr(daemon_processes.time, "sleep", lambda _s: None)
 
-    if mode == "crash":
+    if mode in {"crash", "ex_config"}:
         monkeypatch.setattr(
             launchd_cli,
             "_launchd_runtime_summary",
@@ -1080,8 +1096,8 @@ def test_cli_restart_launchd_diagnostics_and_fenced_upgrade_guidance(
                 "loaded": True,
                 "state": "spawn scheduled",
                 "pid": None,
-                "runs": 1,
-                "last_exit_code": "3",
+                "runs": 0 if mode == "ex_config" else 1,
+                "last_exit_code": "78: EX_CONFIG" if mode == "ex_config" else "3",
             },
         )
         monkeypatch.setattr(
@@ -1121,6 +1137,9 @@ def test_cli_restart_launchd_diagnostics_and_fenced_upgrade_guidance(
     assert expected_fragment in result.stderr
     if mode == "crash":
         assert "last_exit_code=3" in result.stderr
+    elif mode == "ex_config":
+        assert "last_exit_code=78: EX_CONFIG" in result.stderr
+        assert "runs=0" in result.stderr
     else:
         assert "state=running, pid=84059, runs=1" in result.stderr
     assert "stackos finish-upgrade --upgrade-id upgrade-fenced-123" in result.stderr

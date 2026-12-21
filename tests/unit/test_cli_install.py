@@ -2868,6 +2868,41 @@ def test_cli_install_no_launchd_bootstrap_defers_load_and_validates_flags(
     assert "already current" in msg_second and "launchd bootstrap deferred" in msg_second
     assert events == ["bootout"]
 
+    # Exercise end-to-end CLI consumer (`stackos install --launchd --no-launchd-bootstrap`).
+    plist.write_text("<plist><dict>stale-cli</dict></plist>", encoding="utf-8")
+    events.clear()
+    monkeypatch.setattr(installer, "detect_mode", lambda: "package")
+    monkeypatch.setattr(
+        upgrade_cli,
+        "prepare_for_upgrade",
+        lambda *_a, **_k: {"status": "quiescent-bootstrap", "fenced": False},
+    )
+    monkeypatch.setattr(
+        installer,
+        "ensure_browser_launcher",
+        lambda **_k: (True, "launcher ready"),
+    )
+    monkeypatch.setattr(
+        installer,
+        "repair_mcp_hosts",
+        lambda **_k: (True, ["codex ok"]),
+    )
+    cli_res = CliRunner().invoke(
+        app,
+        [
+            "install",
+            "--prepared-integrations",
+            "--launchd",
+            "--force",
+            "--no-launchd-bootstrap",
+            "--skip-doctor",
+        ],
+        catch_exceptions=False,
+    )
+    assert cli_res.exit_code == 0, cli_res.stdout
+    assert "launchd bootstrap deferred" in cli_res.stdout
+    assert events == ["bootout"]
+
 
 def test_cli_install_prepared_integrations_reconciles_mcp_and_launcher_only(
     sandbox: Path,

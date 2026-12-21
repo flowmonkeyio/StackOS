@@ -584,7 +584,7 @@ def restart(
         def _check_launchd_early_exit() -> str | None:
             nonlocal probe_checks
             probe_checks += 1
-            if probe_checks < 2 and probe_checks % 2 != 0:
+            if probe_checks < 2 or probe_checks % 2 != 0:
                 return None
             summary = launchd._launchd_runtime_summary()
             if not summary.get("loaded"):
@@ -594,8 +594,6 @@ def restart(
             last_exit = summary.get("last_exit_code")
             if (
                 state != "running"
-                and isinstance(runs, int)
-                and runs >= 1
                 and last_exit not in (None, "0", "(never exited)")
                 and not daemon_processes._tcp_can_connect(daemon_host, daemon_port, timeout=0.1)
             ):

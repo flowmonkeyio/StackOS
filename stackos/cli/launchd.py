@@ -79,7 +79,7 @@ def _launchd_loaded() -> tuple[bool, str]:
 _LAUNCHD_STATE_RE = re.compile(r"^\s*state = ([A-Za-z0-9_ -]+?)\s*$")
 _LAUNCHD_PID_RE = re.compile(r"^\s*pid = (\d+)\s*$")
 _LAUNCHD_RUNS_RE = re.compile(r"^\s*runs = (\d+)\s*$")
-_LAUNCHD_EXIT_RE = re.compile(r"^\s*last exit code = ([A-Za-z0-9_() -]+?)\s*$")
+_LAUNCHD_EXIT_RE = re.compile(r"^\s*last exit code = ([A-Za-z0-9_:() -]+?)\s*$")
 
 
 def _launchd_runtime_summary(
