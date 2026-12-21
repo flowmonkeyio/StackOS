@@ -469,7 +469,8 @@ async function main() {
     assert.equal(failedUpgradeCalls, 2);
 
     // Exercise the actual service subprocess and install-state consumer. A CLI
-    // partial result is a failed continuation even after its global fence clears.
+    // partial result emits progress lines followed by indented multiline JSON (_echo_json)
+    // and is a failed continuation even after its global fence clears (Audit P1-3).
     const partialCliDir = makeUserDataPath();
     tempPaths.push(partialCliDir);
     const partialCli = path.join(partialCliDir, "stackos");
@@ -481,8 +482,9 @@ async function main() {
     };
     fs.writeFileSync(partialCli, `#!${process.execPath}
 if (process.argv[2] === "restart") {
-  console.log(JSON.stringify(${JSON.stringify(partialReceipt)}));
-  console.error("Managed upgrade: upgrade-partial-fixture has held task held-task handoff original; after repair use stackos finish-upgrade --upgrade-id upgrade-partial-fixture.");
+  console.log("restart: managed upgrade upgrade-partial-fixture; finishing target continuation...");
+  console.log(JSON.stringify(${JSON.stringify(partialReceipt)}, null, 2));
+  console.error("Managed upgrade: upgrade upgrade-partial-fixture continuation remains incomplete (status partial); held checkpoints: project 7 task held-task handoff original. After repairing these original checkpoints, use \`stackos finish-upgrade --upgrade-id upgrade-partial-fixture\`.");
   process.exitCode = 1;
 }
 `, { encoding: "utf8", mode: 0o755 });
@@ -496,11 +498,157 @@ if (process.argv[2] === "restart") {
     assert.equal(partialInstall.ok, false);
     assert.equal(partialInstall.phase, "restart");
     assert.equal(partialInstall.start.exitCode, 1);
-    assert.deepEqual(JSON.parse(partialInstall.start.stdout), partialReceipt);
+    assert.deepEqual(service.parseLastJsonObject(partialInstall.start), partialReceipt);
+    assert.equal(service.extractUpgradeFailureInfo(partialInstall).isPartialHold, true);
     assert.match(partialInstall.start.stderr, /finish-upgrade --upgrade-id upgrade-partial-fixture/);
     assert.deepEqual(service.readInstallState(failedUpgradeUserDataPath), lastGoodState);
     assert.equal(service.isLateReadinessRecoverable(partialInstall), false);
     delete process.env.STACKOS_DESKTOP_CLI;
+
+    // Audit P1-3: Non-readiness restart/postflight failures without slow-readiness signals
+    // must NOT arm automatic late-readiness retries.
+    const postflightDoctorFailure = {
+      ok: false,
+      phase: "restart",
+      skipped: false,
+      start: {
+        ok: false,
+        exitCode: 1,
+        stdout: "restart: managed upgrade upgrade-doc-fail\n",
+        stderr:
+          "Managed upgrade: target doctor failed (exit 9); continuation remains incomplete.\nRetry upgrade upgrade-doc-fail with `stackos finish-upgrade --upgrade-id upgrade-doc-fail` after repair.\n"
+      }
+    };
+    assert.equal(service.extractUpgradeFailureInfo(postflightDoctorFailure).isSlowReadiness, false);
+    assert.equal(
+      service.extractUpgradeFailureInfo(postflightDoctorFailure).isUpgradePostflightFailure,
+      true
+    );
+    assert.equal(service.isLateReadinessRecoverable(postflightDoctorFailure), false);
+
+    // Audit P2-3: A running replacement daemon whose launchd summary still reports a prior
+    // non-zero last_exit_code must NOT be misclassified as an immediate crash.
+    const runningWithHistoricalExitCode = {
+      ok: false,
+      phase: "restart",
+      skipped: false,
+      start: {
+        ok: false,
+        exitCode: 1,
+        stdout: "",
+        stderr:
+          "restart: launchd job loaded but daemon did not become ready (port 127.0.0.1:5180 not yet listening) (state=running, pid=84059, runs=2, last_exit_code=1); launchd job loaded\n"
+      }
+    };
+    const runningExitInfo = service.extractUpgradeFailureInfo(runningWithHistoricalExitCode);
+    assert.equal(runningExitInfo.isImmediateCrash, false);
+    assert.equal(runningExitInfo.isSlowReadiness, true);
+    assert.equal(service.isLateReadinessRecoverable(runningWithHistoricalExitCode), true);
+
+    // Verify hasPreparedLaunchdPlist() warm packaged macOS fast path and fallback behavior.
+    if (process.platform === "darwin") {
+      const plistRoot = makeUserDataPath();
+      tempPaths.push(plistRoot);
+      const fakeHome = path.join(plistRoot, "home");
+      const fakeResources = path.join(plistRoot, "Resources");
+      const fakeStackosRoot = path.join(fakeResources, "stackos");
+      const fakePackagedCli = path.join(fakeStackosRoot, "bin", "stackos");
+      const fakeCallLog = path.join(plistRoot, "cli-calls.jsonl");
+      fs.mkdirSync(path.dirname(fakePackagedCli), { recursive: true });
+      fs.writeFileSync(
+        fakePackagedCli,
+        `#!${process.execPath}
+const fs = require("node:fs");
+fs.appendFileSync(${JSON.stringify(fakeCallLog)}, JSON.stringify(process.argv.slice(2)) + "\\n");
+if (process.argv[2] === "autostart") {
+  console.log(JSON.stringify({
+    plist_present: true,
+    launchd_loaded: true,
+    launchctl_message: ${JSON.stringify(
+      `${path.join(fakeStackosRoot, ".venv", "bin", "python")} STACKOS_PACKAGED_CLI PYTHONHOME`
+    )}
+  }));
+}
+`,
+        { encoding: "utf8", mode: 0o755 }
+      );
+      const launchAgentsDir = path.join(fakeHome, "Library", "LaunchAgents");
+      fs.mkdirSync(launchAgentsDir, { recursive: true });
+      const plistFile = path.join(launchAgentsDir, "com.stackos.daemon.plist");
+      const validPlistXml = `<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+  <key>Label</key><string>com.stackos.daemon</string>
+  <key>ProgramArguments</key><array>
+    <string>${path.join(fakeStackosRoot, ".venv", "bin", "python")}</string>
+    <string>-m</string><string>stackos</string><string>serve</string>
+  </array>
+  <key>EnvironmentVariables</key><dict>
+    <key>STACKOS_DATA_DIR</key><string>${path.join(fakeHome, ".local", "share", "stackos")}</string>
+    <key>STACKOS_STATE_DIR</key><string>${path.join(fakeHome, ".local", "state", "stackos")}</string>
+    <key>STACKOS_HOST</key><string>127.0.0.1</string>
+    <key>STACKOS_PORT</key><string>5180</string>
+    <key>STACKOS_PACKAGED_CLI</key><string>${fakePackagedCli}</string>
+    <key>PYTHONHOME</key><string>${path.join(fakeStackosRoot, ".venv")}</string>
+  </dict>
+</dict></plist>`;
+      fs.writeFileSync(plistFile, validPlistXml, "utf8");
+
+      const prevHome = process.env.HOME;
+      const prevDataDir = process.env.STACKOS_DATA_DIR;
+      const prevStateDir = process.env.STACKOS_STATE_DIR;
+      const prevResourcesPath = process.resourcesPath;
+      try {
+        process.env.HOME = fakeHome;
+        delete process.env.STACKOS_DATA_DIR;
+        delete process.env.STACKOS_STATE_DIR;
+        delete process.env.STACKOS_DESKTOP_CLI;
+        process.resourcesPath = fakeResources;
+        service.setPackagedRuntime(true);
+
+        assert.equal(service.hasPreparedLaunchdPlist(), true);
+        // Matching plist + healthy daemon skips `autostart status --json` subprocess!
+        const fastWarm = await service.repairPreparedInstall({
+          checkHealthFn: async () => ({ ok: true, statusCode: 200 })
+        });
+        assert.equal(fastWarm.ok, true);
+        assert.equal(fastWarm.phase, "external-registration");
+        const fastCalls = fs
+          .readFileSync(fakeCallLog, "utf8")
+          .trim()
+          .split("\n")
+          .map(JSON.parse);
+        assert.deepEqual(fastCalls, [["install", "--prepared-integrations", "--skip-doctor"]]);
+
+        // Unhealthy daemon falls back to `autostart status --json`!
+        fs.writeFileSync(fakeCallLog, "");
+        const fallbackWarm = await service.repairPreparedInstall({
+          checkHealthFn: async () => ({ ok: false, error: "ECONNREFUSED" })
+        });
+        assert.equal(fallbackWarm.ok, true);
+        const fallbackCalls = fs
+          .readFileSync(fakeCallLog, "utf8")
+          .trim()
+          .split("\n")
+          .map(JSON.parse);
+        assert.deepEqual(fallbackCalls, [
+          ["autostart", "status", "--json"],
+          ["install", "--prepared-integrations", "--skip-doctor"]
+        ]);
+
+        // Mismatched plist path returns false and falls back to `autostart status --json`!
+        fs.writeFileSync(plistFile, validPlistXml.replace(fakeStackosRoot, "/Applications/OldStackOS.app/Contents/Resources/stackos"));
+        assert.equal(service.hasPreparedLaunchdPlist(), false);
+      } finally {
+        service.setPackagedRuntime(false);
+        process.resourcesPath = prevResourcesPath;
+        if (prevHome === undefined) delete process.env.HOME;
+        else process.env.HOME = prevHome;
+        if (prevDataDir === undefined) delete process.env.STACKOS_DATA_DIR;
+        else process.env.STACKOS_DATA_DIR = prevDataDir;
+        if (prevStateDir === undefined) delete process.env.STACKOS_STATE_DIR;
+        else process.env.STACKOS_STATE_DIR = prevStateDir;
+      }
+    }
 
     // Verify classification of crash vs slow-startup vs non-readiness phases.
     const crashRestart = {
@@ -678,16 +826,30 @@ if (process.argv[2] === "restart") {
       const ipcHandlers = new Map();
       const shownDialogs = [];
 
+      let nowMs = 1_000_000;
+      const FakeDate = function (...args) {
+        return new Date(...args);
+      };
+      FakeDate.now = () => nowMs;
+      let prepareInstallCalls = 0;
+      let directInstallOrRepairCalls = 0;
+
       const fakeService = {
         DAEMON_URL: "http://127.0.0.1:5180/",
         setPackagedRuntime() {},
         readPackagedBuildInfo: () => payloadB,
         extractUpgradeFailureInfo: service.extractUpgradeFailureInfo,
         isLateReadinessRecoverable: service.isLateReadinessRecoverable,
-        prepareInstalledVersion: async () => prepareInstallResult,
+        prepareInstalledVersion: async () => {
+          prepareInstallCalls += 1;
+          return prepareInstallResult;
+        },
         ensureDaemonReady: async () => ensureReadyResult,
         restartDaemon: async () => restartDaemonResult,
-        installOrRepair: async () => ({ ok: false, phase: "install" }),
+        installOrRepair: async () => {
+          directInstallOrRepairCalls += 1;
+          return { ok: false, phase: "install" };
+        },
         prepareBrowserRuntime: () => { browserPrepCalls += 1; },
         recoverLateReadiness: async (opts) => recoverHandler(opts)
       };
@@ -726,8 +888,9 @@ if (process.argv[2] === "restart") {
 
       const harness = {
         __dirname: src,
+        AbortController,
         URL,
-        Date,
+        Date: FakeDate,
         encodeURIComponent,
         JSON,
         Math,
@@ -888,9 +1051,94 @@ if (process.argv[2] === "restart") {
         /private-engineer|daemon\.log/
       );
 
-      // IPC stackos:install-or-repair cancels active late-readiness timer before running.
-      await ipcHandlers.get("stackos:install-or-repair")();
+      // IPC stackos:install-or-repair cancels active late-readiness timer and executes
+      // installation ONCE (not twice — Audit P2-6).
+      prepareInstallResult = { ok: true, phase: "ready", skipped: false };
+      prepareInstallCalls = 0;
+      directInstallOrRepairCalls = 0;
+      const ipcRepairResult = await ipcHandlers.get("stackos:install-or-repair")();
       assert.equal(timers.size, 0, "IPC install-or-repair must cancel active late-readiness timer");
+      assert.equal(ipcRepairResult.ok, true);
+      assert.equal(prepareInstallCalls, 1, "IPC install-or-repair must prepare installation exactly once");
+      assert.equal(directInstallOrRepairCalls, 0, "IPC install-or-repair must not run duplicate direct installOrRepair()");
+      assert.equal(loadedUrls.at(-1), fakeService.DAEMON_URL);
+
+      // Audit P1-4: Cancelled in-flight late-readiness recovery must NOT execute postflight
+      // (finish-upgrade / doctor) or overwrite install-state.json after a newer manual repair supersedes it.
+      {
+        const raceUserData = makeUserDataPath();
+        tempPaths.push(raceUserData);
+        await service.prepareInstalledVersion({
+          version: "1.0.0",
+          userDataPath: raceUserData,
+          payloadInfo: payloadA,
+          installOrRepairFn: okInstall
+        });
+        const baselineRaceState = service.readInstallState(raceUserData);
+        electronStub.app.getPath = () => raceUserData;
+
+        let resolveInFlightHealth = null;
+        let finishUpgradeInvocations = 0;
+        recoverHandler = (opts) =>
+          service.recoverLateReadiness({
+            ...opts,
+            checkHealthFn: () =>
+              new Promise((resolve) => {
+                resolveInFlightHealth = resolve;
+              }),
+            runStackosFn: async () => {
+              finishUpgradeInvocations += 1;
+              return {
+                ok: true,
+                exitCode: 0,
+                stdout: JSON.stringify({ upgrade_id: "upgrade-late-42", status: "continued", fenced: false }),
+                stderr: ""
+              };
+            }
+          });
+
+        prepareInstallResult = slowFencedRestart;
+        await harness.prepareAndLoadStackOS();
+        assert.equal(timers.size, 1);
+        const [raceTimerId, raceTick] = [...timers.entries()][0];
+        timers.delete(raceTimerId);
+        // Start tick 1 (now awaiting checkHealthFn inside service.recoverLateReadiness)
+        const inFlightTickPromise = raceTick();
+        assert.equal(typeof resolveInFlightHealth, "function");
+
+        // Newer manual repair supersedes Gen 1 and fails (without arming recovery).
+        prepareInstallResult = { ok: false, phase: "install", skipped: false };
+        await ipcHandlers.get("stackos:install-or-repair")();
+
+        // Now the superseded Gen 1 health check resolves healthy:
+        resolveInFlightHealth({ ok: true, statusCode: 200 });
+        await inFlightTickPromise;
+
+        assert.equal(finishUpgradeInvocations, 0, "cancelled recovery must not invoke finish-upgrade");
+        assert.deepEqual(
+          service.readInstallState(raceUserData),
+          baselineRaceState,
+          "cancelled recovery must not overwrite install-state.json"
+        );
+        electronStub.app.getPath = () => lateUserData;
+      }
+
+      // Audit P2-5: After the 5-minute late-readiness window expires, background polling
+      // stops and the failure screen updates truthfully so it no longer promises automatic opening.
+      recoverHandler = async () => ({ ok: false, pending: true });
+      prepareInstallResult = slowFencedRestart;
+      await harness.prepareAndLoadStackOS();
+      assert.equal(timers.size, 1);
+      assert.match(decodeURIComponent(loadedUrls.at(-1)), /will finish setup \(upgrade-late-42\) and open automatically/);
+      nowMs += 5 * 60 * 1000 + 1000;
+      const [expTimerId, expTick] = [...timers.entries()][0];
+      timers.delete(expTimerId);
+      await expTick();
+      assert.equal(timers.size, 0, "expired late-readiness recovery must stop scheduling polls");
+      const expiredPage = decodeURIComponent(loadedUrls.at(-1));
+      assert.match(expiredPage, /Automatic background recovery has stopped waiting/);
+      assert.match(expiredPage, /finish-upgrade --upgrade-id upgrade-late-42/);
+      assert.doesNotMatch(expiredPage, /open automatically/);
 
       prepareInstallResult = slowFencedRestart;
       await harness.prepareAndLoadStackOS();

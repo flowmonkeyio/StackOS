@@ -23,7 +23,7 @@ let availabilityController = null;
 let pendingDeepLink = null;
 let startupGeneration = 0;
 let lateReadinessTimer = null;
-let lateReadinessInFlight = false;
+let lateReadinessAbort = null;
 let lateReadinessQuitting = false;
 
 function escapeHtml(value) {
@@ -423,6 +423,16 @@ function failureCopy(title, payload) {
           "Open the daemon log from the Service menu to inspect the startup error, then choose Service > Install or Repair."
       };
     }
+    if (payload.lateReadinessExpired === true) {
+      return {
+        summary:
+          startError || "The local StackOS service did not become ready within 5 minutes.",
+        repair:
+          upgradeInfo && upgradeInfo.upgradeId
+            ? `Automatic background recovery has stopped waiting. Open the daemon log from the Service menu, choose Service > Open StackOS once the service is healthy, or run 'stackos finish-upgrade --upgrade-id ${upgradeInfo.upgradeId}'.`
+            : "Automatic background recovery has stopped waiting. Open the daemon log from the Service menu, then choose Service > Open StackOS or Service > Install or Repair to retry."
+      };
+    }
     if (lateRecoverable) {
       const upgradeNote =
         upgradeInfo && upgradeInfo.upgradeId ? ` (${upgradeInfo.upgradeId})` : "";
@@ -464,6 +474,16 @@ function failureCopy(title, payload) {
         "Open the daemon log from the Service menu to inspect the startup error, then choose Service > Install or Repair."
     };
   }
+  if (payload.lateReadinessExpired === true) {
+    return {
+      summary:
+        startError || "The local StackOS service did not become ready within 5 minutes.",
+      repair:
+        upgradeInfo && upgradeInfo.upgradeId
+          ? `Automatic background recovery has stopped waiting. Open the daemon log from the Service menu, choose Service > Open StackOS once the service is healthy, or run 'stackos finish-upgrade --upgrade-id ${upgradeInfo.upgradeId}'.`
+          : "Automatic background recovery has stopped waiting. Open the daemon log from the Service menu, then choose Service > Open StackOS or Service > Install or Repair to retry."
+    };
+  }
   if (lateRecoverable) {
     return {
       summary:
@@ -500,6 +520,10 @@ function cancelLateReadinessRecovery() {
   if (lateReadinessTimer !== null) {
     clearTimeout(lateReadinessTimer);
     lateReadinessTimer = null;
+  }
+  if (lateReadinessAbort !== null) {
+    lateReadinessAbort.abort();
+    lateReadinessAbort = null;
   }
 }
 
@@ -546,7 +570,8 @@ function scheduleLateReadinessRecovery(
   failurePayload,
   generation,
   forceInstall = false,
-  payloadInfo = null
+  payloadInfo = null,
+  failureTitle = "StackOS install or repair failed"
 ) {
   if (
     generation !== startupGeneration ||
@@ -558,25 +583,34 @@ function scheduleLateReadinessRecovery(
     return;
   }
   const deadline = Date.now() + LATE_READINESS_MAX_WAIT_MS;
+  const controller = typeof AbortController === "function" ? new AbortController() : null;
+  lateReadinessAbort = controller;
+  let inFlight = false;
+  const isCurrent = () =>
+    Boolean(
+      (!controller || !controller.signal.aborted) &&
+        generation === startupGeneration &&
+        !lateReadinessQuitting &&
+        mainWindow &&
+        !mainWindow.isDestroyed()
+    );
 
   const scheduleNext = () => {
+    if (!isCurrent()) {
+      return;
+    }
     lateReadinessTimer = setTimeout(async () => {
       lateReadinessTimer = null;
-      if (
-        generation !== startupGeneration ||
-        lateReadinessQuitting ||
-        !mainWindow ||
-        mainWindow.isDestroyed()
-      ) {
+      if (!isCurrent()) {
         return;
       }
-      if (lateReadinessInFlight) {
+      if (inFlight) {
         if (Date.now() < deadline) {
           scheduleNext();
         }
         return;
       }
-      lateReadinessInFlight = true;
+      inFlight = true;
       let recovered;
       try {
         recovered = await service.recoverLateReadiness({
@@ -584,7 +618,9 @@ function scheduleLateReadinessRecovery(
           version: app.getVersion(),
           userDataPath: app.getPath("userData"),
           payloadInfo,
-          runDoctor: forceInstall
+          runDoctor: forceInstall,
+          signal: controller ? controller.signal : null,
+          isCurrent
         });
       } catch (error) {
         recovered = {
@@ -594,28 +630,37 @@ function scheduleLateReadinessRecovery(
           error: error && error.message ? error.message : String(error)
         };
       } finally {
-        lateReadinessInFlight = false;
+        inFlight = false;
       }
 
-      if (
-        generation !== startupGeneration ||
-        lateReadinessQuitting ||
-        !mainWindow ||
-        mainWindow.isDestroyed()
-      ) {
+      if (!isCurrent() || (recovered && recovered.cancelled)) {
         return;
       }
       if (recovered && recovered.ok) {
+        if (lateReadinessAbort === controller) {
+          lateReadinessAbort = null;
+        }
         await completeWorkspaceOpen(generation, { showProgress: false });
         return;
       }
       if (recovered && recovered.pending) {
         if (Date.now() < deadline) {
           scheduleNext();
+          return;
         }
+        if (lateReadinessAbort === controller) {
+          lateReadinessAbort = null;
+        }
+        await loadFailure(failureTitle, {
+          ...failurePayload,
+          lateReadinessExpired: true
+        });
         return;
       }
-      await loadFailure("StackOS install or repair failed", recovered || failurePayload);
+      if (lateReadinessAbort === controller) {
+        lateReadinessAbort = null;
+      }
+      await loadFailure(failureTitle, recovered || failurePayload);
     }, LATE_READINESS_POLL_MS);
     lateReadinessTimer?.unref?.();
   };
@@ -623,7 +668,7 @@ function scheduleLateReadinessRecovery(
   scheduleNext();
 }
 
-async function prepareAndLoadStackOS({ forceInstall = false } = {}) {
+async function prepareAndLoadStackOS({ forceInstall = false, outcomeRef = null } = {}) {
   const generation = ++startupGeneration;
   cancelLateReadinessRecovery();
   if (!loadingPageActive) {
@@ -632,6 +677,7 @@ async function prepareAndLoadStackOS({ forceInstall = false } = {}) {
   startupProgressQueue = Promise.resolve();
   await showStartupProgress(forceInstall ? "Repairing StackOS..." : "Checking your setup...", 8);
   if (generation !== startupGeneration || lateReadinessQuitting) {
+    if (outcomeRef) outcomeRef.result = { ok: false, cancelled: true };
     return;
   }
   const payloadInfo = service.readPackagedBuildInfo();
@@ -645,11 +691,19 @@ async function prepareAndLoadStackOS({ forceInstall = false } = {}) {
     onProgress: showStartupProgress
   });
   if (generation !== startupGeneration || lateReadinessQuitting) {
+    if (outcomeRef) outcomeRef.result = { ok: false, cancelled: true };
     return;
   }
   if (!install.ok) {
+    if (outcomeRef) outcomeRef.result = install;
     await loadFailure("StackOS install or repair failed", install);
-    scheduleLateReadinessRecovery(install, generation, forceInstall, payloadInfo);
+    scheduleLateReadinessRecovery(
+      install,
+      generation,
+      forceInstall,
+      payloadInfo,
+      "StackOS install or repair failed"
+    );
     return;
   }
 
@@ -657,15 +711,31 @@ async function prepareAndLoadStackOS({ forceInstall = false } = {}) {
     onProgress: showStartupProgress
   });
   if (generation !== startupGeneration || lateReadinessQuitting) {
+    if (outcomeRef) outcomeRef.result = { ok: false, cancelled: true };
     return;
   }
   if (!ready.ok) {
+    if (outcomeRef) outcomeRef.result = ready;
     await loadFailure("StackOS service is not ready", ready);
-    scheduleLateReadinessRecovery(ready, generation, false, payloadInfo);
+    scheduleLateReadinessRecovery(
+      ready,
+      generation,
+      false,
+      payloadInfo,
+      "StackOS service is not ready"
+    );
     return;
   }
   void service.prepareBrowserRuntime();
-  await completeWorkspaceOpen(generation, { showProgress: true, prepareBrowser: false });
+  const opened = await completeWorkspaceOpen(generation, {
+    showProgress: true,
+    prepareBrowser: false
+  });
+  if (outcomeRef) {
+    outcomeRef.result = opened
+      ? { ...install, ok: true, health: ready.health }
+      : { ok: false, cancelled: true };
+  }
 }
 
 function windowBackground() {
@@ -912,7 +982,8 @@ function createMenu() {
           effectiveResult,
           generation,
           false,
-          service.readPackagedBuildInfo()
+          service.readPackagedBuildInfo(),
+          "StackOS service is not ready"
         );
       }
       await showCommandResult("Restart Service", effectiveResult);
@@ -968,13 +1039,9 @@ function registerIpc() {
     notifications: notificationController ? notificationController.state : null
   }));
   ipcMain.handle("stackos:install-or-repair", async () => {
-    startupGeneration += 1;
-    cancelLateReadinessRecovery();
-    const result = await service.installOrRepair();
-    if (result.ok) {
-      await prepareAndLoadStackOS({ forceInstall: true });
-    }
-    return result;
+    const outcomeRef = { result: { ok: false, cancelled: true } };
+    await prepareAndLoadStackOS({ forceInstall: true, outcomeRef });
+    return outcomeRef.result;
   });
   ipcMain.handle("stackos:restart-service", async () => {
     const generation = ++startupGeneration;
@@ -990,7 +1057,8 @@ function registerIpc() {
         },
         generation,
         false,
-        service.readPackagedBuildInfo()
+        service.readPackagedBuildInfo(),
+        "StackOS service is not ready"
       );
     }
     return result;

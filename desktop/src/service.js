@@ -191,12 +191,69 @@ function createInstallProgressReporter(options) {
   };
 }
 
+function escapePlistXml(value) {
+  return String(value)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
+function hasPreparedLaunchdPlist({
+  homeDir = process.env.HOME || os.homedir(),
+  root = packagedStackosRoot()
+} = {}) {
+  if (!root || !homeDir) {
+    return false;
+  }
+  const plistPath = path.join(homeDir, "Library", "LaunchAgents", "com.stackos.daemon.plist");
+  let content;
+  try {
+    content = fs.readFileSync(plistPath, "utf8");
+  } catch (_error) {
+    return false;
+  }
+  const expectedDataDir =
+    process.env.STACKOS_DATA_DIR || path.join(homeDir, ".local", "share", "stackos");
+  const expectedStateDir =
+    process.env.STACKOS_STATE_DIR || path.join(homeDir, ".local", "state", "stackos");
+  const requiredSnippets = [
+    "<string>com.stackos.daemon</string>",
+    `<string>${escapePlistXml(path.join(root, ".venv", "bin", "python"))}</string>`,
+    "<key>STACKOS_PACKAGED_CLI</key>",
+    `<string>${escapePlistXml(path.join(root, "bin", "stackos"))}</string>`,
+    "<key>PYTHONHOME</key>",
+    `<string>${escapePlistXml(path.join(root, ".venv"))}</string>`,
+    "<key>STACKOS_DATA_DIR</key>",
+    `<string>${escapePlistXml(expectedDataDir)}</string>`,
+    "<key>STACKOS_STATE_DIR</key>",
+    `<string>${escapePlistXml(expectedStateDir)}</string>`,
+    "<key>STACKOS_HOST</key>",
+    `<string>${escapePlistXml(DAEMON_HOST)}</string>`,
+    "<key>STACKOS_PORT</key>",
+    `<string>${escapePlistXml(String(DAEMON_PORT))}</string>`
+  ];
+  return requiredSnippets.every((snippet) => content.includes(snippet));
+}
+
 function runStackos(args, options = {}) {
   const resolved = resolveStackosCommand();
   const timeoutMs = options.timeoutMs || 120000;
+  const abortSignal = options.signal || null;
   const outputLimit = Number.isFinite(options.outputLimit)
     ? Math.max(12000, Math.min(Math.floor(options.outputLimit), 1048576)) : 12000;
   const cwd = options.cwd || repoRoot();
+  if (abortSignal && abortSignal.aborted) {
+    return Promise.resolve({
+      ok: false,
+      cancelled: true,
+      commandMode: resolved.mode,
+      args,
+      exitCode: null,
+      signal: "SIGTERM",
+      stdout: "",
+      stderr: "aborted"
+    });
+  }
   if (resolved.error || !resolved.command) {
     return Promise.resolve({
       ok: false,
@@ -236,6 +293,22 @@ function runStackos(args, options = {}) {
     const timer = setTimeout(() => {
       child.kill("SIGTERM");
     }, timeoutMs);
+    const onAbort = () => {
+      child.kill("SIGTERM");
+    };
+    if (abortSignal) {
+      if (abortSignal.aborted) {
+        onAbort();
+      } else {
+        abortSignal.addEventListener("abort", onAbort, { once: true });
+      }
+    }
+    const cleanupTimers = () => {
+      clearTimeout(timer);
+      if (abortSignal) {
+        abortSignal.removeEventListener("abort", onAbort);
+      }
+    };
 
     child.stdout.on("data", (chunk) => {
       const text = chunk.toString();
@@ -252,9 +325,10 @@ function runStackos(args, options = {}) {
       }
     });
     child.on("error", (error) => {
-      clearTimeout(timer);
+      cleanupTimers();
       resolve({
         ok: false,
+        cancelled: Boolean(abortSignal && abortSignal.aborted),
         commandMode: resolved.mode,
         args,
         exitCode: null,
@@ -263,9 +337,11 @@ function runStackos(args, options = {}) {
       });
     });
     child.on("close", (code, signal) => {
-      clearTimeout(timer);
+      cleanupTimers();
+      const cancelled = Boolean(abortSignal && abortSignal.aborted);
       resolve({
-        ok: code === 0,
+        ok: !cancelled && code === 0,
+        cancelled,
         commandMode: resolved.mode,
         args,
         exitCode: code,
@@ -372,8 +448,37 @@ function readinessFromDoctor(result, { installation = false } = {}) {
   };
 }
 
-function checkHealth(timeoutMs = 2000) {
+function checkHealth(timeoutMs = 2000, options = {}) {
+  const effectiveTimeoutMs =
+    typeof timeoutMs === "object" && timeoutMs !== null
+      ? Number.isFinite(timeoutMs.timeoutMs)
+        ? timeoutMs.timeoutMs
+        : 2000
+      : timeoutMs;
+  const abortSignal =
+    typeof timeoutMs === "object" && timeoutMs !== null
+      ? timeoutMs.signal || null
+      : options?.signal || null;
+  if (abortSignal && abortSignal.aborted) {
+    return Promise.resolve({
+      ok: false,
+      cancelled: true,
+      error: "aborted"
+    });
+  }
   return new Promise((resolve) => {
+    let settled = false;
+    let onAbort = null;
+    const finish = (outcome) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      if (abortSignal && onAbort) {
+        abortSignal.removeEventListener("abort", onAbort);
+      }
+      resolve(outcome);
+    };
     const req = http.get(HEALTH_URL, (res) => {
       let body = "";
       res.setEncoding("utf8");
@@ -381,20 +486,60 @@ function checkHealth(timeoutMs = 2000) {
         body += chunk;
       });
       res.on("end", () => {
-        resolve({
-          ok: res.statusCode >= 200 && res.statusCode < 300,
+        if (abortSignal && abortSignal.aborted) {
+          finish({
+            ok: false,
+            cancelled: true,
+            error: "aborted"
+          });
+          return;
+        }
+        let dbReachable = true;
+        if (body.trim()) {
+          try {
+            const parsed = JSON.parse(body);
+            if (
+              parsed &&
+              typeof parsed === "object" &&
+              (parsed.db_status === "unreachable" || parsed.ok === false)
+            ) {
+              dbReachable = false;
+            }
+          } catch (_error) {
+            // Preserve compatibility with minimal non-JSON health test doubles.
+          }
+        }
+        finish({
+          ok: res.statusCode >= 200 && res.statusCode < 300 && dbReachable,
           statusCode: res.statusCode,
           body: trimOutput(body, 2000)
         });
       });
     });
 
-    req.setTimeout(timeoutMs, () => {
+    onAbort = () => {
+      req.destroy(new Error("aborted"));
+      finish({
+        ok: false,
+        cancelled: true,
+        error: "aborted"
+      });
+    };
+    if (abortSignal) {
+      if (abortSignal.aborted) {
+        onAbort();
+        return;
+      }
+      abortSignal.addEventListener("abort", onAbort, { once: true });
+    }
+
+    req.setTimeout(effectiveTimeoutMs, () => {
       req.destroy(new Error("health check timed out"));
     });
     req.on("error", (error) => {
-      resolve({
+      finish({
         ok: false,
+        cancelled: Boolean(abortSignal && abortSignal.aborted),
         error: error.message
       });
     });
@@ -568,33 +713,65 @@ async function prepareUpdate(archivePath) {
   };
 }
 
+function findBalancedJsonObjectEnd(text, startIndex) {
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let index = startIndex; index < text.length; index += 1) {
+    const ch = text[index];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === "\\") {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+    } else if (ch === "{") {
+      depth += 1;
+    } else if (ch === "}") {
+      depth -= 1;
+      if (depth === 0) {
+        return index;
+      }
+    }
+  }
+  return -1;
+}
+
 function parseLastJsonObject(result) {
   const direct = parseJsonResult(result);
-  if (direct && typeof direct === "object") {
+  if (direct && typeof direct === "object" && !Array.isArray(direct)) {
     return direct;
   }
   if (!result || typeof result.stdout !== "string" || !result.stdout.trim()) {
     return null;
   }
-  const lines = result.stdout
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter(Boolean);
-  for (let index = lines.length - 1; index >= 0; index -= 1) {
-    const line = lines[index];
-    if (!line.startsWith("{")) {
+  const text = result.stdout;
+  let lastParsed = null;
+  for (let index = 0; index < text.length; index += 1) {
+    if (text[index] !== "{") {
+      continue;
+    }
+    const endIndex = findBalancedJsonObjectEnd(text, index);
+    if (endIndex < 0) {
       continue;
     }
     try {
-      const parsed = JSON.parse(line);
+      const parsed = JSON.parse(text.slice(index, endIndex + 1));
       if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-        return parsed;
+        lastParsed = parsed;
+        index = endIndex;
       }
     } catch (_error) {
-      // Keep scanning upward for the JSON receipt envelope.
+      // Ignore prose braces and continue scanning forward for real JSON envelopes.
     }
   }
-  return null;
+  return lastParsed;
 }
 
 function extractUpgradeFailureInfo(payload) {
@@ -603,6 +780,7 @@ function extractUpgradeFailureInfo(payload) {
       receipt: null,
       upgradeId: null,
       isPartialHold: false,
+      isUpgradePostflightFailure: false,
       isImmediateCrash: false,
       isSlowReadiness: false
     };
@@ -614,14 +792,7 @@ function extractUpgradeFailureInfo(payload) {
     payload.externalRepair?.restart ||
     null;
   const installCmd = payload.install || payload.externalRepair?.install || null;
-  const receipt = parseLastJsonObject(serviceCmd);
-  const isPartialHold = Boolean(
-    receipt &&
-      (receipt.status === "partial" ||
-        receipt.recovery_required === true ||
-        (Array.isArray(receipt.checkpoints) &&
-          receipt.checkpoints.some((item) => item && item.status === "held")))
-  );
+  const receipt = parseLastJsonObject(serviceCmd) || parseLastJsonObject(payload);
   const combinedStderr = [
     payload.finishUpgrade?.stderr,
     payload.start?.stderr,
@@ -640,6 +811,21 @@ function extractUpgradeFailureInfo(payload) {
     .join("\n");
   const combined = `${combinedStderr}\n${combinedStdout}`;
 
+  const isPartialHold =
+    Boolean(
+      receipt &&
+        (receipt.status === "partial" ||
+          receipt.recovery_required === true ||
+          (Array.isArray(receipt.checkpoints) &&
+            receipt.checkpoints.some((item) => item && item.status === "held")))
+    ) ||
+    /(?:held checkpoints:|has held task\b|\(status partial\))/i.test(combinedStderr);
+
+  const isUpgradePostflightFailure =
+    /(?:continuation remains incomplete|Managed upgrade (?:finishUpgrade|prepareUpgrade|upgradeStatus) failed|target doctor (?:failed|did not complete)|cannot prove source quiescence|worker reservations remain|source lacks the managed-upgrade handshake|preparation did not confirm quiescence)/i.test(
+      combinedStderr
+    );
+
   let upgradeId = null;
   if (typeof receipt?.upgrade_id === "string" && /^upgrade-[A-Za-z0-9_-]+$/.test(receipt.upgrade_id)) {
     upgradeId = receipt.upgrade_id;
@@ -650,20 +836,33 @@ function extractUpgradeFailureInfo(payload) {
     }
   }
 
+  const hasRunningLaunchdState = /\bstate=running\b/i.test(combinedStderr);
+  const hasNonZeroExitCode = /\blast_exit_code=(?!0\b|\(never exited\))[A-Za-z0-9_: -]+/i.test(
+    combinedStderr
+  );
   const isImmediateCrash =
-    /(?:daemon exited with code|daemon exited before becoming ready|launchd job exited before readiness|last_exit_code=(?!0\b|\(never exited\)))/i.test(
-      combinedStderr
-    );
-  const isSlowReadiness =
-    /(?:did not become ready|health check timed out|not yet listening|health probe timed out)/i.test(
+    /(?:daemon exited with code|daemon exited before becoming ready|launchd job exited before readiness)/i.test(
       combinedStderr
     ) ||
-    Boolean(payload.health && payload.health.ok === false);
+    (!hasRunningLaunchdState && hasNonZeroExitCode);
+
+  const healthProbeFailed = Boolean(
+    (payload.health && payload.health.ok === false) ||
+      (payload.start?.health && payload.start.health.ok === false) ||
+      (payload.restart?.health && payload.restart.health.ok === false) ||
+      (payload.externalRepair?.restart?.health &&
+        payload.externalRepair.restart.health.ok === false)
+  );
+  const isSlowReadiness =
+    /(?:did not become ready|health check timed out|not yet listening|health probe timed out|timed out waiting for)/i.test(
+      combinedStderr
+    ) || healthProbeFailed;
 
   return {
     receipt,
     upgradeId,
     isPartialHold,
+    isUpgradePostflightFailure,
     isImmediateCrash,
     isSlowReadiness
   };
@@ -677,7 +876,12 @@ function isLateReadinessRecoverable(payload) {
     return false;
   }
   const info = extractUpgradeFailureInfo(payload);
-  if (info.isPartialHold || info.isImmediateCrash) {
+  if (
+    info.isPartialHold ||
+    info.isUpgradePostflightFailure ||
+    info.isImmediateCrash ||
+    !info.isSlowReadiness
+  ) {
     return false;
   }
   const phase = typeof payload.phase === "string" ? payload.phase : null;
@@ -893,6 +1097,15 @@ async function repairPreparedInstall(options = 180) {
   }
 
   await reportProgress(lifecycle, "Checking autostart...", 20);
+  const checkHealthFn =
+    typeof lifecycle.checkHealthFn === "function" ? lifecycle.checkHealthFn : checkHealth;
+  if (hasPreparedLaunchdPlist()) {
+    const liveHealth = await checkHealthFn(1500);
+    if (liveHealth && liveHealth.ok) {
+      return repairPreparedIntegrations(lifecycle);
+    }
+  }
+
   const status = await autostartStatus({
     ...lifecycle,
     timeoutSeconds: 20
@@ -1052,10 +1265,11 @@ async function prepareInstalledVersion({
   };
 }
 
-async function runDoctor() {
+async function runDoctor(options = {}) {
   const result = await runStackos(["doctor", "--json"], {
     timeoutMs: 60000,
-    outputLimit: 1048576
+    outputLimit: 1048576,
+    signal: options?.signal || null
   });
   const parsed = parseDoctorPayload(result);
   return {
@@ -1107,10 +1321,22 @@ async function recoverLateReadiness({
   userDataPath,
   payloadInfo = readPackagedBuildInfo(),
   runDoctor: shouldRunDoctor = false,
+  signal = null,
+  isCurrent = () => true,
   checkHealthFn = checkHealth,
   runStackosFn = runStackos,
   runDoctorFn = runDoctor
 } = {}) {
+  const isCancelled = () => Boolean((signal && signal.aborted) || !isCurrent());
+  const cancelledResult = () => ({
+    ok: false,
+    pending: false,
+    cancelled: true
+  });
+
+  if (isCancelled()) {
+    return cancelledResult();
+  }
   if (!isLateReadinessRecoverable(failurePayload)) {
     return {
       ok: false,
@@ -1120,7 +1346,10 @@ async function recoverLateReadiness({
     };
   }
 
-  const health = await checkHealthFn();
+  const health = await checkHealthFn({ signal });
+  if (isCancelled()) {
+    return cancelledResult();
+  }
   if (!health || !health.ok) {
     return {
       ok: false,
@@ -1144,7 +1373,10 @@ async function recoverLateReadiness({
     const finishArgs = info.upgradeId
       ? ["finish-upgrade", "--upgrade-id", info.upgradeId]
       : ["finish-upgrade"];
-    finishUpgrade = await runStackosFn(finishArgs, { timeoutMs: 120000 });
+    finishUpgrade = await runStackosFn(finishArgs, { timeoutMs: 120000, signal });
+    if (isCancelled() || finishUpgrade?.cancelled) {
+      return cancelledResult();
+    }
     const finishReceipt = parseLastJsonObject(finishUpgrade);
     if (
       !finishUpgrade.ok ||
@@ -1173,7 +1405,13 @@ async function recoverLateReadiness({
     repair: null
   };
   if (shouldRunDoctor) {
-    doctor = await runDoctorFn();
+    if (isCancelled()) {
+      return cancelledResult();
+    }
+    doctor = await runDoctorFn({ signal });
+    if (isCancelled() || doctor?.cancelled) {
+      return cancelledResult();
+    }
     readiness = readinessFromDoctor(doctor, { installation: true });
     if (!readiness.ok) {
       return {
@@ -1189,7 +1427,10 @@ async function recoverLateReadiness({
     }
   }
 
-  const confirmedHealth = await checkHealthFn();
+  const confirmedHealth = await checkHealthFn({ signal });
+  if (isCancelled()) {
+    return cancelledResult();
+  }
   if (!confirmedHealth || !confirmedHealth.ok) {
     return {
       ok: false,
@@ -1198,6 +1439,9 @@ async function recoverLateReadiness({
     };
   }
 
+  if (isCancelled()) {
+    return cancelledResult();
+  }
   if (userDataPath && version && failurePayload.skipped === false) {
     const installKey =
       failurePayload.installKey || installKeyFor({ version, payloadInfo });
@@ -1238,6 +1482,7 @@ module.exports = {
   autostartStatus,
   ensureDaemonReady,
   extractUpgradeFailureInfo,
+  hasPreparedLaunchdPlist,
   installOrRepair,
   installKeyFor,
   installStatePath,
