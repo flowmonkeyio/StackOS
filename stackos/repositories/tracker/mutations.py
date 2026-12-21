@@ -39,7 +39,12 @@ from stackos.repositories.base import (
     validate_transition,
 )
 from stackos.repositories.run_plan_state import TERMINAL_PLAN_STATUSES, TERMINAL_RUN_STATUSES
-from stackos.repositories.tracker.acceptance import accepted, requires_review, reviewed_child
+from stackos.repositories.tracker.acceptance import (
+    accepted,
+    requires_review,
+    review_step_child,
+    reviewed_child,
+)
 from stackos.repositories.tracker.board import BoardColumn, task_columns
 from stackos.repositories.tracker.events import TrackerTaskChange, _tracker_task_path
 from stackos.repositories.tracker.ordering import next_task_position, task_column_rows
@@ -147,6 +152,36 @@ _TICKET_JSON_PATCH_FIELDS = (
     "context_json",
     "metadata_json",
 )
+
+
+def _review_scope_changed(ticket: TrackerTicket, patch: dict[str, Any]) -> bool:
+    if {
+        "parent_ticket_key",
+        "dependency_keys",
+        "add_dependency_keys",
+        "remove_dependency_keys",
+    } & patch.keys():
+        return True
+    if "context_json" in patch:
+        context = ticket.context_json or {}
+        proposed = patch["context_json"] or {}
+        if any(
+            proposed.get(key) != context.get(key)
+            for key in ("review_basis", "contract_revision", "correction")
+        ):
+            return True
+    return any(
+        field in patch and patch[field] != getattr(ticket, field)
+        for field in (
+            "title",
+            "goal",
+            "source_json",
+            "definition_of_done_json",
+            "constraints_json",
+            "expected_changes_json",
+            "allowed_paths_json",
+        )
+    )
 
 
 class TrackerMutationMixin:
@@ -1467,6 +1502,7 @@ class TrackerMutationMixin:
         self._validate_workflow_ticket_initial_status(
             key=key,
             status=status,
+            blocker_reason=blocker_reason,
             run_plan_id=run_plan_id,
             run_plan_step_id=run_plan_step_id,
             allow_workflow_status_from_run_plan=allow_workflow_status_from_run_plan,
@@ -1712,7 +1748,9 @@ class TrackerMutationMixin:
         dependency_preview = self._validate_ticket_patch(
             tracker, ticket, patch_json, runner_accepted=runner_accepted
         )
-        now = self._project_ticket_patch(tracker, ticket, patch_json)
+        now = self._project_ticket_patch(
+            tracker, ticket, patch_json, runner_accepted=runner_accepted
+        )
         if dependency_preview is not None:
             final_keys = dependency_preview.final_dependency_keys
             for dep in self._dependency_rows_for_ticket(ticket.id):
@@ -1732,20 +1770,38 @@ class TrackerMutationMixin:
         self._s.add(ticket)
 
     def _project_ticket_patch(
-        self, tracker: TaskTracker, ticket: TrackerTicket, patch_json: dict[str, Any]
+        self,
+        tracker: TaskTracker,
+        ticket: TrackerTicket,
+        patch_json: dict[str, Any],
+        *,
+        runner_accepted: bool = False,
     ) -> datetime:
         """Apply row fields to either a preview copy or the actual ticket."""
         metadata = self._ticket_metadata_after_patch(ticket, patch_json)
         now = _utcnow()
+        reviewed = reviewed_child(self._s, ticket)
+        previous_review = (ticket.completion_evidence_json or {}).get("independent_review")
+        retire_review = (
+            reviewed
+            and previous_review is not None
+            and _review_scope_changed(ticket, patch_json)
+            and (
+                "completion_evidence_json" not in patch_json
+                or (patch_json["completion_evidence_json"] or {}).get("independent_review")
+                == previous_review
+            )
+        )
         if "status" in patch_json:
             new_status = _status_value(str(patch_json["status"]))
             if ticket.status != new_status:
-                if ticket.status == TrackerItemStatus.COMPLETE and reviewed_child(self._s, ticket):
-                    # Keep the old receipt in revision history, never as current approval.
-                    evidence = dict(ticket.completion_evidence_json or {})
-                    if "independent_review" in evidence:
-                        evidence.pop("independent_review")
-                        ticket.completion_evidence_json = evidence
+                if reviewed and ticket.status == TrackerItemStatus.COMPLETE:
+                    retire_review = True
+                    ticket.outcome = None
+                if reviewed and new_status == TrackerItemStatus.COMPLETE:
+                    # A rejection from a previous attempt is not the accepted outcome.
+                    ticket.outcome = None
+                    retire_review = runner_accepted
                 ticket.status = new_status
                 if new_status == TrackerItemStatus.IN_PROGRESS:
                     ticket.started_at = ticket.started_at or now
@@ -1756,8 +1812,6 @@ class TrackerMutationMixin:
                 elif new_status in TERMINAL_TRACKER_STATUSES:
                     ticket.completed_at = now
                     ticket.lane_key = "done"
-                    if new_status == TrackerItemStatus.COMPLETE:
-                        ticket.blocker_reason = None
                 else:
                     ticket.completed_at = None
         for field in _TICKET_TEXT_PATCH_FIELDS:
@@ -1775,6 +1829,12 @@ class TrackerMutationMixin:
         for field in _TICKET_JSON_PATCH_FIELDS:
             if field in patch_json:
                 setattr(ticket, field, redact_secrets(_jsonable(patch_json[field])))
+        # Retire after JSON replacement, including a caller's read/merge/write
+        # of the full evidence object. Revision history retains the old receipt.
+        if retire_review and ticket.completion_evidence_json:
+            evidence = dict(ticket.completion_evidence_json)
+            evidence.pop("independent_review", None)
+            ticket.completion_evidence_json = evidence
         ticket.metadata_json = metadata
         return now
 
@@ -1785,7 +1845,8 @@ class TrackerMutationMixin:
         patch_json: dict[str, Any],
         *,
         runner_accepted: bool = False,
-        dependency_overrides: dict[int, list[int]] | None = None,
+        dependency_overrides: dict[int, dict[int, str]] | None = None,
+        projected_tickets: dict[int, TrackerTicket] | None = None,
     ) -> TrackerDependencyPreviewOut | None:
         """Validate without changing rows, timestamps, revisions or emitting events."""
         self._validate_ticket_patch_fields(patch_json)
@@ -1850,6 +1911,7 @@ class TrackerMutationMixin:
                 ) from exc
             if field == "context_json":
                 self._validate_correction_intent(value)
+        new_status = ticket.status
         if "status" in patch_json:
             try:
                 new_status = _status_value(str(patch_json["status"]))
@@ -1863,45 +1925,31 @@ class TrackerMutationMixin:
                 ) from exc
             if ticket.status != new_status:
                 self._validate_workflow_ticket_status_change(ticket, new_status)
-                if new_status == TrackerItemStatus.COMPLETE:
-                    if (
-                        ticket.blocker_reason is not None
-                        or patch_json.get("blocker_reason") is not None
-                    ):
-                        raise ValidationError("Resolve the ticket blocker before completion")
-                    if reviewed_child(self._s, ticket):
-                        if set(patch_json) - {
-                            "status",
-                            "outcome",
-                            "completion_evidence_json",
-                            "blocker_reason",
-                        }:
-                            raise ValidationError(
-                                "Update ticket scope separately before completion"
-                            )
-                        evidence = patch_json.get(
-                            "completion_evidence_json", ticket.completion_evidence_json
-                        )
-                        if not accepted(ticket, evidence, runner_accepted=runner_accepted):
-                            raise ValidationError("Current independent review evidence is required")
-                        if self._blocked_by_incomplete(tracker.id, ticket) or any(
-                            not check["passed"] for check in self._workflow_graph_checks(ticket)
-                        ):
-                            raise ValidationError("Resolve workflow dependencies before completion")
                 validate_transition(
                     ticket.status,
                     new_status,
                     TRACKER_ITEM_STATUS_TRANSITIONS,
                     label="tracker_ticket.status",
                 )
+        if new_status == TrackerItemStatus.COMPLETE:
+            self._validate_ticket_completion(
+                tracker,
+                ticket,
+                patch_json,
+                runner_accepted=runner_accepted,
+                projected_tickets=projected_tickets,
+                dependency_overrides=dependency_overrides,
+            )
         if "kind" in patch_json:
             try:
-                TrackerTicketKind(str(patch_json["kind"]))
+                kind = TrackerTicketKind(str(patch_json["kind"]))
             except ValueError as exc:
                 raise ValidationError(
                     "invalid tracker ticket kind",
                     data={"field": "kind", "allowed": [kind.value for kind in TrackerTicketKind]},
                 ) from exc
+            if ticket.kind != kind and review_step_child(self._s, ticket):
+                raise ValidationError("Cannot change the kind of a review step child")
         if patch_json.get("parent_ticket_key"):
             self._ticket_by_key(tracker.id, str(patch_json["parent_ticket_key"]))
         if {"status", "parent_ticket_key", "metadata_json"} & patch_json.keys():
@@ -1930,6 +1978,67 @@ class TrackerMutationMixin:
                     raise ValidationError("references_json entries must be objects")
                 ticket_reference_ref(reference)
         return dependency_preview
+
+    def _validate_ticket_completion(
+        self,
+        tracker: TaskTracker,
+        ticket: TrackerTicket,
+        patch_json: dict[str, Any],
+        *,
+        runner_accepted: bool,
+        projected_tickets: dict[int, TrackerTicket] | None,
+        dependency_overrides: dict[int, dict[int, str]] | None,
+    ) -> None:
+        """Keep verified work and its proof consistent across every ticket writer."""
+        if patch_json.get("blocker_reason") is not None or (
+            ticket.status != TrackerItemStatus.COMPLETE and ticket.blocker_reason is not None
+        ):
+            raise ValidationError("Resolve the ticket blocker before completion")
+        if not reviewed_child(self._s, ticket):
+            return
+        evidence = (
+            redact_secrets(_jsonable(patch_json["completion_evidence_json"]))
+            if "completion_evidence_json" in patch_json
+            else ticket.completion_evidence_json
+        )
+        if ticket.status == TrackerItemStatus.COMPLETE:
+            previous = ticket.completion_evidence_json or {}
+            if (
+                _review_scope_changed(ticket, patch_json)
+                or (evidence or {}).get("independent_review") != previous.get("independent_review")
+                or (
+                    self._direct_write
+                    and (evidence or {}).get("automatic_delivery")
+                    != previous.get("automatic_delivery")
+                )
+            ):
+                raise ValidationError(
+                    "To change accepted work or evidence, reopen the ticket first"
+                )
+            return
+        if set(patch_json) - {
+            "status",
+            "outcome",
+            "completion_evidence_json",
+            "blocker_reason",
+        }:
+            raise ValidationError("Update ticket scope separately before completion")
+        if not accepted(ticket, evidence, runner_accepted=runner_accepted):
+            raise ValidationError("Current independent review evidence is required")
+        if self._blocked_by_incomplete(
+            tracker.id,
+            ticket,
+            projected_tickets=projected_tickets,
+            dependency_overrides=dependency_overrides,
+        ) or any(
+            not check["passed"]
+            for check in self._workflow_graph_checks(
+                ticket,
+                projected_tickets=projected_tickets,
+                dependency_overrides=dependency_overrides,
+            )
+        ):
+            raise ValidationError("Resolve workflow dependencies before completion")
 
     def _ticket_metadata_after_patch(
         self, ticket: TrackerTicket, patch_json: dict[str, Any]
@@ -2021,10 +2130,13 @@ class TrackerMutationMixin:
         *,
         key: str,
         status: TrackerItemStatus,
+        blocker_reason: str | None,
         run_plan_id: int | None,
         run_plan_step_id: int | None,
         allow_workflow_status_from_run_plan: bool,
     ) -> None:
+        if status == TrackerItemStatus.COMPLETE and blocker_reason is not None:
+            raise ValidationError("Resolve the ticket blocker before completion")
         binding = self._workflow_ticket_binding(
             ticket_key=key,
             run_plan_id=run_plan_id,
@@ -2037,7 +2149,7 @@ class TrackerMutationMixin:
         if allow_workflow_status_from_run_plan:
             return
         self._validate_workflow_ticket_can_be_created(key=key, plan=plan, step=step)
-        if status == TrackerItemStatus.COMPLETE and requires_review(plan, step):
+        if status == TrackerItemStatus.COMPLETE and requires_review(step):
             raise ValidationError("Create a delivery child before recording its independent review")
         plan_id = plan.id if plan.id is not None else run_plan_id
         assert plan_id is not None

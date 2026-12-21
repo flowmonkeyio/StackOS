@@ -1358,6 +1358,8 @@ For example, consider an in-progress `work-1` with one criterion,
 `tracker.updateTicket` preview arguments for a bound session. Substitute the
 actual values, including the full candidate revision. First record the review
 basis and send that exact candidate and contract for independent review.
+If the ticket already declares `context_json.contract_revision`, use that
+revision as text in the basis. A different revision invalidates the receipt.
 
 ```json
 {

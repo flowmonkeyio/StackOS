@@ -1439,7 +1439,7 @@ def test_tracker_graph_allows_post_delivery_review_dependencies(
     assert snapshot.graph.warnings == []
 
 
-def _workflow_graph_fixture(session: Session, project_id: int, *, entry="deliver"):
+def _workflow_graph_fixture(session: Session, project_id: int, *, entry="deliver", review=False):
     run_plans = RunPlanRepository(session)
     plan = run_plans.create(
         project_id=project_id,
@@ -1448,7 +1448,11 @@ def _workflow_graph_fixture(session: Session, project_id: int, *, entry="deliver
             "key": "tracker.structural-warnings.run",
             "title": "Structural warnings",
             "steps": [
-                {"id": entry, "title": "Deliver"},
+                {
+                    "id": entry,
+                    "title": "Deliver",
+                    "policy_refs": ["require_child_review"] if review else [],
+                },
                 {"id": "handoff", "title": "Handoff", "depends_on": [entry]},
             ],
         },
@@ -3526,13 +3530,9 @@ def test_workflow_ticket_list_update_dry_run_validates_run_plan_lifecycle(
 
 
 def test_tracked_child_review_gate(session, project_id):
-    from stackos.db.models import RunPlan
-
     repo, plan, step, parent, _ = _workflow_graph_fixture(
-        session, project_id, entry="verify-delivery"
+        session, project_id, entry="verify-delivery", review=True
     )
-    session.get(RunPlan, plan.id).template_key = "engineering.tracked-delivery"
-    session.commit()
     with pytest.raises(ValidationError, match="Create a delivery child"):
         repo.create_ticket(
             project_id=project_id,
@@ -3573,6 +3573,16 @@ def test_tracked_child_review_gate(session, project_id):
     }
     complete = {"status": "complete"}
     assert not repo.verify(**args).ready
+    for revision, expected in [(3, False), (2, True)]:
+        repo.update_ticket(
+            **args,
+            patch_json={
+                "context_json": {"review_basis": basis, "contract_revision": revision},
+                "completion_evidence_json": {"independent_review": review},
+            },
+        )
+        assert repo.verify(**args).ready is expected
+        repo.update_ticket(**args, patch_json={"completion_evidence_json": {}})
     for receipt in [
         None,
         {},
@@ -3586,6 +3596,12 @@ def test_tracked_child_review_gate(session, project_id):
             for value in [
                 dict(review, reviewer=" Builder "),
                 dict(review, decision="rejected"),
+                dict(review, lifecycle_state="superseded"),
+                dict(review, superseded_by="new-review"),
+                dict(review, ticket_key="impl-b"),
+                dict(review, checks=list(reversed(review["checks"]))),
+                dict(review, checks=[dict(c, evidence_refs=[" "]) for c in review["checks"]]),
+                dict(review, checks=[dict(c, environment="") for c in review["checks"]]),
                 dict(
                     review, checks=[dict(c, lifecycle_state="superseded") for c in review["checks"]]
                 ),
@@ -3634,11 +3650,119 @@ def test_tracked_child_review_gate(session, project_id):
     assert repo.brief(**args).ticket.blocker_reason == "pending proof"
     repo.update_ticket(**args, patch_json={"blocker_reason": None})
     assert repo.verify(**args).ready
+    repo.update_ticket(**args, patch_json={"goal": "Changed the work", "outcome": "Failed"})
+    assert not repo.verify(**args).ready
+    repo.update_ticket(
+        **args, patch_json={"completion_evidence_json": {"independent_review": review}}
+    )
     assert repo.update_ticket(**args, patch_json=complete, dry_run=True).data.valid
     assert repo.brief(**args).ticket.status.value == "in-progress"
     assert repo.update_ticket(**args, patch_json=complete).data.ticket.status.value == "complete"
 
-    repo.update_ticket(**args, patch_json={"status": "in-progress"})
+    assert not repo.brief(**args).ticket.outcome
+    # A completed ticket can receive annotations, but cannot lose its review
+    # or silently acquire new scope while it remains complete.
+    annotated = {"independent_review": review, "trace": "retained"}
+    repo.update_ticket(**args, patch_json={"completion_evidence_json": annotated})
+    for patch in (
+        {"completion_evidence_json": {}},
+        {
+            "completion_evidence_json": dict(
+                annotated, independent_review=dict(review, reviewer="builder")
+            )
+        },
+        {"context_json": {"review_basis": dict(basis, candidate_revision="revision-c")}},
+        {"context_json": {"review_basis": basis, "contract_revision": 3}},
+        {"definition_of_done_json": ["Unreviewed"]},
+        {"goal": "Different work"},
+    ):
+        for dry in (True, False):
+            with pytest.raises(
+                ValidationError,
+                match="reopen",
+            ):
+                repo.update_ticket(**args, patch_json=patch, dry_run=dry)
+    assert repo.verify(**args).ready
+    # Agents merge full JSON fields. A read/merge on reopen must not reinstate
+    # the approval, including when later rows in a batch inspect the result.
+    reopen = {"status": "in-progress", "completion_evidence_json": annotated}
+    preview = repo.update_ticket_list(
+        project_id=project_id,
+        dry_run=True,
+        updates_json=[
+            {"ticket_key": "impl-a", "patch_json": patch} for patch in (reopen, complete)
+        ],
+    ).data
+    assert [item.action for item in preview.results] == ["validated", "error"]
+    assert repo.verify(**args).ready
+    repo.update_ticket(**args, patch_json=reopen)
+    assert repo.brief(**args).ticket.completion_evidence_json == {"trace": "retained"}
     assert not repo.verify(**args).ready
     with pytest.raises(ValidationError, match="independent review"):
         repo.update_ticket(**args, patch_json=complete)
+
+
+def test_open_blocker_cannot_coexist_with_completed_ticket(session, project_id):
+    _seed_ticket_create_state(session, project_id)
+    repo = TrackerRepository(session)
+    spec = {
+        "title": "Blocked",
+        "key": "blocked",
+        "status": "complete",
+        "blocker_reason": "Not ready",
+    }
+    batch = {"task_key": "atomic", "tickets": [spec]}
+    for result in (
+        repo.validate_ticket_list(project_id=project_id, ticket_list_json=batch),
+        repo.create_ticket_list(project_id=project_id, ticket_list_json=batch).data,
+    ):
+        assert not result.valid
+        assert "blocker" in result.errors[0].message
+    with pytest.raises(ValidationError, match="blocker"):
+        repo.create_ticket(project_id=project_id, task_key="atomic", **spec)
+    args = {"project_id": project_id, "ticket_key": "existing"}
+    repo.update_ticket(
+        **args, patch_json={"status": "in-progress", "blocker_reason": "pending proof"}
+    )
+    for dry in (True, False):
+        with pytest.raises(ValidationError, match="blocker"):
+            repo.update_ticket(
+                **args, dry_run=dry, patch_json={"status": "complete", "blocker_reason": None}
+            )
+    repo.update_ticket(**args, patch_json={"blocker_reason": None})
+    repo.update_ticket(**args, patch_json={"status": "complete"})
+    for dry in (True, False):
+        with pytest.raises(ValidationError, match="blocker"):
+            repo.update_ticket(**args, dry_run=dry, patch_json={"blocker_reason": "new problem"})
+    assert repo.brief(**args).ticket.blocker_reason is None
+
+
+def test_review_policy_uses_frozen_step_and_distinguishes_group(session, project_id):
+    # Merely naming a step verify-delivery cannot change its stored contract.
+    repo, _, _, _, _ = _workflow_graph_fixture(session, project_id, entry="verify-delivery")
+    args = {"project_id": project_id, "ticket_key": "impl-a"}
+    repo.update_ticket(**args, patch_json={"status": "in-progress"})
+    repo.update_ticket(**args, patch_json={"status": "complete"})
+    assert not any(c["key"] == "independent-review" for c in repo.verify(**args).checks)
+
+
+def test_review_policy_protects_executable_kind_and_preserves_groups(session, project_id):
+    repo, plan, step, parent, _ = _workflow_graph_fixture(session, project_id, review=True)
+    repo.create_ticket(
+        project_id=project_id,
+        task_key=f"workflow-{plan.id}",
+        run_plan_id=plan.id,
+        run_plan_step_id=step.id,
+        parent_ticket_key=parent,
+        key="rollup",
+        title="Rollup",
+        kind=TrackerTicketKind.GROUP,
+        dependency_keys=[parent],
+    )
+    args = {"project_id": project_id, "ticket_key": "rollup"}
+    repo.update_ticket(**args, patch_json={"status": "in-progress"})
+    repo.update_ticket(**args, patch_json={"status": "complete"})
+    assert not any(c["key"] == "independent-review" for c in repo.verify(**args).checks)
+    for key, kind in [("impl-a", "group"), ("rollup", "ticket")]:
+        with pytest.raises(ValidationError, match="kind"):
+            repo.update_ticket(project_id=project_id, ticket_key=key, patch_json={"kind": kind})

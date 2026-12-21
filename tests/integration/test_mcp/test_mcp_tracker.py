@@ -1232,6 +1232,85 @@ def test_manual_child_brief_never_routes_to_its_workflow_step(
     assert all("outside" not in c["detail"] for c in pending["checks"] if c["passed"])
 
 
+def test_reviewed_child_requires_real_receipt_at_public_write_boundaries(
+    mcp_client: MCPClient, seeded_project: dict
+) -> None:
+    project_id = seeded_project["data"]["id"]
+
+    def call(tool, **arguments):
+        return mcp_client.call_tool_structured(tool, {"project_id": project_id, **arguments})
+
+    plan = _workflow_step_plan_json()
+    plan["steps"][0]["policy_refs"] = ["require_child_review"]
+    plan_id = call("runPlan.create", run_plan_json=plan)["data"]["id"]
+    started = call("runPlan.start", run_plan_id=plan_id)
+    mcp_client.call_tool_structured(
+        "runPlan.claimStep",
+        {"run_plan_id": plan_id, "step_id": "deliver", "run_token": started["data"]["run_token"]},
+    )
+    basis = {"candidate_revision": "abc123", "author": "builder", "contract_revision": "r1"}
+    call(
+        "tracker.createTicket",
+        run_plan_id=plan_id,
+        step_id="deliver",
+        key="child",
+        title="Save a note",
+        dependency_keys=[f"workflow-{plan_id}-deliver"],
+        definition_of_done_json=["Read it back"],
+        context_json={"review_basis": basis},
+    )
+    call("tracker.updateTicket", ticket_key="child", patch_json={"status": "in-progress"})
+    invalid = {
+        "status": "complete",
+        "completion_evidence_json": {
+            "automatic_delivery": {
+                phase: {"validated_outcome": "success"} for phase in ("delivery", "review")
+            }
+        },
+    }
+    for operation, payload in (
+        ("tracker.patch", {"patch_json": {"tickets": {"child": invalid}}}),
+        ("tracker.updateTicket", {"ticket_key": "child", "patch_json": invalid, "dry_run": True}),
+        ("tracker.updateTicket", {"ticket_key": "child", "patch_json": invalid}),
+        (
+            "tracker.updateTicket",
+            {"ticket_key": "child", "patch_json": {**invalid, "_runner_accepted": True}},
+        ),
+    ):
+        error = mcp_client.call_tool_error(operation, {"project_id": project_id, **payload})
+        assert error["code"] == -32602
+    failure = call("tracker.verify", ticket_key="child")["data"]
+    assert not failure["ready"]
+    assert [check["key"] for check in failure["checks"] if not check["passed"]] == [
+        "independent-review"
+    ]
+    review = {
+        "ticket_key": "child",
+        "basis": basis,
+        "reviewer": "tester",
+        "decision": "approved",
+        "checks": [
+            {
+                "criterion": "Read it back",
+                "executed": True,
+                "status": "passed",
+                "environment": "test",
+                "evidence_refs": ["test-log"],
+            }
+        ],
+    }
+    call(
+        "tracker.updateTicket",
+        ticket_key="child",
+        patch_json={"completion_evidence_json": {"independent_review": review}},
+    )
+    assert call("tracker.verify", ticket_key="child")["data"]["ready"]
+    call("tracker.patch", patch_json={"tickets": {"child": {"status": "complete"}}})
+    saved = call("tracker.brief", ticket_key="child", response_mode="raw")["ticket"]
+    assert saved["status"] == "complete"
+    assert saved["completion_evidence_json"] == {"independent_review": review}
+
+
 def test_tracker_verify_flags_workflow_gate_children_that_bypass_delivery(
     mcp_client: MCPClient,
     seeded_project: dict,
