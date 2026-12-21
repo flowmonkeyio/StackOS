@@ -12,7 +12,6 @@ from sqlmodel import select
 
 from stackos.db.models import (
     TaskTracker,
-    TrackerItemStatus,
     TrackerTask,
     TrackerTicket,
     TrackerTicketDependency,
@@ -597,14 +596,7 @@ class TrackerBulkMixin:
                 # Only validation-relevant state is projected, on detached copies.
                 # Later items see prior successes, just like per-item apply/savepoints.
                 projected = TrackerTicket(**ticket.model_dump())
-                projected.metadata_json = self._ticket_metadata_after_patch(ticket, patch_json)
-                if "status" in patch_json:
-                    projected.status = TrackerItemStatus(str(patch_json["status"]))
-                if "parent_ticket_key" in patch_json:
-                    parent_key = patch_json["parent_ticket_key"]
-                    projected.parent_ticket_id = (
-                        self._ticket_by_key(tracker.id, str(parent_key)).id if parent_key else None
-                    )
+                self._project_ticket_patch(tracker, projected, patch_json)
                 projected_tickets[ticket_id] = projected
                 tickets.append(ticket)
                 results.append(

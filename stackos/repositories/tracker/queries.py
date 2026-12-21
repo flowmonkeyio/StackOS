@@ -44,6 +44,7 @@ from stackos.repositories.base import (
     ValidationError,
     cursor_paginate,
 )
+from stackos.repositories.tracker.acceptance import accepted, reviewed_child
 from stackos.repositories.tracker.agent_stats import (
     ReceiptProjection,
     query_agent_stats,
@@ -681,6 +682,17 @@ class TrackerQueryMixin:
                 ),
             }
         )
+        if reviewed_child(self._s, ticket_row):
+            passed = accepted(ticket_row, ticket_row.completion_evidence_json)
+            checks.append(
+                {
+                    "key": "independent-review",
+                    "passed": passed,
+                    "detail": "Review receipt present."
+                    if passed
+                    else "Record current independent review evidence for each ticket criterion.",
+                }
+            )
         for check in self._workflow_graph_checks(ticket_row):
             # Graph details describe the repair only when the condition fails.
             if check["passed"]:
