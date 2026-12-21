@@ -43,6 +43,48 @@ def dependency_path_exists[Node: Hashable](
     return False
 
 
+def workflow_scope_paths[Node: Hashable](
+    parent: Node,
+    children: set[Node],
+    parent_by_node: dict[Node, Node],
+    dependency_edges: set[tuple[Node, Node]],
+) -> set[tuple[Node, Node]]:
+    """Retain sibling paths through descendants, never through another branch.
+
+    Containment only bounds the search. Every hop must be a dependency, and
+    a path through a nested group never substitutes for a direct activation.
+    """
+    direct = children | {parent}
+    if not parent_by_node:
+        return {edge for edge in dependency_edges if edge[0] in direct and edge[1] in direct}
+    descendants: dict[Node, set[Node]] = {}
+    for child, owner in parent_by_node.items():
+        descendants.setdefault(owner, set()).add(child)
+    scope = set(direct)
+    pending = list(children)
+    while pending:
+        added = descendants.get(pending.pop(), set()) - scope
+        scope.update(added)
+        pending.extend(added)
+
+    downstream: dict[Node, set[Node]] = {}
+    for source, target in dependency_edges:
+        if source in scope and target in scope:
+            downstream.setdefault(source, set()).add(target)
+    paths: set[tuple[Node, Node]] = set()
+    for source in direct:
+        pending = list(downstream.get(source, ()))
+        seen: set[Node] = set()
+        while pending:
+            target = pending.pop()
+            if target in direct:
+                paths.add((source, target))
+            elif target not in seen:
+                seen.add(target)
+                pending.extend(downstream.get(target, ()))
+    return paths
+
+
 def terminal_workflow_children[Node: Hashable](
     child_nodes: Iterable[Node],
     dependency_edges: set[tuple[Node, Node]],
@@ -97,4 +139,5 @@ __all__ = [
     "dependency_path_exists",
     "is_workflow_gate_child",
     "terminal_workflow_children",
+    "workflow_scope_paths",
 ]

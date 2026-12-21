@@ -28,6 +28,7 @@ from stackos.repositories.tracker.workflow_graph_analysis import (
     dependency_path_exists,
     is_workflow_gate_child,
     terminal_workflow_children,
+    workflow_scope_paths,
 )
 
 
@@ -310,10 +311,25 @@ class TrackerGraphMixin:
         for ticket in tickets:
             if ticket.parent_ticket_key:
                 children_by_parent.setdefault(ticket.parent_ticket_key, []).append(ticket)
+        paths_by_parent: dict[str, set[tuple[str, str]]] = {}
         for parent_key, children in children_by_parent.items():
             parent = tickets_by_key.get(parent_key)
             if parent is None or parent.run_plan_id is None:
                 continue
+            owners = {}
+            if any(child.kind == TrackerTicketKind.GROUP for child in children):
+                owners = {
+                    row.key: row.parent_ticket_key
+                    for row in tickets
+                    if row.task_key == parent.task_key
+                    and row.run_plan_id == parent.run_plan_id
+                    and row.run_plan_step_id == parent.run_plan_step_id
+                    and row.parent_ticket_key
+                }
+            paths = workflow_scope_paths(
+                parent_key, {c.key for c in children}, owners, dependency_edges
+            )
+            paths_by_parent[parent_key] = paths
             open_children = [
                 child.key for child in children if not _is_terminal_tracker_status(child.status)
             ]
@@ -343,7 +359,7 @@ class TrackerGraphMixin:
                     "before execution."
                 )
             for child in children:
-                if not dependency_path_exists(parent.key, child.key, dependency_edges):
+                if not dependency_path_exists(parent.key, child.key, paths):
                     warnings.append(
                         "Workflow child "
                         f"{child.key} is attached to {parent.key} but is not reachable from "
@@ -364,7 +380,7 @@ class TrackerGraphMixin:
             bypassing_gate_children = bypassing_workflow_gate_children(
                 [child.key for child in children],
                 gate_child_keys,
-                dependency_edges,
+                paths,
                 unknown_child_nodes={
                     child.key for child in children if declared_lanes.get(child.id) == "done"
                 },
@@ -406,7 +422,7 @@ class TrackerGraphMixin:
                 prior_children = children_by_parent.get(prior_step.key, [])
                 terminal_child_keys = terminal_workflow_children(
                     [child.key for child in prior_children],
-                    dependency_edges,
+                    paths_by_parent.get(prior_step.key, set()),
                 )
                 missing = [
                     child_key

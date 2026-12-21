@@ -269,15 +269,10 @@ class TrackerRelationsMixin:
             for row in rows
         ]
 
-    def _add_dependency(
-        self,
-        tracker: TaskTracker,
-        ticket: TrackerTicket,
-        dependency_ticket: TrackerTicket,
-    ) -> None:
-        if ticket.id == dependency_ticket.id:
-            raise ValidationError("ticket cannot depend on itself", data={"ticket_key": ticket.key})
-        dependency_type = (
+    @staticmethod
+    def _dependency_type(ticket: TrackerTicket, dependency_ticket: TrackerTicket) -> str:
+        """Classify a written edge the same way in preview and apply."""
+        return (
             ACTIVATES_DEPENDENCY_TYPE
             if ticket.parent_ticket_id == dependency_ticket.id
             and ticket.task_id == dependency_ticket.task_id
@@ -293,6 +288,16 @@ class TrackerRelationsMixin:
             )
             else BLOCKS_DEPENDENCY_TYPE
         )
+
+    def _add_dependency(
+        self,
+        tracker: TaskTracker,
+        ticket: TrackerTicket,
+        dependency_ticket: TrackerTicket,
+    ) -> None:
+        if ticket.id == dependency_ticket.id:
+            raise ValidationError("ticket cannot depend on itself", data={"ticket_key": ticket.key})
+        dependency_type = self._dependency_type(ticket, dependency_ticket)
         existing = self._s.exec(
             select(TrackerTicketDependency).where(
                 TrackerTicketDependency.ticket_id == ticket.id,

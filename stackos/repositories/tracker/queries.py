@@ -44,7 +44,7 @@ from stackos.repositories.base import (
     ValidationError,
     cursor_paginate,
 )
-from stackos.repositories.tracker.acceptance import accepted, reviewed_child
+from stackos.repositories.tracker.acceptance import accepted, review_step_child, reviewed_child
 from stackos.repositories.tracker.agent_stats import (
     ReceiptProjection,
     query_agent_stats,
@@ -102,6 +102,7 @@ from stackos.repositories.tracker.workflow_graph_analysis import (
     dependency_path_exists,
     is_workflow_gate_child,
     terminal_workflow_children,
+    workflow_scope_paths,
 )
 
 
@@ -660,17 +661,18 @@ class TrackerQueryMixin:
                 ),
             }
         )
-        checks.append(
-            {
-                "key": "definition-of-done-present",
-                "passed": bool(ticket.definition_of_done_json),
-                "detail": (
-                    "Ticket has verification criteria."
-                    if ticket.definition_of_done_json
-                    else "Supply definition_of_done_json before verification."
-                ),
-            }
-        )
+        if ticket.kind != TrackerTicketKind.GROUP or not review_step_child(self._s, ticket_row):
+            checks.append(
+                {
+                    "key": "definition-of-done-present",
+                    "passed": bool(ticket.definition_of_done_json),
+                    "detail": (
+                        "Ticket has verification criteria."
+                        if ticket.definition_of_done_json
+                        else "Supply definition_of_done_json before verification."
+                    ),
+                }
+            )
         checks.append(
             {
                 "key": "no-open-blocker",
@@ -688,9 +690,13 @@ class TrackerQueryMixin:
                 {
                     "key": "independent-review",
                     "passed": passed,
-                    "detail": "Review receipt present."
-                    if passed
-                    else "Record current independent review evidence for each ticket criterion.",
+                    "detail": (
+                        "Review receipt present."
+                        if passed
+                        else "Reopen the ticket before recording fresh independent review evidence."
+                        if ticket.status == TrackerItemStatus.COMPLETE
+                        else "Record current independent review evidence for each ticket criterion."
+                    ),
                 }
             )
         for check in self._workflow_graph_checks(ticket_row):
@@ -705,35 +711,35 @@ class TrackerQueryMixin:
             suggested_next_actions=self._suggest_next_actions_raw(brief, checks),
         )
 
-    def _workflow_graph_checks(self, ticket: TrackerTicket) -> list[dict[str, Any]]:
+    def _workflow_graph_checks(
+        self,
+        ticket: TrackerTicket,
+        *,
+        projected_tickets: dict[int, TrackerTicket] | None = None,
+        dependency_overrides: dict[int, dict[int, str]] | None = None,
+    ) -> list[dict[str, Any]]:
         if ticket.run_plan_id is None or ticket.run_plan_step_id is None:
             return []
         checks: list[dict[str, Any]] = []
-        parent = (
-            self._s.get(TrackerTicket, ticket.parent_ticket_id)
-            if ticket.parent_ticket_id is not None
-            else None
-        )
+        parent = None
+        if ticket.parent_ticket_id is not None:
+            parent = (projected_tickets or {}).get(ticket.parent_ticket_id) or self._s.get(
+                TrackerTicket, ticket.parent_ticket_id
+            )
         if (
             parent is not None
             and parent.run_plan_id == ticket.run_plan_id
             and parent.run_plan_step_id == ticket.run_plan_step_id
         ):
-            siblings = self._workflow_child_rows(parent)
+            siblings = self._workflow_child_rows(parent, projected_tickets)
             if not _is_closed_tracker_scope(parent.status, [child.status for child in siblings]):
-                directly_bridged = [
-                    child.key
-                    for child in siblings
-                    if self._ticket_depends_on(
-                        child,
-                        parent,
-                        dependency_type=ACTIVATES_DEPENDENCY_TYPE,
-                    )
-                ]
+                directly_bridged, edges = self._workflow_scope_edges(
+                    parent, siblings, dependency_overrides, projected_tickets
+                )
                 checks.append(
                     {
                         "key": "workflow-step-child-bridge",
-                        "passed": bool(directly_bridged),
+                        "passed": directly_bridged,
                         "detail": (
                             "Workflow-backed child tickets need an execution dependency bridge: "
                             f"the first executable child under {parent.key} must depend on "
@@ -743,16 +749,13 @@ class TrackerQueryMixin:
                         ),
                     }
                 )
-                scope_ids = {item.id for item in siblings if item.id is not None}
-                if parent.id is not None:
-                    scope_ids.add(parent.id)
                 checks.append(
                     {
                         "key": "workflow-child-reachable-from-step",
-                        "passed": self._dependency_path_exists(
-                            source_ticket=parent,
-                            target_ticket=ticket,
-                            scope_ids=scope_ids,
+                        "passed": dependency_path_exists(
+                            _required_id(parent.id, "parent"),
+                            _required_id(ticket.id, "ticket"),
+                            edges,
                         ),
                         "detail": (
                             f"Attached workflow child {ticket.key} must be reachable from "
@@ -763,7 +766,7 @@ class TrackerQueryMixin:
                 )
                 declared_lanes = self._workflow_gate_lane_keys(siblings)
                 bypassing_gate_children = self._workflow_bypassing_gate_child_keys(
-                    siblings, declared_lanes=declared_lanes
+                    siblings, edges, declared_lanes=declared_lanes
                 )
                 declared_lane = declared_lanes.get(
                     _required_id(ticket.id, "ticket"), ticket.lane_key
@@ -785,7 +788,7 @@ class TrackerQueryMixin:
                         }
                     )
         if ticket.parent_ticket_id is None:
-            children = self._workflow_child_rows(ticket)
+            children = self._workflow_child_rows(ticket, projected_tickets)
             if children:
                 open_children = [
                     child.key for child in children if not _is_terminal_tracker_status(child.status)
@@ -794,19 +797,13 @@ class TrackerQueryMixin:
                     ticket.status,
                     [child.status for child in children],
                 ):
-                    directly_bridged = [
-                        child.key
-                        for child in children
-                        if self._ticket_depends_on(
-                            child,
-                            ticket,
-                            dependency_type=ACTIVATES_DEPENDENCY_TYPE,
-                        )
-                    ]
+                    directly_bridged, edges = self._workflow_scope_edges(
+                        ticket, children, dependency_overrides, projected_tickets
+                    )
                     checks.append(
                         {
                             "key": "workflow-step-child-bridge",
-                            "passed": bool(directly_bridged),
+                            "passed": directly_bridged,
                             "detail": (
                                 "Workflow-backed child tickets need an execution dependency "
                                 "bridge: "
@@ -817,16 +814,13 @@ class TrackerQueryMixin:
                             ),
                         }
                     )
-                    scope_ids = {item.id for item in children if item.id is not None}
-                    if ticket.id is not None:
-                        scope_ids.add(ticket.id)
                     unreachable_children = [
                         child.key
                         for child in children
-                        if not self._dependency_path_exists(
-                            source_ticket=ticket,
-                            target_ticket=child,
-                            scope_ids=scope_ids,
+                        if not dependency_path_exists(
+                            _required_id(ticket.id, "ticket"),
+                            _required_id(child.id, "child"),
+                            edges,
                         )
                     ]
                     checks.append(
@@ -850,7 +844,9 @@ class TrackerQueryMixin:
                             ),
                         }
                     )
-                    bypassing_gate_children = self._workflow_bypassing_gate_child_keys(children)
+                    bypassing_gate_children = self._workflow_bypassing_gate_child_keys(
+                        children, edges
+                    )
                     checks.append(
                         {
                             "key": "workflow-step-gate-children-contained",
@@ -862,12 +858,14 @@ class TrackerQueryMixin:
                             ),
                         }
                     )
-            dependency_ids = {
-                dep.depends_on_ticket_id for dep in self._dependency_rows_for_ticket(ticket.id)
-            }
             if not _is_terminal_tracker_status(ticket.status):
-                for prior_step in self._workflow_step_dependencies(ticket):
-                    terminal_children = self._terminal_workflow_child_rows(prior_step)
+                dependency_ids = set(self._dependency_types(ticket, dependency_overrides))
+                for prior_step in self._workflow_step_dependencies(
+                    ticket, dependency_ids, projected_tickets
+                ):
+                    terminal_children = self._terminal_workflow_child_rows(
+                        prior_step, projected_tickets, dependency_overrides
+                    )
                     if not terminal_children:
                         continue
                     missing = [
@@ -885,10 +883,14 @@ class TrackerQueryMixin:
                     )
         return checks
 
-    def _workflow_child_rows(self, step_ticket: TrackerTicket) -> list[TrackerTicket]:
+    def _workflow_child_rows(
+        self,
+        step_ticket: TrackerTicket,
+        projected_tickets: dict[int, TrackerTicket] | None,
+    ) -> list[TrackerTicket]:
         if step_ticket.id is None:
             return []
-        return list(
+        children = list(
             self._s.exec(
                 select(TrackerTicket)
                 .where(
@@ -899,17 +901,38 @@ class TrackerQueryMixin:
             )
         )
 
-    def _terminal_workflow_child_rows(self, step_ticket: TrackerTicket) -> list[TrackerTicket]:
-        children = self._workflow_child_rows(step_ticket)
+        if not projected_tickets:
+            return children
+        # Reparenting moves a child into or out of this scope for later checks.
+        return [child for child in children if child.id not in projected_tickets] + [
+            child
+            for child in projected_tickets.values()
+            if child.parent_ticket_id == step_ticket.id
+        ]
+
+    def _terminal_workflow_child_rows(
+        self,
+        step_ticket: TrackerTicket,
+        projected_tickets: dict[int, TrackerTicket] | None,
+        dependency_overrides: dict[int, dict[int, str]] | None,
+    ) -> list[TrackerTicket]:
+        children = self._workflow_child_rows(step_ticket, projected_tickets)
         child_ids = [child.id for child in children if child.id is not None]
-        dependency_edges = self._workflow_dependency_edges(set(child_ids))
+        _, dependency_edges = self._workflow_scope_edges(
+            step_ticket, children, dependency_overrides, projected_tickets
+        )
         terminal_child_ids = set(terminal_workflow_children(child_ids, dependency_edges))
         return [child for child in children if child.id in terminal_child_ids]
 
-    def _workflow_step_dependencies(self, ticket: TrackerTicket) -> list[TrackerTicket]:
+    def _workflow_step_dependencies(
+        self,
+        ticket: TrackerTicket,
+        dependency_ids: set[int],
+        projected_tickets: dict[int, TrackerTicket] | None,
+    ) -> list[TrackerTicket]:
         rows: list[TrackerTicket] = []
-        for dep in self._dependency_rows_for_ticket(ticket.id):
-            dependency = self._s.get(TrackerTicket, dep.depends_on_ticket_id)
+        for dep_id in dependency_ids:
+            dependency = (projected_tickets or {}).get(dep_id) or self._s.get(TrackerTicket, dep_id)
             if (
                 dependency is not None
                 and dependency.run_plan_id == ticket.run_plan_id
@@ -966,6 +989,7 @@ class TrackerQueryMixin:
     def _workflow_bypassing_gate_child_keys(
         self,
         children: list[TrackerTicket],
+        edges: set[tuple[int, int]],
         *,
         declared_lanes: dict[int, str] | None = None,
     ) -> list[str]:
@@ -983,55 +1007,83 @@ class TrackerQueryMixin:
         bypassing_ids = bypassing_workflow_gate_children(
             child_ids,
             gate_child_ids,
-            self._workflow_dependency_edges(set(child_ids)),
+            edges,
             unknown_child_nodes={
                 child_id for child_id in child_ids if declared_lanes.get(child_id) == "done"
             },
         )
         return [children_by_id[child_id].key for child_id in bypassing_ids]
 
-    def _ticket_depends_on(
+    def _dependency_types(
         self,
         ticket: TrackerTicket,
-        dependency_ticket: TrackerTicket,
-        *,
-        dependency_type: str | None = None,
-    ) -> bool:
-        return any(
-            dep.depends_on_ticket_id == dependency_ticket.id
-            and (dependency_type is None or dep.dependency_type == dependency_type)
+        dependency_overrides: dict[int, dict[int, str]] | None,
+    ) -> dict[int, str]:
+        if dependency_overrides and ticket.id in dependency_overrides:
+            return dependency_overrides[ticket.id]
+        return {
+            dep.depends_on_ticket_id: dep.dependency_type
             for dep in self._dependency_rows_for_ticket(ticket.id)
-        )
+        }
 
-    def _dependency_path_exists(
+    def _workflow_scope_edges(
         self,
-        *,
-        source_ticket: TrackerTicket,
-        target_ticket: TrackerTicket,
-        scope_ids: set[int],
-    ) -> bool:
-        if source_ticket.id is None or target_ticket.id is None:
-            return False
-        return dependency_path_exists(
-            source_ticket.id,
-            target_ticket.id,
-            self._workflow_dependency_edges(scope_ids),
+        parent: TrackerTicket,
+        children: list[TrackerTicket],
+        dependency_overrides: dict[int, dict[int, str]] | None,
+        projected_tickets: dict[int, TrackerTicket] | None,
+    ) -> tuple[bool, set[tuple[int, int]]]:
+        parent_id = _required_id(parent.id, "parent")
+        child_ids = {c.id for c in children if c.id is not None}
+        owners: dict[int, int] = {}
+        if any(c.kind == TrackerTicketKind.GROUP for c in children):
+            # A join can depend on leaves inside a sibling group. Read only
+            # attachment IDs in this step, then overlay any batch reparenting.
+            rows = self._s.exec(
+                select(TrackerTicket.id, TrackerTicket.parent_ticket_id).where(
+                    TrackerTicket.task_id == parent.task_id,
+                    TrackerTicket.run_plan_id == parent.run_plan_id,
+                    TrackerTicket.run_plan_step_id == parent.run_plan_step_id,
+                )
+            )
+            for node_id, owner_id in rows:
+                if node_id is None:
+                    continue
+                if projected_tickets and node_id in projected_tickets:
+                    owner_id = projected_tickets[node_id].parent_ticket_id
+                if owner_id is not None:
+                    owners[node_id] = owner_id
+        scope = {parent_id, *child_ids, *owners}
+        edges = self._workflow_dependency_edges(scope, dependency_overrides)
+        bridged = any(
+            edges.get((parent_id, child_id)) == ACTIVATES_DEPENDENCY_TYPE for child_id in child_ids
         )
+        return bridged, workflow_scope_paths(parent_id, child_ids, owners, set(edges))
 
-    def _workflow_dependency_edges(self, scope_ids: set[int]) -> set[tuple[int, int]]:
+    def _workflow_dependency_edges(
+        self,
+        scope_ids: set[int],
+        dependency_overrides: dict[int, dict[int, str]] | None,
+    ) -> dict[tuple[int, int], str]:
         if not scope_ids:
-            return set()
+            return {}
         rows = self._s.exec(
             select(TrackerTicketDependency).where(
                 col(TrackerTicketDependency.depends_on_ticket_id).in_(scope_ids),
                 col(TrackerTicketDependency.ticket_id).in_(scope_ids),
             )
         )
-        return {
-            (row.depends_on_ticket_id, row.ticket_id)
+        overrides = dependency_overrides or {}
+        edges = {
+            (row.depends_on_ticket_id, row.ticket_id): row.dependency_type
             for row in rows
-            if row.depends_on_ticket_id is not None and row.ticket_id is not None
+            if row.ticket_id not in overrides
         }
+        for target in scope_ids.intersection(overrides):
+            for source, kind in overrides[target].items():
+                if source in scope_ids:
+                    edges[source, target] = kind
+        return edges
 
     def history(
         self,
@@ -1924,12 +1976,19 @@ class TrackerQueryMixin:
         task = self._s.get(TrackerTask, ticket.task_id)
         return task is not None and _is_terminal_tracker_status(task.status)
 
-    def _blocked_by_incomplete(self, tracker_id: int | None, ticket: TrackerTicket) -> list[str]:
+    def _blocked_by_incomplete(
+        self,
+        tracker_id: int | None,
+        ticket: TrackerTicket,
+        *,
+        projected_tickets: dict[int, TrackerTicket] | None = None,
+        dependency_overrides: dict[int, dict[int, str]] | None = None,
+    ) -> list[str]:
         blockers: list[str] = []
-        for dep in self._dependency_rows_for_ticket(ticket.id):
-            dependency = self._s.get(TrackerTicket, dep.depends_on_ticket_id)
+        for dep_id, dependency_type in self._dependency_types(ticket, dependency_overrides).items():
+            dependency = (projected_tickets or {}).get(dep_id) or self._s.get(TrackerTicket, dep_id)
             if dependency is not None and not _is_dependency_satisfied(
-                dep.dependency_type,
+                dependency_type,
                 dependency.status,
             ):
                 blockers.append(dependency.key)
@@ -2074,13 +2133,15 @@ class TrackerQueryMixin:
         checks: list[dict[str, Any]],
     ) -> list[str]:
         ticket = brief.ticket
+        failed = [item for item in checks if not item["passed"]]
         if ticket.status == TrackerItemStatus.COMPLETE:
+            if failed:
+                return [str(item["detail"]) for item in failed]
             return ["Ticket is already complete. Review dependent tickets or audit evidence."]
         if ticket.status in TERMINAL_TRACKER_STATUSES:
             return [
                 f"{self._terminal_reopen_detail(ticket)} Do not mark it complete from verification."
             ]
-        failed = [item for item in checks if not item["passed"]]
         if not failed:
             if brief.workflow_handoff is not None:
                 return brief.suggested_next_actions

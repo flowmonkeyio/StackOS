@@ -493,6 +493,7 @@ class TrackerBulkMixin:
                 self._validate_workflow_ticket_initial_status(
                     key=spec["key"],
                     status=spec["status"],
+                    blocker_reason=spec["blocker_reason"],
                     run_plan_id=spec["run_plan_id"],
                     run_plan_step_id=spec["run_plan_step_id"],
                     allow_workflow_status_from_run_plan=False,
@@ -542,7 +543,7 @@ class TrackerBulkMixin:
         total_added = 0
         total_removed = 0
         projected_tickets: dict[int, TrackerTicket] = {}
-        dependency_overrides: dict[int, list[int]] = {}
+        dependency_overrides: dict[int, dict[int, str]] = {}
         for index, item in enumerate(updates_json):
             if not isinstance(item, dict):
                 results.append(
@@ -580,25 +581,40 @@ class TrackerBulkMixin:
                 )
                 continue
             try:
-                ticket = self._ticket_from_list_update(tracker.id, item)
-                ticket_id = _required_id(ticket.id, "ticket")
-                ticket = projected_tickets.get(ticket_id, ticket)
+                saved = self._ticket_from_list_update(tracker.id, item)
+                ticket_id = _required_id(saved.id, "ticket")
+                ticket = projected_tickets.get(ticket_id, saved)
                 dependency_preview = self._validate_ticket_patch(
-                    tracker, ticket, patch_json, dependency_overrides=dependency_overrides
+                    tracker,
+                    ticket,
+                    patch_json,
+                    dependency_overrides=dependency_overrides,
+                    projected_tickets=projected_tickets,
                 )
-                if dependency_preview is not None:
-                    total_added += len(dependency_preview.added_dependency_keys)
-                    total_removed += len(dependency_preview.removed_dependency_keys)
-                    dependency_overrides[ticket_id] = [
-                        _required_id(self._ticket_by_key(tracker.id, key).id, "ticket")
-                        for key in dependency_preview.final_dependency_keys
-                    ]
                 # Only validation-relevant state is projected, on detached copies.
                 # Later items see prior successes, just like per-item apply/savepoints.
                 projected = TrackerTicket(**ticket.model_dump())
                 self._project_ticket_patch(tracker, projected, patch_json)
+                # Apply records the last declared lane in revisions before the
+                # terminal display lane hides it. Preview has no new revisions.
+                if projected.lane_key == "done":
+                    projected.lane_key = ticket.lane_key
+                if dependency_preview is not None:
+                    # Capture edge types when the patch writes them. An unrelated
+                    # later change in parentage cannot reclassify existing edges.
+                    edges: dict[int, str] = {}
+                    for key in dependency_preview.final_dependency_keys:
+                        dependency = self._ticket_by_key(tracker.id, key)
+                        dep_id = _required_id(dependency.id, "ticket")
+                        edges[dep_id] = self._dependency_type(
+                            projected, projected_tickets.get(dep_id, dependency)
+                        )
+                    dependency_overrides[ticket_id] = edges
+                    total_added += len(dependency_preview.added_dependency_keys)
+                    total_removed += len(dependency_preview.removed_dependency_keys)
                 projected_tickets[ticket_id] = projected
-                tickets.append(ticket)
+                # A dry run reports saved snapshots alongside the proposed changes.
+                tickets.append(saved)
                 results.append(
                     TrackerListItemResultOut(
                         index=index,
@@ -607,7 +623,7 @@ class TrackerBulkMixin:
                         id=ticket.id,
                         changed_fields=list(patch_json.keys()),
                         dependency_preview=dependency_preview,
-                        ticket=self._ticket_out(ticket),
+                        ticket=self._ticket_out(saved),
                     )
                 )
             except (ConflictError, NotFoundError, ValidationError, ValueError) as exc:
@@ -657,7 +673,7 @@ class TrackerBulkMixin:
         ticket: TrackerTicket,
         patch_json: dict[str, Any],
         *,
-        dependency_overrides: dict[int, list[int]] | None = None,
+        dependency_overrides: dict[int, dict[int, str]] | None = None,
     ) -> TrackerDependencyPreviewOut | None:
         if not any(field in patch_json for field in DEPENDENCY_PATCH_FIELDS):
             return None
@@ -674,7 +690,7 @@ class TrackerBulkMixin:
             row.depends_on_ticket_id for row in current_rows if row.depends_on_ticket_id is not None
         ]
         if dependency_overrides is not None and ticket.id in dependency_overrides:
-            current_ids = dependency_overrides[ticket.id]
+            current_ids = list(dependency_overrides[ticket.id])
         current_keys = self._dependency_keys_from_ids(current_ids)
         final_ids = list(current_ids)
         requested_by_id: dict[int, str] = {
@@ -784,7 +800,7 @@ class TrackerBulkMixin:
         ticket: TrackerTicket,
         final_dependency_ids: list[int],
         *,
-        dependency_overrides: dict[int, list[int]] | None = None,
+        dependency_overrides: dict[int, dict[int, str]] | None = None,
     ) -> None:
         ticket_id = _required_id(ticket.id, "ticket")
         if ticket_id in final_dependency_ids:
