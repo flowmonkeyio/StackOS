@@ -9,14 +9,11 @@ from stackos.mcp.contract import MCPInput, WriteEnvelope
 from stackos.mcp.permissions import active_run_plan_step
 from stackos.operations._helpers import operation_spec
 from stackos.operations.spec import OperationExample, OperationResponsePolicy
-from stackos.repositories.notes import (
-    MAX_BODY_BYTES,
-    MAX_PATH_BYTES,
-    MAX_QUERY_LENGTH,
-    NoteRepository,
-)
-from stackos.repositories.project_events import StackOSEventEmitter
 from stackos.workflows.run_plan_grants import NOTE_WRITE_TOOLS
+
+MAX_BODY_BYTES = 65536
+MAX_PATH_BYTES = 240
+MAX_QUERY_LENGTH = 513
 
 
 class NoteProjectInput(MCPInput):
@@ -100,6 +97,8 @@ class NoteLinks(BaseModel):
 
 
 def _repository(inp, ctx):
+    from stackos.repositories.notes import NoteRepository
+
     return NoteRepository(ctx.session, ctx.extras["settings"], inp.project_id)
 
 
@@ -117,13 +116,16 @@ async def _links(inp, ctx, _emitter):
     return NoteLinks.model_validate(_repository(inp, ctx).links(inp.note_id, inp.limit, inp.offset))
 
 
-def _write(name, method, *fields):
+def _write(name, method_name: str, *fields):
     async def handle(inp, ctx, _emitter):
+        from stackos.repositories.project_events import StackOSEventEmitter
+
         metadata = {}
         if ctx.run_id is not None:
             plan, step = active_run_plan_step(ctx, name)
             metadata.update(run_plan_id=plan.id, run_plan_step_id=step.id)
-        result = method(_repository(inp, ctx), **inp.model_dump(include=set(fields)))
+        repo = _repository(inp, ctx)
+        result = getattr(repo, method_name)(**inp.model_dump(include=set(fields)))
         note = NoteSummary.model_validate(result)
         StackOSEventEmitter(ctx.session).emit(
             StackOSEvent(
@@ -176,7 +178,7 @@ def operation_specs():
             "note.create",
             NoteCreateInput,
             WriteEnvelope[NoteSummary],
-            _write("note.create", NoteRepository.create, "path", "body"),
+            _write("note.create", "create", "path", "body"),
             "Create a new project-relative Markdown note. Never include credentials.",
             {"project_id": 1, "path": "Demo.md", "body": "# Demo"},
         ),
@@ -184,7 +186,7 @@ def operation_specs():
             "note.update",
             NoteUpdateInput,
             WriteEnvelope[NoteSummary],
-            _write("note.update", NoteRepository.update, "note_id", "expected_etag", "body"),
+            _write("note.update", "update", "note_id", "expected_etag", "body"),
             "Replace a note's Markdown using its current revision. Never include credentials.",
             {**revision, "body": "# Updated demo"},
         ),
@@ -192,7 +194,7 @@ def operation_specs():
             "note.move",
             NoteMoveInput,
             WriteEnvelope[NoteSummary],
-            _write("note.move", NoteRepository.move, "note_id", "expected_etag", "path"),
+            _write("note.move", "move", "note_id", "expected_etag", "path"),
             "Move or rename a note at its current revision while preserving its ID.",
             {**revision, "path": "Archive/Demo.md"},
         ),
@@ -200,7 +202,7 @@ def operation_specs():
             "note.trash",
             NoteRevisionInput,
             WriteEnvelope[NoteSummary],
-            _write("note.trash", NoteRepository.trash, "note_id", "expected_etag"),
+            _write("note.trash", "trash", "note_id", "expected_etag"),
             "Move a note at its current revision to project trash.",
             revision,
         ),
@@ -208,7 +210,7 @@ def operation_specs():
             "note.restore",
             NoteRevisionInput,
             WriteEnvelope[NoteSummary],
-            _write("note.restore", NoteRepository.restore, "note_id", "expected_etag"),
+            _write("note.restore", "restore", "note_id", "expected_etag"),
             "Restore a trashed note at its current revision to its previous path.",
             revision,
         ),

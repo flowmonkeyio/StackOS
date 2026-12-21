@@ -12,10 +12,13 @@ import asyncio
 import os
 import secrets
 import stat
+import sys
 import time
 from collections.abc import AsyncIterator, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from importlib import import_module
 from pathlib import Path
+from typing import Any
 
 from apscheduler.events import EVENT_SCHEDULER_SHUTDOWN
 from apscheduler.triggers.interval import IntervalTrigger
@@ -29,38 +32,58 @@ from starlette.responses import Response
 from starlette.types import Scope
 
 from stackos import __milestone__, __version__
-from stackos.actions import DEFAULT_ACTION_CONNECTORS, ActionConnectorRegistry, ActionRepository
-from stackos.actions.durable_dispatcher import DurableActionDispatcher
 from stackos.api import register_routers
 from stackos.auth import BearerTokenMiddleware, derive_ui_token, ensure_token
-from stackos.backups import run_due_backup
 from stackos.config import Settings, get_settings
 from stackos.crypto import cleanup_old_backup
 from stackos.crypto.aes_gcm import configure_seed_path
 from stackos.db.connection import make_engine
-from stackos.db.migrate import upgrade_to_head
-from stackos.install import bundled_patterns_source
-from stackos.integrations.telegram_tdlib.daemon import (
-    build_telegram_runtime,
-    restore_telegram_accounts,
-)
-from stackos.jobs.runs_reaper import (
-    DEFAULT_STALE_AFTER_SECONDS,
-    reap_orphaned_runs,
-)
-from stackos.jobs.runs_reaper import (
-    make_session_factory as reaper_session_factory,
-)
-from stackos.jobs.scheduler import (
-    REAPER_MISFIRE_GRACE_SECONDS,
-    RUNS_REAPER_JOB_ID,
-    build_scheduler,
-)
-from stackos.jobs.workflow_schedules import WorkflowScheduleRuntime
 from stackos.logging import configure_logging, get_logger
 from stackos.mcp import register_mcp
-from stackos.repositories.patterns import PatternRepository
-from stackos.repositories.runs import RunRepository
+
+_LAZY_EXPORTS: dict[str, str] = {
+    "ActionConnectorRegistry": "stackos.actions",
+    "ActionRepository": "stackos.actions",
+    "DEFAULT_ACTION_CONNECTORS": "stackos.actions",
+    "DEFAULT_STALE_AFTER_SECONDS": "stackos.jobs.runs_reaper",
+    "DurableActionDispatcher": "stackos.actions.durable_dispatcher",
+    "PatternRepository": "stackos.repositories.patterns",
+    "REAPER_MISFIRE_GRACE_SECONDS": "stackos.jobs.scheduler",
+    "RUNS_REAPER_JOB_ID": "stackos.jobs.scheduler",
+    "RunRepository": "stackos.repositories.runs",
+    "WorkflowScheduleRuntime": "stackos.jobs.workflow_schedules",
+    "build_scheduler": "stackos.jobs.scheduler",
+    "build_telegram_runtime": "stackos.integrations.telegram_tdlib.daemon",
+    "bundled_patterns_source": "stackos.install",
+    "reap_orphaned_runs": "stackos.jobs.runs_reaper",
+    "restore_telegram_accounts": "stackos.integrations.telegram_tdlib.daemon",
+    "run_due_backup": "stackos.backups",
+    "upgrade_to_head": "stackos.db.migrate",
+}
+
+
+def __getattr__(name: str) -> Any:
+    if name == "reaper_session_factory":
+        from stackos.jobs.runs_reaper import make_session_factory
+
+        globals()[name] = make_session_factory
+        return make_session_factory
+    try:
+        module_name = _LAZY_EXPORTS[name]
+    except KeyError as exc:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}") from exc
+    value = getattr(import_module(module_name), name)
+    globals()[name] = value
+    return value
+
+
+def _sym(name: str) -> Any:
+    return getattr(sys.modules[__name__], name)
+
+
+def _scheduled_backup_job(*args: Any, **kwargs: Any) -> Any:
+    return _sym("run_due_backup")(*args, **kwargs)
+
 
 _SEED_BYTES = 32
 _REQUIRED_MODE = 0o600
@@ -261,17 +284,22 @@ def _build_lifespan(
         token = ensure_token(settings.token_path)
 
         # Bring the SQLite schema to the tracked Alembic head on every daemon
-        # boot. The follow-up ``create_all`` remains a no-op safety net for
-        # tests and partially-initialised dev databases.
-        migration_result = upgrade_to_head(settings)
+        # boot. The follow-up ``create_all`` remains a safety net whenever
+        # migrations ran or an unstamped legacy database is missing ORM tables.
+        migration_result = _sym("upgrade_to_head")(settings)
         engine = make_engine(settings.db_path)
 
-        if not migration_result.already_at_head:
+        if not (
+            getattr(migration_result, "already_at_head", False)
+            and getattr(migration_result, "schema_complete", False)
+        ):
+            import stackos.db.models  # noqa: F401
+
             SQLModel.metadata.create_all(engine)
         try:
             with Session(engine) as session:
-                refreshed = PatternRepository(session).refresh_bundle(
-                    bundled_patterns_source().read_text(encoding="utf-8")
+                refreshed = _sym("PatternRepository")(session).refresh_bundle(
+                    _sym("bundled_patterns_source")().read_text(encoding="utf-8")
                 )
             log.info("pattern_bundle_refreshed", **refreshed)
         except Exception as exc:
@@ -284,8 +312,8 @@ def _build_lifespan(
         app.state.engine = engine
         app.state.started_at = time.monotonic()
 
-        telegram_runtime = build_telegram_runtime(engine, settings)
-        connectors = ActionConnectorRegistry(fallback=DEFAULT_ACTION_CONNECTORS)
+        telegram_runtime = _sym("build_telegram_runtime")(engine, settings)
+        connectors = _sym("ActionConnectorRegistry")(fallback=_sym("DEFAULT_ACTION_CONNECTORS"))
 
         def _make_telegram_connector():
             from stackos.actions.telegram import TelegramActionConnector
@@ -293,7 +321,7 @@ def _build_lifespan(
             return TelegramActionConnector(telegram_runtime)
 
         connectors.register_lazy("telegram", _make_telegram_connector)
-        delivery = DurableActionDispatcher(
+        delivery = _sym("DurableActionDispatcher")(
             session_factory=lambda: Session(engine),
             connectors=connectors,
             asset_dir=settings.generated_assets_dir,
@@ -306,7 +334,7 @@ def _build_lifespan(
         }
 
         with Session(engine) as session:
-            reconciled_actions = ActionRepository(session).reconcile_running_calls()
+            reconciled_actions = _sym("ActionRepository")(session).reconcile_running_calls()
             if reconciled_actions:
                 log.info(
                     "daemon.action_recovery_sweep.reconciled",
@@ -317,12 +345,12 @@ def _build_lifespan(
         # sweep BEFORE registering recurring jobs (per audit BLOCKER-13).
         # The sweep's effects are idempotent (rows that aren't stale are
         # skipped) so re-running on every boot is fine.
-        scheduler = build_scheduler(settings, engine)
+        scheduler = _sym("build_scheduler")(settings, engine)
         from stackos.operations.maintenance import upgrade_runtime
 
         upgrade_runtime(scheduler)  # Identify loaded target generation; never continue at startup.
         app.state.scheduler = scheduler
-        workflow_schedules = WorkflowScheduleRuntime(scheduler, lambda: Session(engine))
+        workflow_schedules = _sym("WorkflowScheduleRuntime")(scheduler, lambda: Session(engine))
         app.state.workflow_schedules = workflow_schedules
         app.state.operation_services.update(
             scheduler=scheduler,
@@ -333,10 +361,9 @@ def _build_lifespan(
         # Use the same stale-run policy at startup and on each scheduled
         # sweep. RunRepository.reap_stale preserves live started plans,
         # aborts stale process-bound runs and never resumes work.
-        with Session(engine) as session:  # type: ignore[name-defined]
-            reaped = RunRepository(session).reap_stale(
-                stale_after_seconds=DEFAULT_STALE_AFTER_SECONDS
-            )
+        stale_after = _sym("DEFAULT_STALE_AFTER_SECONDS")
+        with Session(engine) as session:
+            reaped = _sym("RunRepository")(session).reap_stale(stale_after_seconds=stale_after)
             if reaped:
                 log.info("daemon.recovery_sweep.reaped", count=reaped)
 
@@ -344,20 +371,20 @@ def _build_lifespan(
         # jobstore because its body closes over the daemon-local engine +
         # session factory and is not picklable.
         scheduler.add_job(
-            reap_orphaned_runs,
+            _sym("reap_orphaned_runs"),
             kwargs={
-                "session_factory": reaper_session_factory(engine),
-                "stale_after_seconds": DEFAULT_STALE_AFTER_SECONDS,
+                "session_factory": _sym("reaper_session_factory")(engine),
+                "stale_after_seconds": stale_after,
             },
             trigger=IntervalTrigger(minutes=5),
-            id=RUNS_REAPER_JOB_ID,
+            id=_sym("RUNS_REAPER_JOB_ID"),
             name="runs reaper (orphan sweep)",
             replace_existing=True,
             jobstore="memory",
-            misfire_grace_time=REAPER_MISFIRE_GRACE_SECONDS,
+            misfire_grace_time=_sym("REAPER_MISFIRE_GRACE_SECONDS"),
         )
         scheduler.add_job(
-            run_due_backup,
+            _scheduled_backup_job,
             kwargs={"settings": settings},
             trigger=IntervalTrigger(minutes=5),
             id=BACKUP_MAINTENANCE_JOB_ID,
@@ -373,7 +400,7 @@ def _build_lifespan(
             scheduler.start()
             app.state.scheduler_running = True
 
-            await restore_telegram_accounts(engine, settings, telegram_runtime)
+            await _sym("restore_telegram_accounts")(engine, settings, telegram_runtime)
             await delivery.start()
 
             log.info(

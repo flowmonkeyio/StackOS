@@ -1,21 +1,24 @@
 """Bounded Markdown projection for project note navigation. No file or URL loading."""
 
+from __future__ import annotations
+
 import posixpath
 import re
 import unicodedata
 from bisect import bisect_left
 from collections import defaultdict
 from dataclasses import dataclass, replace
-from typing import Any
+from functools import lru_cache
+from typing import TYPE_CHECKING, Any
 from urllib.parse import unquote
-
-import yaml
-from markdown_it import MarkdownIt
-from markdown_it.rules_inline import StateInline
-from markdown_it.token import Token
 
 from stackos.artifacts.redaction import redact_secret_text
 from stackos.repositories.base import ValidationError
+
+if TYPE_CHECKING:
+    from markdown_it import MarkdownIt
+    from markdown_it.rules_inline import StateInline
+    from markdown_it.token import Token
 
 _FRONTMATTER = re.compile(r"\A---\r?\n(.*?)^---([ \t]*)(?:\r?\n|\Z)", re.S | re.M)
 _EXACT_FRONTMATTER = re.compile(r"\A---\r?\n(.*?)^---(?:\r?\n|\Z)", re.S | re.M)
@@ -38,8 +41,13 @@ def _wiki(state: StateInline, silent: bool) -> bool:
     return True
 
 
-_PARSER = MarkdownIt("commonmark")
-_PARSER.inline.ruler.before("link", "wikilink", _wiki)
+@lru_cache(maxsize=1)
+def _get_parser() -> MarkdownIt:
+    from markdown_it import MarkdownIt
+
+    parser = MarkdownIt("commonmark")
+    parser.inline.ruler.before("link", "wikilink", _wiki)
+    return parser
 
 
 def folded(text: str) -> str:
@@ -62,6 +70,8 @@ def _visible(part: Token) -> str:
 
 
 def _properties(source: str) -> dict:
+    import yaml
+
     if len(source.encode()) > 8192:
         raise ValidationError("Note properties exceed 8 KiB.")
     try:
@@ -167,7 +177,7 @@ def _project(body: str, front: re.Match[str] | None) -> Metadata:
     references: list[Reference] = []
     text: list[str] = []
     prose: list[str] = []
-    blocks = _PARSER.parse(body[front.end() :] if front else body)
+    blocks = _get_parser().parse(body[front.end() :] if front else body)
     for index, block in enumerate(blocks):
         if block.type in {"code_block", "fence"}:
             text.append(block.content)

@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from .repository import AuthRepository
+from typing import TYPE_CHECKING, Any
+
 from .schema import (
     AccountAuthChallengeOut,
     AccountAuthStatusOut,
@@ -20,6 +21,9 @@ from .schema import (
     OAuthCallbackOut,
     ResolvedCredential,
 )
+
+if TYPE_CHECKING:
+    from .repository import AuthRepository as AuthRepository
 
 __all__ = [
     "AccountAuthChallengeOut",
@@ -39,3 +43,12 @@ __all__ = [
     "OAuthCallbackOut",
     "ResolvedCredential",
 ]
+
+
+def __getattr__(name: str) -> Any:
+    if name == "AuthRepository":
+        from .repository import AuthRepository
+
+        globals()[name] = AuthRepository
+        return AuthRepository
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

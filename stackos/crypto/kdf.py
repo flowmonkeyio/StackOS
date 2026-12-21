@@ -11,9 +11,6 @@ We expose only ``derive_key`` so callers cannot accidentally vary the
 
 from __future__ import annotations
 
-from cryptography.hazmat.primitives import hashes
-from cryptography.hazmat.primitives.kdf.hkdf import HKDF
-
 # Versioned info string. If we ever need to rotate the key derivation
 # (e.g. switch hash algorithms) we bump the suffix; the seed file stays
 # the same and the migration logic walks every credential row to
@@ -33,6 +30,9 @@ def derive_key(seed: bytes) -> bytes:
     """
     if len(seed) != 32:
         raise ValueError(f"seed must be 32 bytes, got {len(seed)}")
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+
     hkdf = HKDF(
         algorithm=hashes.SHA256(),
         length=_KEY_LENGTH,

@@ -23,9 +23,6 @@ import os
 import threading
 from pathlib import Path
 
-from cryptography.exceptions import InvalidTag
-from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-
 from stackos.crypto.kdf import derive_key
 from stackos.repositories.base import RepositoryError
 
@@ -153,6 +150,8 @@ def encrypt(
     """
     if not isinstance(plaintext, bytes):
         raise TypeError("plaintext must be bytes")
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
     seed_bytes = _seed_for_call(seed)
     key = _key_for_seed(seed_bytes)
     aesgcm = AESGCM(key)
@@ -186,6 +185,9 @@ def decrypt(
             f"nonce length {len(nonce)} != {NONCE_BYTES}",
             data={"project_id": project_id, "kind": kind},
         )
+    from cryptography.exceptions import InvalidTag
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
     seed_bytes = _seed_for_call(seed)
     key = _key_for_seed(seed_bytes)
     aesgcm = AESGCM(key)
@@ -211,6 +213,8 @@ def encrypt_account(
     """Encrypt Account secret material with account-bound v2 AAD."""
     if not isinstance(plaintext, bytes):
         raise TypeError("plaintext must be bytes")
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
     seed_bytes = _seed_for_call(seed)
     key = _key_for_seed(seed_bytes)
     nonce_bytes = nonce if nonce is not None else os.urandom(NONCE_BYTES)
@@ -246,6 +250,9 @@ def decrypt_account(
                 "provider_key": provider_key,
             },
         )
+    from cryptography.exceptions import InvalidTag
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
     seed_bytes = _seed_for_call(seed)
     try:
         return AESGCM(_key_for_seed(seed_bytes)).decrypt(

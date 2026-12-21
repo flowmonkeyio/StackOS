@@ -26,7 +26,7 @@ from stackos.actions.connectors import (
 )
 from stackos.actions.manifest import ExecutableActionManifest
 from stackos.artifacts import redact_secret_text
-from stackos.auth_providers import AuthRepository, ResolvedCredential
+from stackos.auth_providers import ResolvedCredential
 from stackos.config import Settings
 from stackos.db.models import ActionCall, ActionCallStatus
 from stackos.repositories.base import ConflictError, Envelope, ValidationError
@@ -989,6 +989,8 @@ class ActionExecutionMixin:
         if not manifest.requires_credential and credential_ref is None:
             return None
         try:
+            from stackos.auth_providers import AuthRepository
+
             return await AuthRepository(self._s).resolve_for_execution(
                 project_id=project_id,
                 provider_key=manifest.provider_key,

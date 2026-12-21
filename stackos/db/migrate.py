@@ -2,15 +2,19 @@
 
 from __future__ import annotations
 
+import sqlite3
+from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-from alembic import command
-from alembic.config import Config
 from sqlalchemy import inspect, text
 
 from stackos.config import Settings, get_settings
 from stackos.db.connection import make_engine
+
+if TYPE_CHECKING:
+    from alembic.config import Config
 
 
 @dataclass(frozen=True)
@@ -19,6 +23,7 @@ class MigrationResult:
 
     stamped_existing_schema: bool = False
     already_at_head: bool = False
+    schema_complete: bool = False
 
 
 def _alembic_ini_path() -> Path:
@@ -27,6 +32,8 @@ def _alembic_ini_path() -> Path:
 
 def alembic_config(settings: Settings) -> Config:
     """Build an Alembic config pinned to the configured SQLite database."""
+    from alembic.config import Config
+
     repo_root = Path(__file__).resolve().parents[2]
     cfg_path = _alembic_ini_path()
     migrations_path = Path(__file__).resolve().parent / "migrations"
@@ -110,8 +117,44 @@ def _stamp_create_all_schema_if_needed(settings: Settings, cfg: Config) -> bool:
     # create_all/checkfirst cannot add columns to an existing catalog. Replay
     # its canonical additive migrations rather than bypassing them with a head
     # stamp. Both tolerate already-created tables and lost revision stamps.
+    from alembic import command
+
     command.stamp(cfg, "0043_automations_homes_merge")
     return True
+
+
+def _inspect_sqlite_state(
+    db_path: Path,
+) -> tuple[tuple[str | None, ...] | None, frozenset[str]] | None:
+    """Read existing SQLite table names and all alembic_version rows without side effects."""
+    if not db_path.exists():
+        return None
+    try:
+        uri = f"{db_path.resolve().as_uri()}?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True)) as conn:
+            table_rows = conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            ).fetchall()
+            tables = frozenset(str(row[0]) for row in table_rows if row and row[0])
+            if "alembic_version" not in tables:
+                return (None, tables)
+            ver_rows = conn.execute("SELECT version_num FROM alembic_version").fetchall()
+            versions = tuple(
+                str(row[0]) if row and row[0] is not None else None for row in ver_rows
+            )
+            return (versions, tables)
+    except sqlite3.Error:
+        return None
+
+
+def _has_complete_orm_schema(existing_tables: frozenset[str]) -> bool:
+    """Verify every ORM-mapped table exists before trusting an already-at-head stamp."""
+    from sqlmodel import SQLModel
+
+    import stackos.db.models  # noqa: F401
+
+    expected_tables = set(SQLModel.metadata.tables.keys())
+    return bool(expected_tables) and expected_tables.issubset(existing_tables)
 
 
 def upgrade_to_head(settings: Settings) -> MigrationResult:
@@ -121,38 +164,50 @@ def upgrade_to_head(settings: Settings) -> MigrationResult:
     Alembic's normal upgrade machinery, so fresh and existing local installs
     land on a version-tracked schema.
     """
+    from alembic import command
+    from alembic.script import ScriptDirectory
+
     settings.ensure_dirs()
     cfg = alembic_config(settings)
-    if settings.db_path.exists():
-        from alembic.script import ScriptDirectory
-
+    state = _inspect_sqlite_state(settings.db_path)
+    if state is not None:
+        versions, existing_tables = state
         head = ScriptDirectory.from_config(cfg).get_current_head()
-        if head is not None and current_alembic_version(settings) == head:
-            return MigrationResult(stamped_existing_schema=False, already_at_head=True)
+        if (
+            head is not None
+            and versions is not None
+            and len(versions) == 1
+            and versions[0] == head
+            and _has_complete_orm_schema(existing_tables)
+        ):
+            return MigrationResult(
+                stamped_existing_schema=False,
+                already_at_head=True,
+                schema_complete=True,
+            )
     stamped = _stamp_create_all_schema_if_needed(settings, cfg)
     command.upgrade(cfg, "head")
-    return MigrationResult(stamped_existing_schema=stamped, already_at_head=False)
+    post_state = _inspect_sqlite_state(settings.db_path)
+    post_complete = _has_complete_orm_schema(post_state[1]) if post_state is not None else False
+    return MigrationResult(
+        stamped_existing_schema=stamped,
+        already_at_head=False,
+        schema_complete=post_complete,
+    )
 
 
 def current_alembic_version(settings: Settings) -> str | None:
-    """Return the current version row, or None when version tracking is absent."""
-    if not settings.db_path.exists():
+    """Return the single tracked version row, or None when absent or multi-row/ambiguous."""
+    state = _inspect_sqlite_state(settings.db_path)
+    if state is None:
         return None
-    import sqlite3
-    from contextlib import closing
-
-    try:
-        uri = f"{settings.db_path.resolve().as_uri()}?mode=ro"
-        with closing(sqlite3.connect(uri, uri=True)) as conn:
-            table_row = conn.execute(
-                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='alembic_version'"
-            ).fetchone()
-            if table_row is None:
-                return None
-            row = conn.execute("SELECT version_num FROM alembic_version LIMIT 1").fetchone()
-            return str(row[0]) if row and row[0] is not None else None
-    except sqlite3.Error:
+    versions, _tables = state
+    if versions is None or len(versions) != 1:
         return None
+    version = versions[0]
+    if not isinstance(version, str) or not version.strip():
+        return None
+    return version
 
 
 __all__ = [

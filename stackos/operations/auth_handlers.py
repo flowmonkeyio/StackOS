@@ -2,38 +2,69 @@
 
 from __future__ import annotations
 
+import sys
 from contextlib import suppress
 from datetime import datetime
-from typing import Any, Literal
+from importlib import import_module
+from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
-from stackos_connectors.connectors.telegram.tdlib.native import TelegramTdlibNativeError
-from stackos_connectors.connectors.telegram.tdlib.sessions import TelegramTdlibSessionError
 from starlette.concurrency import run_in_threadpool
 
-from stackos.actions import ActionRepository
 from stackos.auth_providers import (
     AccountAuthStatusOut,
     AccountOut,
     AccountSessionOut,
     AuthCredentialEditOut,
     AuthCredentialSetOut,
-    AuthRepository,
     AuthRevokeOut,
     AuthStartOut,
     AuthStatusOut,
     AuthTestOut,
     OAuthCallbackOut,
 )
-from stackos.auth_providers.repository.telegram_application import TelegramApplicationRepository
 from stackos.config import Settings
 from stackos.db.models import Credential
-from stackos.integrations.telegram_tdlib import TelegramTdlibRuntimeError, TelegramTdlibServiceError
-from stackos.integrations.telegram_tdlib.holds import telegram_native_auth_hold_reason
 from stackos.mcp.context import MCPContext
 from stackos.mcp.contract import MCPInput, WriteEnvelope
 from stackos.mcp.streaming import ProgressEmitter
 from stackos.repositories.base import ConflictError
+
+if TYPE_CHECKING:
+    from stackos.auth_providers import AuthRepository
+
+_LAZY_EXPORTS: dict[str, str] = {
+    "ActionRepository": "stackos.actions",
+    "AuthRepository": "stackos.auth_providers",
+    "TelegramApplicationRepository": "stackos.auth_providers.repository.telegram_application",
+    "TelegramTdlibNativeError": "stackos_connectors.connectors.telegram.tdlib.native",
+    "TelegramTdlibRuntimeError": "stackos.integrations.telegram_tdlib",
+    "TelegramTdlibServiceError": "stackos.integrations.telegram_tdlib",
+    "TelegramTdlibSessionError": "stackos_connectors.connectors.telegram.tdlib.sessions",
+    "telegram_native_auth_hold_reason": "stackos.integrations.telegram_tdlib.holds",
+}
+
+
+def __getattr__(name: str) -> Any:
+    try:
+        module_name = _LAZY_EXPORTS[name]
+    except KeyError as exc:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}") from exc
+    value = getattr(import_module(module_name), name)
+    globals()[name] = value
+    return value
+
+
+def _sym(name: str) -> Any:
+    return getattr(sys.modules[__name__], name)
+
+
+def _auth_repo(session: Any) -> AuthRepository:
+    return _sym("AuthRepository")(session)  # type: ignore[no-any-return]
+
+
+def _action_repo(session: Any) -> Any:
+    return _sym("ActionRepository")(session)
 
 
 class AccountListInput(MCPInput):
@@ -229,9 +260,9 @@ def _telegram_runtime_from_context(ctx: MCPContext) -> Any:
 
 
 def _quiesce_native_delivery(ctx: MCPContext, credential_ref: str) -> None:
-    result = ActionRepository(ctx.session).quiesce_account_delivery(
+    result = _action_repo(ctx.session).quiesce_account_delivery(
         credential_ref=credential_ref,
-        reason=telegram_native_auth_hold_reason(credential_ref),
+        reason=_sym("telegram_native_auth_hold_reason")(credential_ref),
     )
     if result.active_lease_count:
         raise ConflictError(
@@ -246,13 +277,13 @@ def _quiesce_native_delivery(ctx: MCPContext, credential_ref: str) -> None:
 
 
 def _resume_native_delivery(ctx: MCPContext, credential_ref: str) -> None:
-    if AuthRepository(ctx.session).get_telegram_session_status(
+    if _auth_repo(ctx.session).get_telegram_session_status(
         credential_ref=credential_ref,
         runtime=_telegram_runtime_from_context(ctx),
     )["connected"]:
-        ActionRepository(ctx.session).release_account_delivery_quiesce(
+        _action_repo(ctx.session).release_account_delivery_quiesce(
             credential_ref=credential_ref,
-            expected_reason=telegram_native_auth_hold_reason(credential_ref),
+            expected_reason=_sym("telegram_native_auth_hold_reason")(credential_ref),
         )
 
 
@@ -325,7 +356,7 @@ async def account_session_status(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> AccountSessionOut:
-    repo = AuthRepository(ctx.session)
+    repo = _auth_repo(ctx.session)
     repo.require_attached_account(
         project_id=inp.project_id,
         credential_ref=inp.credential_ref,
@@ -345,7 +376,7 @@ async def account_session_connect(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> WriteEnvelope[AccountSessionOut]:
-    repo = AuthRepository(ctx.session)
+    repo = _auth_repo(ctx.session)
     repo.require_attached_account(
         project_id=inp.project_id,
         credential_ref=inp.credential_ref,
@@ -392,7 +423,7 @@ async def account_session_disconnect(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> WriteEnvelope[AccountSessionOut]:
-    repo = AuthRepository(ctx.session)
+    repo = _auth_repo(ctx.session)
     repo.require_attached_account(
         project_id=inp.project_id,
         credential_ref=inp.credential_ref,
@@ -431,7 +462,7 @@ async def account_list(
     _emitter: ProgressEmitter,
 ) -> AuthStatusOut:
     return await run_in_threadpool(
-        AuthRepository(ctx.session).status,
+        _auth_repo(ctx.session).status,
         project_id=None,
         provider_key=inp.provider_key,
         summary_only=inp.summary_only,
@@ -444,7 +475,9 @@ async def telegram_application_status(
     _emitter: ProgressEmitter,
 ) -> TelegramApplicationStatusOut:
     return TelegramApplicationStatusOut(
-        configured=await run_in_threadpool(TelegramApplicationRepository(ctx.session).configured)
+        configured=await run_in_threadpool(
+            _sym("TelegramApplicationRepository")(ctx.session).configured
+        )
     )
 
 
@@ -454,7 +487,7 @@ async def connection_list(
     _emitter: ProgressEmitter,
 ) -> AuthStatusOut:
     return await run_in_threadpool(
-        AuthRepository(ctx.session).status,
+        _auth_repo(ctx.session).status,
         project_id=inp.project_id,
         provider_key=inp.provider_key,
         summary_only=inp.summary_only,
@@ -466,7 +499,7 @@ async def account_start(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> WriteEnvelope[AuthStartOut]:
-    repo = AuthRepository(ctx.session)
+    repo = _auth_repo(ctx.session)
     if inp.provider_key == "telegram":
         _require_local_native_authorization(ctx)
         if inp.credential_ref is None:
@@ -524,9 +557,7 @@ async def account_authorization_status(
     _emitter: ProgressEmitter,
 ) -> AccountAuthStatusOut:
     _require_local_native_authorization(ctx)
-    return AuthRepository(ctx.session).telegram_authorization_status(
-        credential_ref=inp.credential_ref
-    )
+    return _auth_repo(ctx.session).telegram_authorization_status(credential_ref=inp.credential_ref)
 
 
 async def account_authorization_submit(
@@ -535,7 +566,7 @@ async def account_authorization_submit(
     _emitter: ProgressEmitter,
 ) -> WriteEnvelope[AccountAuthStatusOut]:
     _require_local_native_authorization(ctx)
-    env = await AuthRepository(ctx.session).submit_telegram_authorization(
+    env = await _auth_repo(ctx.session).submit_telegram_authorization(
         credential_ref=inp.credential_ref,
         generation=inp.generation,
         answer=inp.answer,
@@ -556,9 +587,7 @@ async def account_authorization_cancel(
 ) -> WriteEnvelope[AccountAuthStatusOut]:
     _require_local_native_authorization(ctx)
     runtime = _telegram_runtime_from_context(ctx)
-    state = AuthRepository(ctx.session).telegram_authorization_status(
-        credential_ref=inp.credential_ref
-    )
+    state = _auth_repo(ctx.session).telegram_authorization_status(credential_ref=inp.credential_ref)
     native_bootstrap_pending = (
         state.status == "pending"
         and state.generation == inp.generation
@@ -591,7 +620,7 @@ async def account_authorization_cancel(
         )
     _quiesce_native_delivery(ctx, inp.credential_ref)
     try:
-        env = await AuthRepository(ctx.session).cancel_telegram_authorization(
+        env = await _auth_repo(ctx.session).cancel_telegram_authorization(
             credential_ref=inp.credential_ref,
             generation=inp.generation,
             runtime=runtime,
@@ -616,7 +645,7 @@ async def account_create(
     telegram_runtime = (
         _telegram_runtime_from_context(ctx) if inp.provider_key == "telegram" else None
     )
-    env = AuthRepository(ctx.session).store_credential(
+    env = _auth_repo(ctx.session).store_credential(
         provider_key=inp.provider_key,
         auth_method_key=inp.auth_method_key,
         display_name=inp.display_name,
@@ -629,16 +658,16 @@ async def account_create(
         # Bot credentials can finish their first local TDLib login at creation.
         # The Account row is already committed, so a native error leaves a
         # repairable Account instead of making a retry collide on its name.
-        repo = AuthRepository(ctx.session)
+        repo = _auth_repo(ctx.session)
         # Native authentication failures are persisted as repair-required by
         # the repository. Programmer errors still surface to the caller.
         with suppress(
             ConflictError,
             OSError,
-            TelegramTdlibNativeError,
-            TelegramTdlibRuntimeError,
-            TelegramTdlibServiceError,
-            TelegramTdlibSessionError,
+            _sym("TelegramTdlibNativeError"),
+            _sym("TelegramTdlibRuntimeError"),
+            _sym("TelegramTdlibServiceError"),
+            _sym("TelegramTdlibSessionError"),
         ):
             await repo.start_telegram_authorization(
                 credential_ref=env.data.credential_ref,
@@ -661,7 +690,7 @@ async def account_get(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> AuthCredentialEditOut:
-    return AuthRepository(ctx.session).get_credential_edit_state(
+    return _auth_repo(ctx.session).get_credential_edit_state(
         credential_ref=inp.credential_ref,
     )
 
@@ -671,7 +700,7 @@ async def account_update(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> WriteEnvelope[AuthCredentialSetOut]:
-    repo = AuthRepository(ctx.session)
+    repo = _auth_repo(ctx.session)
     account = repo.get_account(credential_ref=inp.credential_ref)
     if account.provider_key == "telegram" and inp.fields:
         runtime = _telegram_runtime_from_context(ctx)
@@ -756,7 +785,7 @@ async def auth_callback(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> OAuthCallbackOut:
-    return await AuthRepository(ctx.session).complete_oauth_callback(
+    return await _auth_repo(ctx.session).complete_oauth_callback(
         state=inp.state,
         code=inp.code,
         provider_error=inp.provider_error,
@@ -769,7 +798,7 @@ async def account_test(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> WriteEnvelope[AuthTestOut]:
-    repo = AuthRepository(ctx.session)
+    repo = _auth_repo(ctx.session)
     account = repo.get_account(credential_ref=inp.credential_ref)
     local_admin_rest = (
         ctx.extras.get("surface") == "rest" and ctx.extras.get("trusted_local_admin") is True
@@ -811,7 +840,7 @@ async def account_revoke(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> WriteEnvelope[AuthRevokeOut]:
-    repo = AuthRepository(ctx.session)
+    repo = _auth_repo(ctx.session)
     account = repo.get_account(credential_ref=inp.credential_ref)
     if account.provider_key == "telegram":
         from stackos.auth_providers.repository.telegram import remove_telegram_local_data
@@ -902,7 +931,7 @@ async def connection_attach(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> WriteEnvelope[AccountOut]:
-    env = AuthRepository(ctx.session).attach_account(
+    env = _auth_repo(ctx.session).attach_account(
         project_id=inp.project_id,
         credential_ref=inp.credential_ref,
         attached_by="local-admin" if ctx.extras.get("surface") == "rest" else "agent",
@@ -919,7 +948,7 @@ async def connection_detach(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> WriteEnvelope[AccountOut]:
-    env = AuthRepository(ctx.session).detach_account(
+    env = _auth_repo(ctx.session).detach_account(
         project_id=inp.project_id,
         credential_ref=inp.credential_ref,
     )

@@ -5,18 +5,17 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
-from typing import Any
-
-import httpx
-from stackos_connectors import CallOptions
-from stackos_connectors.shared.base import IntegrationCallResult
+from typing import TYPE_CHECKING, Any
 
 from stackos.actions.connectors import ActionConnectorError, ActionConnectorRequest
-from stackos.actions.package_bridge import PackageActionConnector
 from stackos.config import Settings
 from stackos.integrations._rate_limit import get_bucket
 from stackos.repositories.base import ValidationError
 from stackos.repositories.resources import ArtifactRepository
+
+if TYPE_CHECKING:
+    import httpx
+    from stackos_connectors.shared.base import IntegrationCallResult
 
 LEGACY_MEDIA_CONNECTORS = frozenset(
     {
@@ -65,6 +64,10 @@ async def execute_media_native(
     caller_limits: dict[str, int] | None = None,
 ) -> IntegrationCallResult:
     """Resolve host choices, execute one named package action, and project files."""
+    from stackos_connectors import CallOptions
+    from stackos_connectors.shared.base import IntegrationCallResult
+
+    from stackos.actions.package_bridge import PackageActionConnector
 
     def plain(value: Any) -> Any:
         if isinstance(value, Path):

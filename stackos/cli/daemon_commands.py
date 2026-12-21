@@ -2,16 +2,12 @@
 
 from __future__ import annotations
 
-import errno
 import json
-import logging
 import os
 import shutil
-import socket
 import subprocess
 import sys
 import time
-from contextlib import ExitStack, suppress
 from importlib import import_module
 from pathlib import Path
 from typing import Annotated, Any
@@ -22,7 +18,6 @@ from stackos.config import Settings, get_settings
 
 from . import daemon_processes, launchd
 from .app import app, autostart_app
-from .constants import _LOOPBACK_HOSTS
 from .paths import _doctor_home
 
 _LAZY_EXPORTS: dict[str, str] = {
@@ -72,99 +67,15 @@ def serve(
     Refuses non-loopback hosts at parse time so `0.0.0.0` exits with code 1
     and a one-line explanation rather than uvicorn binding publicly.
     """
-    if host not in _LOOPBACK_HOSTS:
-        # Try one more parse for edge cases like 0:0:0:0:0:0:0:1.
-        import ipaddress
+    from stackos.serve_runner import run_serve
 
-        ok = False
-        try:
-            addr = ipaddress.ip_address(host)
-            ok = addr.is_loopback
-        except ValueError:
-            ok = False
-        if not ok:
-            # Use exit code 1 for unsafe host misuse, distinct from
-            # typer.BadParameter's default 2.
-            typer.echo(
-                f"error: --host {host!r} is not a loopback address; refusing to bind. "
-                "Use 127.0.0.1, ::1, or localhost.",
-                err=True,
-            )
-            raise typer.Exit(code=1)
-
-    # Override settings with CLI flags by stuffing into env *before* importing
-    # uvicorn — pydantic-settings will read these.
-    env_overrides = ("STACKOS_HOST", "STACKOS_PORT", "STACKOS_LOG_LEVEL")
-    previous_env = {key: os.environ.get(key) for key in env_overrides}
-    os.environ["STACKOS_HOST"] = host
-    os.environ["STACKOS_PORT"] = str(port)
-    os.environ["STACKOS_LOG_LEVEL"] = log_level.upper()
-
-    try:
-        # Late-import uvicorn so `--help` is fast and the heavy import only
-        # happens on actual serve.
-        import uvicorn
-
-        config = uvicorn.Config(
-            "stackos.server:create_app",
-            host=host,
-            port=port,
-            factory=True,
-            log_level=log_level.lower(),
-            reload=False,
-            # OAuth callbacks carry one-time values in the query string.
-            # RequestTimingMiddleware provides path-only request diagnostics.
-            access_log=False,
-        )
-        # Own the actual listener before app startup can recover durable work or
-        # overwrite the incumbent PID. Binding alone is not exclusive while
-        # SO_REUSEADDR sockets have not yet begun listening.
-        with ExitStack() as reservations:
-            try:
-                sockets = []
-                addresses = dict.fromkeys(
-                    (address[0], address[4])
-                    for address in socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
-                )
-                for family, address in addresses:
-                    try:
-                        sock = socket.create_server(address, family=family, backlog=config.backlog)
-                    except OSError as exc:
-                        if host == "localhost" and exc.errno in {
-                            errno.EADDRNOTAVAIL,
-                            errno.EAFNOSUPPORT,
-                            errno.EPROTONOSUPPORT,
-                        }:
-                            continue
-                        raise
-                    reservations.enter_context(sock)
-                    sockets.append(sock)
-                if not sockets:
-                    raise OSError("no available loopback address")
-            except OSError as exc:
-                typer.echo(f"error: cannot listen on {host}:{port}: {exc}", err=True)
-                raise typer.Exit(code=3) from exc
-            settings = get_settings()
-            settings.ensure_dirs()
-            daemon_processes._write_pid_file(settings.pid_path, os.getpid())
-            try:
-                server = uvicorn.Server(config)
-                logging.getLogger("uvicorn.error").info(
-                    "Uvicorn listening on %s (Press CTRL+C to quit)",
-                    [sock.getsockname() for sock in sockets],
-                )
-                with suppress(KeyboardInterrupt):
-                    server.run(sockets=sockets)
-                if not server.started:
-                    raise typer.Exit(code=3)
-            finally:
-                daemon_processes._remove_pid_file(settings.pid_path, os.getpid())
-    finally:
-        for key, value in previous_env.items():
-            if value is None:
-                os.environ.pop(key, None)
-            else:
-                os.environ[key] = value
+    run_serve(
+        host=host,
+        port=port,
+        log_level=log_level,
+        echo_err=lambda msg: typer.echo(msg, err=True),
+        exit_exc_cls=typer.Exit,
+    )
 
 
 def _autostart_bridge_daemon(settings: Settings, host: str, port: int) -> tuple[bool, str]:

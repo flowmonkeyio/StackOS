@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING, Any
+
 from .context import communication_context_query
 from .ingress import (
-    httpx,
     ingress_endpoint_configure,
     ingress_endpoint_confirm_manual_update,
     ingress_endpoint_refresh,
@@ -147,3 +148,15 @@ __all__ = [
     "ingress_endpoint_sync",
     "operation_specs",
 ]
+
+if TYPE_CHECKING:
+    import httpx as httpx
+
+
+def __getattr__(name: str) -> Any:
+    if name == "httpx":
+        import httpx
+
+        globals()[name] = httpx
+        return httpx
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

@@ -20,7 +20,6 @@ from stackos.auth_providers import (
     AuthCredentialEditOut,
     AuthCredentialSetOut,
     AuthProviderOut,
-    AuthRepository,
     AuthRevokeOut,
     AuthStartOut,
     AuthStatusOut,
@@ -133,6 +132,8 @@ async def list_auth_providers(
     session: Session = Depends(get_session),
 ) -> list[AuthProviderOut]:
     """List provider auth metadata synced from StackOS plugin manifests."""
+    from stackos.auth_providers import AuthRepository
+
     return AuthRepository(session).list_providers(provider_key=provider_key)
 
 
@@ -333,6 +334,8 @@ async def auth_oauth_callback(
 
     result = None
     if state_value is not None:
+        from stackos.auth_providers import AuthRepository
+
         try:
             result = await AuthRepository(session).complete_oauth_callback(
                 state=state_value,

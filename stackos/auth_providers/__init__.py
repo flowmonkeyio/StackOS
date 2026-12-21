@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING, Any
+
 from stackos.auth_providers.repository import (
     AccountAuthChallengeOut,
     AccountAuthStatusOut,
@@ -12,7 +14,6 @@ from stackos.auth_providers.repository import (
     AuthFieldOut,
     AuthMethodOut,
     AuthProviderOut,
-    AuthRepository,
     AuthRevokeOut,
     AuthStartOut,
     AuthStatusOut,
@@ -20,6 +21,9 @@ from stackos.auth_providers.repository import (
     OAuthCallbackOut,
     ResolvedCredential,
 )
+
+if TYPE_CHECKING:
+    from stackos.auth_providers.repository import AuthRepository as AuthRepository
 
 __all__ = [
     "AccountAuthChallengeOut",
@@ -39,3 +43,12 @@ __all__ = [
     "OAuthCallbackOut",
     "ResolvedCredential",
 ]
+
+
+def __getattr__(name: str) -> Any:
+    if name == "AuthRepository":
+        from stackos.auth_providers.repository import AuthRepository
+
+        globals()[name] = AuthRepository
+        return AuthRepository
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

@@ -506,3 +506,81 @@ def test_default_action_connectors_keys_and_concurrent_lazy_get() -> None:
     )
     with pytest.raises(ValueError, match="wrong-key"):
         bad_reg.get("wrong-key")
+
+
+def test_unstamped_legacy_db_missing_durable_action_jobs_recovers_on_daemon_boot(
+    tmp_path,
+) -> None:
+    """Audit P1-DB: unstamped legacy DB stamped at install restores missing ORM tables on boot."""
+    import sqlite3
+
+    from fastapi.testclient import TestClient
+    from sqlmodel import SQLModel
+
+    import stackos.db.models  # noqa: F401
+    from stackos.db.connection import make_engine
+    from stackos.db.migrate import upgrade_to_head
+
+    settings = Settings(data_dir=tmp_path / "data", state_dir=tmp_path / "state")
+    settings.ensure_dirs()
+
+    # Build a legacy unstamped create_all database that predates durable_action_jobs.
+    engine = make_engine(settings.db_path)
+    try:
+        SQLModel.metadata.create_all(engine)
+    finally:
+        engine.dispose()
+    with sqlite3.connect(settings.db_path) as conn:
+        conn.execute("DROP TABLE durable_action_jobs")
+        conn.execute("DROP TABLE IF EXISTS alembic_version")
+        conn.commit()
+
+    # Stage 1: installation migration runs upgrade_to_head (stamps 0043 -> upgrades to head).
+    install_mig = upgrade_to_head(settings)
+    assert install_mig.stamped_existing_schema is True
+    assert install_mig.schema_complete is False
+
+    # Stage 2: daemon startup runs upgrade_to_head + lifespan; must NOT skip create_all!
+    app = create_app(settings)
+    with TestClient(app, base_url="http://127.0.0.1:5180") as client:
+        resp = client.get("/api/v1/health")
+        assert resp.status_code == 200
+        assert resp.json()["db_status"] == "ok"
+
+    with sqlite3.connect(settings.db_path) as conn:
+        tables = {
+            row[0]
+            for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+        }
+    assert "durable_action_jobs" in tables
+
+    # Stage 3: subsequent boot now sees complete schema + single head row and takes fast-path.
+    warm_mig = upgrade_to_head(settings)
+    assert warm_mig.already_at_head is True
+    assert warm_mig.schema_complete is True
+
+
+def test_alembic_fast_path_rejects_extra_unknown_version_rows(tmp_path) -> None:
+    """Audit P1-DB: multiple rows in alembic_version must not short-circuit as already_at_head."""
+    import sqlite3
+
+    import pytest
+    from alembic.util.exc import CommandError
+
+    from stackos.db.migrate import current_alembic_version, upgrade_to_head
+
+    settings = Settings(data_dir=tmp_path / "data", state_dir=tmp_path / "state")
+    upgrade_to_head(settings)
+    head = current_alembic_version(settings)
+    assert head is not None
+
+    with sqlite3.connect(settings.db_path) as conn:
+        conn.execute(
+            "INSERT INTO alembic_version (version_num) VALUES (?)",
+            ("9999_unknown_extra_revision",),
+        )
+        conn.commit()
+
+    assert current_alembic_version(settings) is None
+    with pytest.raises(CommandError):
+        upgrade_to_head(settings)

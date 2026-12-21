@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
+import sys
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import quote, urlparse
 
-import httpx
 from sqlmodel import Session, col, select
 
-from stackos.auth_providers import AuthRepository
 from stackos.communications import (
     communication_profile_account_uses,
     validate_communication_profile_account_bindings,
@@ -50,6 +49,24 @@ from .utils import (
     _validate_no_setup_secrets,
     _validate_profile_key,
 )
+
+
+def __getattr__(name: str) -> Any:
+    if name == "httpx":
+        import httpx
+
+        globals()[name] = httpx
+        return httpx
+    if name == "AuthRepository":
+        from stackos.auth_providers import AuthRepository
+
+        globals()[name] = AuthRepository
+        return AuthRepository
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def _sym(name: str) -> Any:
+    return getattr(sys.modules[__name__], name)
 
 
 async def ingress_endpoint_configure(
@@ -369,7 +386,7 @@ async def _discover_public_base_url(
         "discovery_url": api_url,
     }
     try:
-        async with httpx.AsyncClient(timeout=3.0) as client:
+        async with _sym("httpx").AsyncClient(timeout=3.0) as client:
             response = await client.get(api_url)
             response.raise_for_status()
             payload = response.json()
@@ -538,7 +555,7 @@ def _ingress_routes(session: Session, *, endpoint: IngressEndpointOut) -> list[I
             )
         )
     hubspot_accounts = (
-        AuthRepository(session)
+        _sym("AuthRepository")(session)
         .status(
             project_id=endpoint.project_id,
             provider_key="hubspot",
