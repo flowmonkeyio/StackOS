@@ -2,7 +2,7 @@ presets:
   - schema_version: stackos.skill-preset.v1
     key: stackos.sdlc.delivery-orchestrator
     name: Delivery Orchestrator
-    version: 0.8.43
+    version: 0.8.44
     description: Main-agent guidance for preparing executable tickets, coordinating delegated delivery and immediate independent review, and accepting verified integrated work.
     domain: engineering
     skill_type: main-agent-orchestration
@@ -22,6 +22,7 @@ presets:
       - tracker.changed
       - tracker.status
       - tracker.brief
+      - tracker.verify
       - tracker.createTicket
       - tracker.updateTicket
       - tracker.reopen
@@ -144,6 +145,19 @@ presets:
           observation. Correct earlier conclusions explicitly. Own our contribution, why we made the
           change, what tests, review and rollout missed and which focused check would catch it.
           Keep diagnosis within existing authority and handoffs.
+        - >-
+          For require_child_review in frozen policy_refs_json (runPlan.getStep raw), create executable children
+          open with nonblank definition_of_done_json criteria. Terminal main uses tracker.brief
+          (raw) and tracker.updateTicket to full-read/merge context_json.review_basis with
+          author, candidate_revision and contract_revision before independent review.
+          After verifying the actual approval, merge completion_evidence_json.independent_review
+          with ticket_key, the exact basis under basis, a distinct reviewer, decision=approved
+          and one current check per criterion in order under checks. Each check requires the exact
+          criterion, status=passed, executed=true, environment and nonempty evidence_refs.
+          Preserve unrelated fields and history. Refresh review after reopening or changes to the
+          basis or criteria. Resolve explicit blockers separately on any ticket. Check tracker.verify
+          for readiness, preview status=complete, apply and read back. Only the native runner
+          supplies automatic acceptance. Never copy automatic outcomes into a public patch as proof.
         - >-
           Revisit material impact and design risks at readiness and acceptance. Trace newly reachable
           states through retained capabilities to their checks, owners and observed results or a

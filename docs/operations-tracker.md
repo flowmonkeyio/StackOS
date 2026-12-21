@@ -12,6 +12,11 @@ owns transport and response modes.
 Reuse `tracker.createTicket` and `tracker.updateTicket` for single and list
 writes. Follow [preview and apply](./tracker-inventory.md#preview-and-apply)
 for dependency edits, transaction boundaries, rollup and evidence handling.
+Resolve explicit blockers in a separate update before completing a ticket.
+Read the step's frozen `policy_refs_json` and use `tracker.verify` to check
+readiness. For `require_child_review`, follow the
+[review and ticket completion example](./task-tracker.md#review-and-ticket-completion)
+to record terminal acceptance or leave automated acceptance to the runner.
 
 `tracker.rejectTask` takes a task key or run-plan ID and a reason. The
 [handler](../stackos/operations/tracker/write_handlers.py) routes draft,

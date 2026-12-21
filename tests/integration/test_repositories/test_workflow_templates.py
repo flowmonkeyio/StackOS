@@ -11,6 +11,7 @@ from sqlmodel import Session
 from stackos.context.repository.utils import _FIELD_MAP
 from stackos.plugins.manifest import BUILTIN_PLUGIN_MANIFESTS
 from stackos.repositories.base import ConflictError
+from stackos.repositories.run_plans import RunPlanRepository
 from stackos.workflows.run_plan_schema import run_plan_from_template, validate_run_plan_obj
 from stackos.workflows.template_loader import WorkflowTemplateLoader
 from stackos.workflows.template_schema import WorkflowTemplateSpec
@@ -676,7 +677,7 @@ def test_engineering_readiness_and_acceptance_contract_survives_plan_derivation(
         "audit-tracker",
         "release-closeout",
     ]
-    assert spec.version == "0.8.12"
+    assert spec.version == "0.8.13"
     assert [step.id for step in spec.steps] == expected_order
     assert spec.metadata_json["step_ids"] == expected_order
     assert spec.skill_preset_requirements[0].applies_to_steps == expected_order
@@ -728,7 +729,7 @@ def test_engineering_readiness_and_acceptance_contract_survives_plan_derivation(
     validation = validate_run_plan_obj(plan.model_dump(mode="json"))
     assert validation.valid, validation.errors
     assert validation.warnings == []
-    assert plan.template_version == "0.8.12"
+    assert plan.template_version == "0.8.13"
     assert [step.id for step in plan.steps] == expected_order
     assert {step.id: step.depends_on for step in plan.steps} == expected_dependencies
     derived_verify = next(step for step in plan.steps if step.id == "verify-delivery")
@@ -744,6 +745,22 @@ def test_engineering_readiness_and_acceptance_contract_survives_plan_derivation(
     assert "without claiming a step or starting another runner" in planning_text
     assert "Plans, listed paths, design and proof" in policy_text["scope_drift_control"]
     assert "without routine main-agent relay" in policy_text["scope_drift_control"]
+
+
+def test_engineering_plan_freezes_child_review_only_on_verification(
+    session: Session, project_id: int
+) -> None:
+    repo = RunPlanRepository(session)
+    plan = repo.create(
+        project_id=project_id,
+        template_key="engineering.tracked-delivery",
+        inputs_json={"goal": "Review changes before integration"},
+    ).data
+    session.expire_all()
+    saved = repo.get(plan.id)
+    assert [
+        step.step_id for step in saved.steps if "require_child_review" in step.policy_refs_json
+    ] == ["verify-delivery"]
 
 
 def test_builtin_workflow_preset_requirements_are_step_mapped(session: Session) -> None:

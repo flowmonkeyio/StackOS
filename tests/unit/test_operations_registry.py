@@ -708,6 +708,11 @@ def test_tracker_operations_include_agent_examples() -> None:
     assert missing == []
     assert registry.get("tracker.brief").examples[0].arguments["response_mode"] == "compact"
     assert "dry_run" in registry.get("tracker.createTicket").examples[0].arguments
+    for name in ("tracker.createTicket", "tracker.updateTicket", "tracker.verify"):
+        assert "require_child_review" in registry.get(name).purpose
+    update = registry.get("tracker.updateTicket").purpose
+    assert "context_json.review_basis" in update
+    assert "completion_evidence_json.independent_review" in update
 
 
 def test_agent_communication_operations_include_when_to_use_guidance() -> None:

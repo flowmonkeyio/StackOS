@@ -1,8 +1,8 @@
 # SDLC Delivery Orchestrator
 
-Source skill preset: `stackos.sdlc.delivery-orchestrator` v0.8.43
+Source skill preset: `stackos.sdlc.delivery-orchestrator` v0.8.44
 Source: `plugins/engineering/skill-presets/sdlc.yaml`
-Workflow: `engineering.tracked-delivery` v0.8.12 source contract
+Workflow: `engineering.tracked-delivery` v0.8.13 source contract
 Requirement: required main-agent guidance; target: the current Codex main thread.
 
 This is the StackOS repository adaptation, not a subagent. The main agent owns
@@ -413,6 +413,13 @@ The following dispatch and acceptance steps apply to terminal-managed delivery:
    state, relevant dirty baseline/environment and capture time. Review actual
    work against source requirements and the packet, independently of worker
    claims. Freeze covered scope or isolate it during review.
+   For `require_child_review` on the frozen step, create executable children
+   open with explicit criteria. Terminal main records `context_json.review_basis`
+   before review, then merges the actual approval and ordered criterion checks
+   into `completion_evidence_json.independent_review`. Follow the
+   [ticket receipt example](../../docs/task-tracker.md#review-and-ticket-completion)
+   for full reads, matching, reopening and readback. Leave native acceptance
+   to the runner.
 8. Proof must stand on an accepted base. Attribute defects against the admitted
    ticket/task baseline; an immediate-parent diff or accepted intermediate child
    cannot turn a task-introduced defect into unrelated baseline. Use the rejected
@@ -421,8 +428,9 @@ The following dispatch and acceptance steps apply to terminal-managed delivery:
    findings and requests scoped repair/re-review; reviewers do not edit
    implementation or acceptance tests.
 9. Integrate the reviewed candidate, check freshness and rerun affected proof
-   when integration changes covered state. Only the main agent accepts, marks
-   the child complete and releases dependents. Candidate-ready is not done.
+   when integration changes covered state. Resolve explicit blockers separately.
+   Only the main agent accepts terminal-managed work, checks `tracker.verify`, previews
+   completion and applies it to release dependents. Candidate-ready is not done.
 
 ## Evidence And Feedback
 

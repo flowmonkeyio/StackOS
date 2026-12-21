@@ -25,7 +25,7 @@ status, provenance, and verification state.
 | Find every task or ticket and verify the last page | [Bounded inventory, cursors and exact detail](./tracker-inventory.md#bounded-agent-inventory-and-exact-detail) |
 | Prepare tickets and dependencies | [Agent flow](./tracker-inventory.md#agent-flow), [workflow mirrors](#workflow-mirroring) and [operations](./tracker-inventory.md#operations) |
 | Run or recover automated delivery | [Handoff](#automated-task-delivery), [native tools](#task-local-native-tool-routing), [diagnosis](#diagnosing-interrupted-delivery) and [recovery](#delegated-work-and-recovery) |
-| Review a candidate or repair a result | [Delivery results](./tracker-delivery-results.md), [archive candidates](#archive-candidates-and-explicit-enrollment-recovery) and [corrections](#agent-owned-automatic-corrections) |
+| Review a candidate or repair a result | [Review and ticket completion](#review-and-ticket-completion), [delivery results](./tracker-delivery-results.md), [archive candidates](#archive-candidates-and-explicit-enrollment-recovery) and [corrections](#agent-owned-automatic-corrections) |
 | Change Board or Graph | [Placement and order](#board-priority-and-order-writes), [preferences and projections](./tracker-board.md) and [write contracts](./operations-tracker.md) |
 | Inspect task signals | [Status and notifications](./tracker-status.md), [usage, time and statistics](./tracker-usage.md) |
 
@@ -1291,31 +1291,6 @@ step IDs identify the parent phase, whose owner claims and records the step.
 `tracker.verify` reports unmet dependencies, blockers and missing criteria
 with the corresponding repair. It does not grant completion authority.
 
-Resolve a ticket's explicit blocker in a separate update before completion.
-Both preview and apply reject completion while the blocker remains.
-
-For an implementation child attached to the `verify-delivery` step of
-`engineering.tracked-delivery`, create the ticket open. The automatic runner
-supplies its validated delivery and review outcomes internally. Copying these
-fields into a public patch cannot authorize completion.
-
-For terminal-managed work, main records the current `context_json.review_basis`
-before acceptance. Include nonblank `author`, `candidate_revision` and
-`contract_revision`. Preserve other context fields. Record the independent
-reviewer's actual return in `completion_evidence_json.independent_review` with
-the ticket's `ticket_key`, an exact copy of the current basis under `basis`,
-a distinct `reviewer`, `decision` set to `approved` and one entry in `checks`
-for each definition of done, in order. Each entry carries the exact criterion
-text in `criterion`, `status` set to `passed`, `executed` set to true, the
-`environment` and nonempty `evidence_refs`. Superseded checks cannot count.
-Update the basis when the candidate or contract changes. Reopening a completed
-child retires its manual review from current evidence.
-
-These checks validate the submitted record. Main remains responsible for
-confirming who reviewed the work, inspecting the evidence and reconciling
-the basis with the actual candidate. Integrated verification still requires
-the workflow's separate accepted contract and verification summary.
-
 For a generated mirror, the packet carries `run_plan_id`, `run_plan_step_id`,
 `run_id` when available, the template/step refs, and the intended operation
 sequence:
@@ -1350,6 +1325,100 @@ Lifecycle timestamps follow the visible state. Moving a task or ticket into a
 terminal status sets `completed_at`; reopening it to `in-progress` or
 `not-started` clears `completed_at` so audits do not treat active work as
 historically complete.
+
+### Review and ticket completion
+
+Resolve any ticket's explicit blocker first. After resolving the cause, clear
+`blocker_reason` with a separate update to `null`. Preview and apply reject a
+completion that tries to clear the blocker in the same patch.
+
+Check the frozen step's `policy_refs_json` in `runPlan.getStep` (raw). With
+`require_child_review`, create executable children open with nonblank
+`definition_of_done_json` criteria. StackOS checks independent review before
+completion. Groups and generated step mirrors keep their own lifecycle.
+[Tracked delivery](../plugins/engineering/workflows/tracked-delivery.yaml)
+opts in on `verify-delivery` from 0.8.13. Existing plans retain their policy
+refs. Independent review remains part of the delivery method for every
+executable child, including discovery.
+
+**Automatic delivery.** The runner supplies validated delivery and review
+outcomes internally. Copying `automatic_delivery` into a public patch cannot
+authorize completion.
+
+**Terminal delivery.** Main checks the actual candidate, author, independent
+reviewer and supporting proof. StackOS checks the record's structure and
+agreement with the declared basis and ticket. Use `tracker.brief` in raw mode
+before each edit. [Read large fields in full](./tracker-inventory.md#bounded-agent-inventory-and-exact-detail)
+and merge the changed JSON object, preserving unrelated fields, sessions and
+history. [Preview and apply](./tracker-inventory.md#preview-and-apply) each
+write separately and read it back.
+
+For example, consider an in-progress `work-1` with one criterion,
+`Search returns the saved note`, and empty context and evidence. These are
+`tracker.updateTicket` preview arguments for a bound session. Substitute the
+actual values, including the full candidate revision. First record the review
+basis and send that exact candidate and contract for independent review.
+
+```json
+{
+  "ticket_key": "work-1",
+  "dry_run": true,
+  "patch_json": {
+    "context_json": {
+      "review_basis": {
+        "author": "delivery-7",
+        "candidate_revision": "78240d4d1e947877800c641a3cd666796e563304",
+        "contract_revision": "r3"
+      }
+    }
+  }
+}
+```
+
+After verifying approval from a distinct reviewer, copy the entire current
+basis and record one executed, passing check for each criterion in order,
+using its exact text. Include a real environment and nonempty evidence refs.
+Keep the approval and every check current. A superseded receipt or check
+cannot count.
+
+```json
+{
+  "ticket_key": "work-1",
+  "dry_run": true,
+  "patch_json": {
+    "completion_evidence_json": {
+      "independent_review": {
+        "ticket_key": "work-1",
+        "basis": {
+          "author": "delivery-7",
+          "candidate_revision": "78240d4d1e947877800c641a3cd666796e563304",
+          "contract_revision": "r3"
+        },
+        "reviewer": "review-4",
+        "decision": "approved",
+        "checks": [{
+          "criterion": "Search returns the saved note",
+          "status": "passed",
+          "executed": true,
+          "environment": "isolated local project",
+          "evidence_refs": ["review-4/search-roundtrip.log"]
+        }]
+      }
+    }
+  }
+}
+```
+
+After applying that evidence, call `tracker.verify` with `{"ticket_key":"work-1"}`.
+Resolve failed checks. When `ready` is true and main accepts, preview
+`{"ticket_key":"work-1","patch_json":{"status":"complete"},"dry_run":true}`.
+Check `valid`, apply with `dry_run=false` and confirm the status and evidence.
+
+Reopen accepted work before changing the scope or review. Keep scope and
+dependency edits separate from completion. Reopening or revising the scope,
+criteria, dependencies or review basis retires the manual approval. Refresh
+the basis and obtain fresh review of the resulting candidate and contract.
+The workflow still requires integrated verification against the accepted contract.
 
 ## Delegated Work And Recovery
 

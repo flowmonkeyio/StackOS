@@ -465,6 +465,20 @@ does not transfer automatically. Check `task_rollup` and
 `completion_evidence_present` and record task-level closeout evidence
 explicitly where needed.
 
+Resolve any explicit blocker in a separate update before completion.
+Check `runPlan.getStep` (raw) for `require_child_review` in `policy_refs_json`.
+For executable children of such steps, terminal main reads the entire ticket
+and merges `context_json.review_basis` with `author`, `candidate_revision`
+and `contract_revision`. Obtain independent review of that exact candidate.
+Merge the actual approval into `completion_evidence_json.independent_review`
+with `ticket_key`, the same `basis`, a distinct `reviewer`, `decision=approved`
+and `checks` in `definition_of_done_json` order. Each current check carries
+the exact `criterion`, `status=passed`, `executed=true`, `environment` and
+nonempty `evidence_refs`. Preserve unrelated JSON fields. Check `tracker.verify`,
+preview completion, apply and read back. Reopening or changing the candidate,
+contract or criteria requires fresh review. Only the runner supplies automatic
+acceptance. Never copy automatic results as approval.
+
 ### Workflow graph and recovery
 
 `runPlan.create` creates the workflow task and generated
@@ -486,7 +500,7 @@ hold dispatch through both writes and readback. Substitute actual IDs and keys.
    hiding required work or affecting completion.
 2. Preview with `tickets_json` even for one child. Older packages may write
    a single ticket sent outside the list despite `dry_run=true`.
-   `{"tool_name":"tracker.createTicket","arguments":{"run_plan_id":1,"step_id":"verify-delivery","tickets_json":[{"key":"work-1","title":"Implement the approved change","dependency_keys":["workflow-1-verify-delivery"]}],"dry_run":true}}`
+   `{"tool_name":"tracker.createTicket","arguments":{"run_plan_id":1,"step_id":"verify-delivery","tickets_json":[{"key":"work-1","title":"Implement the approved change","definition_of_done_json":["Search returns the saved note"],"dependency_keys":["workflow-1-verify-delivery"]}],"dry_run":true}}`
    Require both `dry_run=true` and `valid=true`. When authorized, change only
    `dry_run` to `false` and confirm the child exists before the next preview.
 3. Preview adding the child to the existing review mirror's prerequisites.

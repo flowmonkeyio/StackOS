@@ -1074,6 +1074,9 @@ class TrackerUpdateTicketInput(MCPInput):
         json_schema_extra=TICKET_CORRECTION_PATCH_SCHEMA,
         description=TRACKER_PATCH_DESCRIPTION
         + (
+            " Resolve blocker_reason separately before completion. For executable children "
+            "of steps with require_child_review, terminal main records context_json.review_basis "
+            "and matching completion_evidence_json.independent_review. See tracker.verify."
             " To add an existing ticket's prerequisite while preserving its other edges, "
             "use add_dependency_keys after the prerequisite exists. Preview with dry_run=true."
             " Ticket context_json.correction may explicitly admit work_intent "

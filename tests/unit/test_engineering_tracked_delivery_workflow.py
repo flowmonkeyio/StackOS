@@ -17,11 +17,11 @@ WORKFLOW_PATH = REPO_ROOT / "plugins/engineering/workflows/tracked-delivery.yaml
 
 
 def test_workflow_adoption_accepts_only_equal_or_reviewed_pending_versions() -> None:
-    assert_workflow_adoption("engineering.tracked-delivery", "0.8.12", "0.8.12")
+    assert_workflow_adoption("engineering.tracked-delivery", "0.8.13", "0.8.13")
     for key, local_version, source_version in (
         ("unrelated.workflow", "0.8.8", "0.8.9"),
         ("engineering.tracked-delivery", "0.8.7", "0.8.9"),
-        ("engineering.tracked-delivery", "0.8.11", "0.8.12"),
+        ("engineering.tracked-delivery", "0.8.12", "0.8.13"),
     ):
         with pytest.raises(AssertionError):
             assert_workflow_adoption(key, local_version, source_version)
@@ -102,7 +102,7 @@ def test_tracked_delivery_keeps_one_key_and_eleven_steps() -> None:
 
     assert validation.valid is True, validation.errors
     assert workflow["key"] == "engineering.tracked-delivery"
-    assert workflow["version"] == "0.8.12"
+    assert workflow["version"] == "0.8.13"
     assert [step["id"] for step in workflow["steps"]] == [
         "scope-work",
         "define-requirements",

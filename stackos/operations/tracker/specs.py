@@ -908,7 +908,11 @@ def operation_specs() -> list[OperationSpec]:
             input_model=TrackerTicketInput,
             output_model=TrackerVerifyOut | dict[str, Any],
             handler=tracker_verify,
-            purpose="Use this before marking a ticket complete or asking a human for signoff.",
+            purpose=(
+                "Check readiness before completion or signoff. Resolve blockers and failed "
+                "checks, including independent-review for executable children of steps "
+                "with require_child_review. A ready result does not grant acceptance authority."
+            ),
             examples=(
                 OperationExample(
                     title="Check completion readiness",
@@ -1045,7 +1049,9 @@ def operation_specs() -> list[OperationSpec]:
                 "with patch_json.add_dependency_keys on the existing ticket. "
                 "Workflow-backed tasks use the run-plan step tickets as the "
                 "single execution spine, so child tickets must attach to one step and "
-                "the graph should have exactly one root workflow step ticket."
+                "the graph should have exactly one root workflow step ticket. "
+                "For require_child_review in the step's frozen policy_refs_json, create "
+                "executable children open with nonblank definition_of_done_json criteria."
             ),
             examples=(
                 OperationExample(
@@ -1233,7 +1239,17 @@ def operation_specs() -> list[OperationSpec]:
             handler=tracker_update_ticket,
             purpose=(
                 "Use this for ticket status, assignee, blockers, outcome, evidence, and "
-                "dependencies. Pass updates_json when several tickets need independent "
+                "dependencies. Resolve explicit blockers in a separate update before completion. "
+                "For require_child_review, terminal main merges context_json.review_basis "
+                "(author, candidate_revision, contract_revision) before independent review. "
+                "Merge actual approval into completion_evidence_json.independent_review with "
+                "ticket_key, exact basis, distinct reviewer, decision=approved and checks in "
+                "definition_of_done_json order. Each current check needs the exact criterion, "
+                "status=passed, executed=true, environment and nonempty evidence_refs. "
+                "Preserve other fields. Reopen before revising accepted work. Scope edits "
+                "require fresh review. Only the runner supplies automatic acceptance. "
+                "Check tracker.verify before completion. "
+                "Pass updates_json when several tickets need independent "
                 "patch-only updates by ticket_key or ticket_id. For dependency changes, "
                 "prefer add_dependency_keys/remove_dependency_keys unless replacing the "
                 "whole dependency list. Add dry_run=true to validate the exact patch "

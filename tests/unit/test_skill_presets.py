@@ -77,7 +77,7 @@ def test_skill_preset_describe_includes_project_adaptation_contract() -> None:
     contract = loaded.preset.operating_contract
     action = loaded.preset.project_adaptation.required_agent_action.lower()
 
-    assert loaded.preset.version == "0.8.43"
+    assert loaded.preset.version == "0.8.44"
     assert loaded.preset.project_adaptation.required is True
     assert loaded.preset.project_adaptation.do_not_use_verbatim is True
     assert "canonical owner" in action
@@ -92,7 +92,16 @@ def test_skill_preset_describe_includes_project_adaptation_contract() -> None:
     assert "subagent role" in " ".join(contract.responsibilities)
     assert "schema-valid" in " ".join(contract.required_outputs).lower()
     assert "tracker.brief" in loaded.preset.recommended_tools
+    assert "tracker.verify" in loaded.preset.recommended_tools
     assert "tracker.reopen" in loaded.preset.recommended_tools
+    acceptance = next(rule for rule in contract.must_do if "require_child_review" in rule)
+    for field in (
+        "definition_of_done_json",
+        "context_json.review_basis",
+        "completion_evidence_json.independent_review",
+        "tracker.verify",
+    ):
+        assert field in acceptance
 
     calibration = loaded.preset.metadata_json["delivery_calibration"]
     assert calibration["required_before_execution"] is True
