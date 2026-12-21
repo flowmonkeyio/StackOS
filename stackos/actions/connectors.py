@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -140,6 +141,7 @@ class ActionConnectorRegistry:
         fallback: ActionConnectorRegistry | None = None,
         initializer: Callable[[ActionConnectorRegistry], None] | None = None,
     ) -> None:
+        self._lock = threading.RLock()
         self._connectors: dict[str, ActionConnector] = {}
         self._lazy_factories: dict[str, Callable[[], ActionConnector]] = {}
         self._fallback = fallback
@@ -147,53 +149,69 @@ class ActionConnectorRegistry:
         self._initialized = initializer is None
 
     def _ensure_initialized(self) -> None:
-        if not self._initialized:
-            self._initialized = True
-            init = self._initializer
-            self._initializer = None
-            if init is not None:
-                init(self)
+        with self._lock:
+            if not self._initialized:
+                init = self._initializer
+                if init is not None:
+                    init(self)
+                self._initializer = None
+                self._initialized = True
 
     def register(self, connector: ActionConnector) -> None:
         if not connector.key:
             raise ValueError("connector key is required")
-        self._lazy_factories.pop(connector.key, None)
-        self._connectors[connector.key] = connector
+        with self._lock:
+            self._lazy_factories.pop(connector.key, None)
+            self._connectors[connector.key] = connector
 
     def register_lazy(self, key: str, factory: Callable[[], ActionConnector]) -> None:
         if not key:
             raise ValueError("connector key is required")
-        self._connectors.pop(key, None)
-        self._lazy_factories[key] = factory
+        with self._lock:
+            self._connectors.pop(key, None)
+            self._lazy_factories[key] = factory
+
+    def _materialize_locked(self, key: str) -> ActionConnector | None:
+        connector = self._connectors.get(key)
+        if connector is not None:
+            return connector
+        factory = self._lazy_factories.get(key)
+        if factory is None:
+            return None
+        connector = factory()
+        if connector.key != key:
+            raise ValueError(
+                f"lazy connector factory registered under {key!r} returned key {connector.key!r}"
+            )
+        self._connectors[key] = connector
+        self._lazy_factories.pop(key, None)
+        return connector
 
     def get(self, key: str) -> ActionConnector:
         connector = self._connectors.get(key)
         if connector is not None:
             return connector
-        factory = self._lazy_factories.pop(key, None)
-        if factory is not None:
-            connector = factory()
-            self._connectors[key] = connector
-            return connector
-        if not self._initialized:
-            self._ensure_initialized()
-            connector = self._connectors.get(key)
+        with self._lock:
+            connector = self._materialize_locked(key)
             if connector is not None:
                 return connector
-            factory = self._lazy_factories.pop(key, None)
-            if factory is not None:
-                connector = factory()
-                self._connectors[key] = connector
-                return connector
-        if self._fallback is not None:
-            return self._fallback.get(key)
+            if not self._initialized:
+                self._ensure_initialized()
+                connector = self._materialize_locked(key)
+                if connector is not None:
+                    return connector
+            fallback = self._fallback
+        if fallback is not None:
+            return fallback.get(key)
         raise NotFoundError(f"action connector {key!r} is not registered")
 
     def list_keys(self) -> list[str]:
-        self._ensure_initialized()
-        keys = set(self._connectors) | set(self._lazy_factories)
-        if self._fallback is not None:
-            keys |= set(self._fallback.list_keys())
+        with self._lock:
+            self._ensure_initialized()
+            keys = set(self._connectors) | set(self._lazy_factories)
+            fallback = self._fallback
+        if fallback is not None:
+            keys |= set(fallback.list_keys())
         return sorted(keys)
 
 

@@ -324,16 +324,16 @@ class PatternRepository:
             ).all()
         )
         # Also include keys/titles of other bundled rows for collision checks.
-        all_keys: dict[str, int] = {}
-        all_titles: dict[str, int] = {}
+        all_keys: dict[str, set[int]] = {}
+        all_titles: dict[str, set[int]] = {}
         for row_id, key, title in custom_keys_titles:
             if row_id is not None:
-                all_keys[key] = row_id
-                all_titles[title] = row_id
+                all_keys.setdefault(key, set()).add(row_id)
+                all_titles.setdefault(title, set()).add(row_id)
         for row in bundled_rows.values():
             if row.id is not None:
-                all_keys[row.key] = row.id
-                all_titles[row.title] = row.id
+                all_keys.setdefault(row.key, set()).add(row.id)
+                all_titles.setdefault(row.title, set()).add(row.id)
 
         result = dict(inserted=0, updated=0, customized=0, deleted=0, collisions=0, concurrent=0)
         for entry in bundle.entries:
@@ -341,12 +341,12 @@ class PatternRepository:
                 result["deleted"] += 1
                 continue
             matched_row = bundled_rows.get(entry.bundled_id)
-            key_owner = all_keys.get(entry.key)
-            title_owner = all_titles.get(entry.title)
-            row_id = matched_row.id if matched_row is not None else None
-            if (key_owner is not None and key_owner != row_id) or (
-                title_owner is not None and title_owner != row_id
-            ):
+            matched_id = matched_row.id if matched_row is not None else None
+            other_key_owners = {oid for oid in all_keys.get(entry.key, ()) if oid != matched_id}
+            other_title_owners = {
+                oid for oid in all_titles.get(entry.title, ()) if oid != matched_id
+            }
+            if other_key_owners or other_title_owners:
                 result["collisions"] += 1
                 continue
             if matched_row is None:

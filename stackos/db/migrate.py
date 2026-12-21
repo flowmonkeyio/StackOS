@@ -139,9 +139,11 @@ def current_alembic_version(settings: Settings) -> str | None:
     if not settings.db_path.exists():
         return None
     import sqlite3
+    from contextlib import closing
 
     try:
-        with sqlite3.connect(f"file:{settings.db_path}?mode=ro", uri=True) as conn:
+        uri = f"{settings.db_path.resolve().as_uri()}?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True)) as conn:
             table_row = conn.execute(
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='alembic_version'"
             ).fetchone()

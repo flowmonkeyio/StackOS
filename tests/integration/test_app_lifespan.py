@@ -440,3 +440,69 @@ def test_lifespan_fast_paths_preserve_migration_pattern_and_action_recovery(
             assert recovered.error == "daemon-restart-orphan"
     finally:
         engine.dispose()
+
+
+def test_default_action_connectors_keys_and_concurrent_lazy_get() -> None:
+    """Every lazy connector key must match connector.key and materialize safely across threads."""
+    import threading
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+
+    import pytest
+
+    from stackos.actions import DEFAULT_ACTION_CONNECTORS, ActionConnectorRegistry
+
+    all_keys = DEFAULT_ACTION_CONNECTORS.list_keys()
+    assert len(all_keys) >= 50
+    for key in all_keys:
+        connector = DEFAULT_ACTION_CONNECTORS.get(key)
+        assert connector.key == key
+
+    # Concurrent first-use lazy factory must not race into fallback or poison transient failures.
+    class _DummyConnector:
+        def __init__(self, key: str, tag: str) -> None:
+            self.key = key
+            self.tag = tag
+
+        def validate(self, request):  # pragma: no cover - protocol stub
+            return []
+
+        def estimate_cost_cents(self, request):  # pragma: no cover - protocol stub
+            return 0
+
+        async def execute(self, request):  # pragma: no cover - protocol stub
+            raise NotImplementedError
+
+    fallback = ActionConnectorRegistry()
+    fallback.register(_DummyConnector("telegram", "fallback-unbound"))  # type: ignore[arg-type]
+
+    calls = 0
+
+    def slow_bound_factory():
+        nonlocal calls
+        calls += 1
+        time.sleep(0.03)
+        return _DummyConnector("telegram", "daemon-bound")
+
+    daemon_reg = ActionConnectorRegistry(fallback=fallback)
+    daemon_reg.register_lazy("telegram", slow_bound_factory)  # type: ignore[arg-type]
+
+    barrier = threading.Barrier(4)
+
+    def fetch():
+        barrier.wait(timeout=2.0)
+        return daemon_reg.get("telegram")
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(pool.map(lambda _: fetch(), range(4)))
+
+    assert calls == 1
+    assert [r.tag for r in results] == ["daemon-bound"] * 4  # type: ignore[attr-defined]
+
+    bad_reg = ActionConnectorRegistry()
+    bad_reg.register_lazy(
+        "wrong-key",
+        lambda: _DummyConnector("actual-key", "bad"),  # type: ignore[arg-type,return-value]
+    )
+    with pytest.raises(ValueError, match="wrong-key"):
+        bad_reg.get("wrong-key")

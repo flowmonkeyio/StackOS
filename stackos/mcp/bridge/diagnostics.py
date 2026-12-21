@@ -7,7 +7,6 @@ by third-party code, so only closed classifications are emitted.
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import re
@@ -23,6 +22,7 @@ import httpx
 
 from stackos.config import get_state_dir
 from stackos.logging import append_json_log
+from stackos.runtime_identity import build_identity as _build_identity
 
 from .protocol import BridgeProtocolError
 
@@ -47,31 +47,6 @@ _PROTOCOL_REASONS = frozenset(
 )
 
 _LIFECYCLE_PHASES = _PHASES | {"stdin_eof", "cleanup_reached"}
-
-
-def _build_identity() -> dict[str, str | None]:
-    """Package identity, not publication or source-revision attestation."""
-    from stackos import __version__
-
-    result: dict[str, str | None] = {
-        "version": __version__,
-        "build_id": None,
-        "build_info_sha256": None,
-    }
-    try:
-        path = Path(sys.prefix).parent / "build-info.json"
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-        with os.fdopen(fd, "rb") as stream:
-            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
-                return result
-            raw = stream.read(4097)
-        if len(raw) <= 4096:
-            value = json.loads(raw).get("buildId")
-            if isinstance(value, str) and re.fullmatch(r"\d{8}T\d{6}Z", value):
-                result.update(build_id=value, build_info_sha256=hashlib.sha256(raw).hexdigest())
-    except (OSError, ValueError, AttributeError, RecursionError):
-        pass
-    return result
 
 
 class BridgeLifecycle:

@@ -563,3 +563,30 @@ def test_pattern_current_create_all_stamp_preserves_bundled_ownership(tmp_path):
         )
         unique_indices = [row for row in db.execute("PRAGMA index_list(patterns)") if row[2]]
         assert len(unique_indices) == 2  # public key and bundled identity; no duplicate index
+
+
+def test_pattern_bundle_duplicate_title_collision_count_matches_on_noop_fast_path(session):
+    """Non-unique Pattern.title shared by custom + bundled rows must report collisions=1."""
+    repo = PatternRepository(session)
+    repo.refresh_bundle(bundle(entry("doc-source", title="Doc Source")))
+    # Pattern.title has no DB unique constraint; simulate an existing custom row sharing the title.
+    session.add(
+        Pattern(
+            key="custom-doc",
+            title="Doc Source",
+            summary="Local",
+            tags_json=["custom"],
+            body="Local custom content.\n",
+            content_hash="custom-hash",
+        )
+    )
+    session.commit()
+
+    same_version = repo.refresh_bundle(bundle(entry("doc-source", title="Doc Source")))
+    next_version = repo.refresh_bundle(
+        bundle(entry("doc-source", title="Doc Source", body="Updated v2 body\n"), version="v2")
+    )
+    assert same_version["collisions"] == 1
+    assert next_version["collisions"] == 1
+    assert same_version["updated"] == 0
+    assert next_version["updated"] == 0

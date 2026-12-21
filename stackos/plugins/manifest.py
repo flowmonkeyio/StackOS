@@ -487,7 +487,7 @@ def load_plugin_manifest_files() -> tuple[PluginManifest, ...]:
             manifests.values(),
             key=lambda manifest: plugin_sort_key(
                 manifest.slug,
-                manifest.model_dump(mode="json", by_alias=True),
+                {"display_order": manifest.display_order},
             ),
         )
     )
