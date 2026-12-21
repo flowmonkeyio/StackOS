@@ -39,11 +39,15 @@ def test_successful_last_ticket_retires_mixed_rollup(
     prepared_task(session, project_id)
     submit(session, project_id, tmp_path, scheduler)
     repo = TrackerRepository(session)
-    repo.update_ticket(
-        project_id=project_id,
-        ticket_key="second",
-        patch_json={"status": other, "blocker_reason": "fixture"},
-    )
+    sibling = {"project_id": project_id, "ticket_key": "second"}
+    patch = {"status": other, "blocker_reason": "fixture"}
+    if other == "complete":
+        with pytest.raises(ValidationError, match="blocker"):
+            repo.update_ticket(**sibling, patch_json=patch)
+        repo.update_ticket(**sibling, patch_json={"blocker_reason": "fixture"})
+        repo.update_ticket(**sibling, patch_json={"blocker_reason": None})
+        patch = {"status": other}
+    repo.update_ticket(**sibling, patch_json=patch)
     scheduler.run()
     current = state(session, project_id)
     assert calls == ["delivery", "review"]
