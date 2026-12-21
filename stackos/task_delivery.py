@@ -3102,6 +3102,7 @@ def _save_evidence(
             **patch,
         },
         actor=ACTOR,
+        _runner_accepted=accepted,
         commit=False,
     )
     _refresh_runtime_evidence(
