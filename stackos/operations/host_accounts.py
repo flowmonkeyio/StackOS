@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from asyncio import to_thread
 from collections.abc import Callable
 from typing import Any, Literal
@@ -9,7 +10,6 @@ from typing import Any, Literal
 from pydantic import Field
 
 from stackos.config import Settings
-from stackos.host_mcp import service
 from stackos.host_mcp.accounts import (
     AccountRef,
     AccountView,
@@ -34,6 +34,20 @@ from stackos.operations.spec import (
     OperationSurfaces,
 )
 from stackos.repositories.base import ConflictError, ValidationError
+
+
+def __getattr__(name: str) -> Any:
+    if name == "service":
+        from stackos.host_mcp import service
+
+        globals()[name] = service
+        return service
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def _sym(name: str) -> Any:
+    return getattr(sys.modules[__name__], name)
+
 
 _log = get_logger(__name__)
 _HOST_NAMES = {"codex": "Codex", "claude-code": "Claude Code", "grok": "Grok"}
@@ -177,7 +191,7 @@ def _accounts(inp: AccountConsoleInput, ctx: MCPContext) -> HostAccounts:
     settings = ctx.extras.get("settings")
     if not isinstance(settings, Settings):
         raise ValidationError("Local harness account settings are unavailable.")
-    return service.host_accounts(settings.data_dir)
+    return _sym("service").host_accounts(settings.data_dir)
 
 
 async def _call[T](
@@ -299,7 +313,7 @@ async def _select(
     inp: AccountSelectInput, ctx: MCPContext, _p: ProgressEmitter
 ) -> WriteEnvelope[DesiredAccount]:
     data = await _call(
-        service.select_account,
+        _sym("service").select_account,
         _accounts(inp, ctx),
         inp.host_key,
         inp.account_ref,
@@ -314,7 +328,7 @@ async def _remove(
     inp: AccountRemoveInput, ctx: MCPContext, _p: ProgressEmitter
 ) -> WriteEnvelope[HostAccountsView]:
     data = await _call(
-        service.remove_account,
+        _sym("service").remove_account,
         _accounts(inp, ctx),
         inp.host_key,
         inp.account_ref,

@@ -57,7 +57,6 @@ from stackos.repositories.runs import (
     RunStepOut,
     WorkItemOwnershipOut,
 )
-from stackos.repositories.tracker import TrackerRepository
 from stackos.repositories.tracker.schema import TrackerOwnerItemOut
 
 
@@ -136,6 +135,8 @@ async def _owner_resolve(
     ctx: MCPContext,
     _emit: ProgressEmitter,
 ) -> TrackerOwnerItemOut:
+    from stackos.repositories.tracker import TrackerRepository
+
     return TrackerRepository(ctx.session).resolve_owner_item(
         project_id=inp.project_id,
         canonical_item_id=inp.canonical_item_id,

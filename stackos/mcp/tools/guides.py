@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
+import sys
 from hashlib import sha256
-from typing import Literal
+from typing import Any, Literal
 
-import httpx
 from pydantic import BaseModel, ConfigDict, Field
 
 from stackos import __version__
@@ -60,14 +60,31 @@ def _unavailable(message: str) -> GettingStartedGuideOutput:
     )
 
 
+def __getattr__(name: str) -> Any:
+    if name == "httpx":
+        import httpx as _httpx
+
+        globals()[name] = _httpx
+        return _httpx
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def _sym(name: str) -> Any:
+    return getattr(sys.modules[__name__], name)
+
+
 async def _guide_getting_started(
     payload: GettingStartedGuideInput,
     _ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> GettingStartedGuideOutput:
     """Fetch only the fixed public Markdown URL; callers cannot supply arbitrary URLs."""
+    httpx_mod = _sym("httpx")
     try:
-        async with httpx.AsyncClient(timeout=payload.timeout_s, follow_redirects=True) as client:
+        async with httpx_mod.AsyncClient(
+            timeout=payload.timeout_s,
+            follow_redirects=True,
+        ) as client:
             response = await client.get(
                 GETTING_STARTED_MARKDOWN_URL,
                 headers={
@@ -75,7 +92,7 @@ async def _guide_getting_started(
                     "User-Agent": f"StackOS/{__version__} (+{GETTING_STARTED_GUIDE_URL})",
                 },
             )
-    except httpx.HTTPError:
+    except httpx_mod.HTTPError:
         return _unavailable(
             "The public Markdown guide could not be reached. "
             "Link the website guide and retry later."

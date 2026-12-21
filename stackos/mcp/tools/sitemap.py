@@ -8,21 +8,47 @@ workflow decisions.
 
 from __future__ import annotations
 
-import httpx
+import sys
+from typing import TYPE_CHECKING, Any
+
 from pydantic import BaseModel, ConfigDict, Field
-from stackos_connectors.connectors.sitemap.integration import (
-    DEFAULT_TIMEOUT_S,
-    MAX_ENTRIES_PER_FETCH,
-    MAX_INDEX_DEPTH,
-    SitemapEntry,
-    SitemapFetchError,
-    fetch_sitemap_entries,
-)
 
 from stackos.mcp.context import MCPContext
 from stackos.mcp.contract import MCPInput
 from stackos.mcp.server import ToolRegistry
 from stackos.mcp.streaming import ProgressEmitter
+
+if TYPE_CHECKING:
+    from stackos_connectors.connectors.sitemap.integration import (
+        SitemapEntry,
+        SitemapFetchError,
+    )
+
+DEFAULT_TIMEOUT_S = 15.0
+MAX_INDEX_DEPTH = 2
+MAX_ENTRIES_PER_FETCH = 5000
+
+
+def __getattr__(name: str) -> Any:
+    if name == "httpx":
+        import httpx as _httpx
+
+        globals()[name] = _httpx
+        return _httpx
+    if name in {"SitemapEntry", "SitemapFetchError", "fetch_sitemap_entries"}:
+        from stackos_connectors.connectors import sitemap as _sm
+        from stackos_connectors.connectors.sitemap import integration as _sm_int
+
+        _ = _sm
+        value = getattr(_sm_int, name)
+        globals()[name] = value
+        return value
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def _sym(name: str) -> Any:
+    return getattr(sys.modules[__name__], name)
+
 
 # ---------------------------------------------------------------------------
 # Inputs / outputs.
@@ -105,11 +131,12 @@ async def _sitemap_fetch(
     _emitter: ProgressEmitter,
 ) -> SitemapFetchOutput:
     """Fetch every input URL, recurse into sitemap-indexes, return entries."""
-    async with httpx.AsyncClient(
+    httpx_mod = _sym("httpx")
+    async with httpx_mod.AsyncClient(
         timeout=payload.timeout_s,
         follow_redirects=True,
     ) as client:
-        result = await fetch_sitemap_entries(
+        result = await _sym("fetch_sitemap_entries")(
             payload.urls,
             client=client,
             timeout_s=payload.timeout_s,

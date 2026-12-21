@@ -340,9 +340,17 @@ print(json.dumps({
     "boot_forbidden": sorted(
         m for m in (
             "boto3",
-            "stackos.plugins._builtin_code_manifests",
+            "jsonschema",
+            "stackos_connectors",
             "stackos.actions.openai_images",
+            "stackos.actions.repository.repository",
             "stackos.actions.telegram",
+            "stackos.auth_providers.repository.repository",
+            "stackos.context.repository.repository",
+            "stackos.host_mcp.service",
+            "stackos.plugins._builtin_code_manifests",
+            "stackos.repositories.tracker.repository",
+            "stackos.task_delivery",
         )
         if m in after_boot
     ),

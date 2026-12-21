@@ -1,24 +1,46 @@
 """Daemon composition for the managed Account sessions and shared ingress owner."""
 
+from __future__ import annotations
+
+import sys
+from importlib import import_module
 from typing import TYPE_CHECKING, Any
 
 from sqlalchemy.engine import Engine
 from sqlmodel import Session, select
 
-from stackos.actions import ActionRepository
-from stackos.auth_providers import AuthRepository
 from stackos.config import Settings
 from stackos.db.models import Credential
-from stackos.integrations.telegram_tdlib.holds import telegram_native_auth_hold_reason
-from stackos.integrations.telegram_tdlib.receipts import reconcile_telegram_receipt
-from stackos.integrations.telegram_tdlib.runtime import load_managed_tdlib, tdlib_runtime_root
 from stackos.integrations.telegram_tdlib.service import TelegramTdlibService
 from stackos.integrations.telegram_tdlib.sessions import TelegramTdlibSessionRegistry
-from stackos.integrations.telegram_tdlib.updates import process_telegram_update
 from stackos.logging import get_logger
 
 if TYPE_CHECKING:
     from stackos_connectors.connectors.telegram.tdlib.native import TelegramTdlibClient
+
+_LAZY_EXPORTS: dict[str, str] = {
+    "ActionRepository": "stackos.actions",
+    "AuthRepository": "stackos.auth_providers",
+    "load_managed_tdlib": "stackos.integrations.telegram_tdlib.runtime",
+    "process_telegram_update": "stackos.integrations.telegram_tdlib.updates",
+    "reconcile_telegram_receipt": "stackos.integrations.telegram_tdlib.receipts",
+    "tdlib_runtime_root": "stackos.integrations.telegram_tdlib.runtime",
+    "telegram_native_auth_hold_reason": "stackos.integrations.telegram_tdlib.holds",
+}
+
+
+def __getattr__(name: str) -> Any:
+    try:
+        module_name = _LAZY_EXPORTS[name]
+    except KeyError as exc:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}") from exc
+    value = getattr(import_module(module_name), name)
+    globals()[name] = value
+    return value
+
+
+def _sym(name: str) -> Any:
+    return getattr(sys.modules[__name__], name)
 
 
 def build_telegram_runtime(engine: Engine, settings: Settings) -> TelegramTdlibService:
@@ -26,17 +48,19 @@ def build_telegram_runtime(engine: Engine, settings: Settings) -> TelegramTdlibS
     # Once requested, both bot and user clients use this one verified ABI.
     abi = None
 
-    def client_factory() -> "TelegramTdlibClient":
+    def client_factory() -> TelegramTdlibClient:
         from stackos_connectors.connectors.telegram.tdlib.native import TelegramTdlibClient
 
         nonlocal abi
         if abi is None:
-            _, abi = load_managed_tdlib(runtime_root=tdlib_runtime_root(settings.data_dir))
+            _, abi = _sym("load_managed_tdlib")(
+                runtime_root=_sym("tdlib_runtime_root")(settings.data_dir)
+            )
         return TelegramTdlibClient(abi)
 
     async def authorization_sink(account_ref: str, generation: int, state: dict[str, Any]) -> None:
         with Session(engine) as session:
-            repo = AuthRepository(session)
+            repo = _sym("AuthRepository")(session)
             status = repo.record_telegram_authorization_state(
                 credential_ref=account_ref,
                 generation=generation,
@@ -51,9 +75,9 @@ def build_telegram_runtime(engine: Engine, settings: Settings) -> TelegramTdlibS
                 if repo.get_telegram_session_status(credential_ref=account_ref, runtime=runtime)[
                     "connected"
                 ]:
-                    ActionRepository(session).release_account_delivery_quiesce(
+                    _sym("ActionRepository")(session).release_account_delivery_quiesce(
                         credential_ref=account_ref,
-                        expected_reason=telegram_native_auth_hold_reason(account_ref),
+                        expected_reason=_sym("telegram_native_auth_hold_reason")(account_ref),
                     )
 
     async def authorization_settled_sink(
@@ -63,7 +87,7 @@ def build_telegram_runtime(engine: Engine, settings: Settings) -> TelegramTdlibS
         # delayed authorization update).  Retire it only after the service has
         # published Ready to waiting auth calls; explicit connect stays live.
         with Session(engine) as session:
-            await AuthRepository(session).finish_telegram_sign_in_if_ready(
+            await _sym("AuthRepository")(session).finish_telegram_sign_in_if_ready(
                 credential_ref=account_ref,
                 generation=generation,
                 runtime=runtime,
@@ -81,7 +105,7 @@ def build_telegram_runtime(engine: Engine, settings: Settings) -> TelegramTdlibS
             current = (account.config_json or {}).get("telegram_auth") or {}
             if current.get("generation") != generation:
                 return
-            process_telegram_update(session, credential_ref=account_ref, update=update)
+            _sym("process_telegram_update")(session, credential_ref=account_ref, update=update)
 
     async def receipt_sink(account_ref: str, generation: int, update: dict[str, Any]) -> None:
         with Session(engine) as session:
@@ -96,7 +120,7 @@ def build_telegram_runtime(engine: Engine, settings: Settings) -> TelegramTdlibS
                 "generation"
             ) != generation:
                 return
-            reconcile_telegram_receipt(session, credential_ref=account_ref, update=update)
+            _sym("reconcile_telegram_receipt")(session, credential_ref=account_ref, update=update)
 
     runtime = TelegramTdlibService(
         session_registry=TelegramTdlibSessionRegistry(client_factory=client_factory),
@@ -126,7 +150,7 @@ async def restore_telegram_accounts(
     for account_ref in account_refs:
         try:
             with Session(engine) as session:
-                await AuthRepository(session).resume_telegram_session(
+                await _sym("AuthRepository")(session).resume_telegram_session(
                     credential_ref=account_ref,
                     runtime=runtime,
                     settings=settings,

@@ -8,7 +8,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
 from stackos.action_availability import ActionExposureOut
-from stackos.actions.repository.durable import DurableActionItemOut, DurableActionJobOut
+from stackos.actions.repository.schema import DurableActionItemOut, DurableActionJobOut
 from stackos.db.models import ActionCallStatus
 from stackos.mcp.contract import MCPInput
 from stackos.operations.spec import OperationResponsePolicy

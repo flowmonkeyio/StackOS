@@ -9,7 +9,6 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlmodel import Session
 
 from stackos.action_availability import ActionExposureNextActionOut, integration_setup_url
-from stackos.auth_providers import AuthRepository
 from stackos.db.models import Credential
 from stackos.mcp.context import MCPContext
 from stackos.mcp.contract import MCPInput
@@ -166,6 +165,8 @@ def _actions_by_provider(
 
 
 def _credentials_by_provider(session: Session, *, project_id: int) -> dict[str, list[Credential]]:
+    from stackos.auth_providers import AuthRepository
+
     rows = AuthRepository(session).attached_credentials(project_id=project_id)
     grouped: dict[str, list[Credential]] = defaultdict(list)
     for row in rows:

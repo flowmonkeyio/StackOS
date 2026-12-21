@@ -47,13 +47,16 @@ def runtime_identity():
 
 def upgrade_runtime(scheduler):
     """Freeze the actual target package/source identity once per daemon generation."""
-    from stackos.task_delivery import _admission_id
+    from stackos.runtime_identity import scheduler_admission_id
 
     identity = getattr(scheduler, "managed_upgrade_identity", None)
     if identity is None:
         identity = runtime_identity()
         scheduler.managed_upgrade_identity = identity
-    return {"running_identity": identity, "daemon_generation": _admission_id(scheduler)}
+    return {
+        "running_identity": identity,
+        "daemon_generation": scheduler_admission_id(scheduler),
+    }
 
 
 def _runtime_result(result, ctx):

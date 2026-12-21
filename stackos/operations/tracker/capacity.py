@@ -6,7 +6,6 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy.exc import SQLAlchemyError
 from starlette.concurrency import run_in_threadpool
 
-from stackos.host_mcp.agent_execution import managed_launch_lock
 from stackos.mcp.context import MCPContext
 from stackos.mcp.contract import MCPInput, WriteEnvelope
 from stackos.mcp.errors import ToolNotGrantedError
@@ -19,7 +18,6 @@ from stackos.operations.spec import (
 )
 from stackos.repositories.base import ValidationError
 from stackos.task_capacity import MAX_CAPACITY_UPDATES, save_limits
-from stackos.task_delivery import delivery_capacity, drain_delivery
 
 
 class CapacityInput(MCPInput):
@@ -78,12 +76,17 @@ def _runtime(inp, ctx):
 
 
 async def read_capacity(inp: DeliveryCapacityInput, ctx: MCPContext, _emitter):
+    from stackos.task_delivery import delivery_capacity
+
     scheduler, _ = _runtime(inp, ctx)
     value = await run_in_threadpool(delivery_capacity, ctx.session, scheduler, inp.project_id)
     return DeliveryCapacityOut.model_validate(value)
 
 
 async def set_capacity(inp: SetDeliveryCapacityInput, ctx: MCPContext, _emitter):
+    from stackos.host_mcp.agent_execution import managed_launch_lock
+    from stackos.task_delivery import delivery_capacity, drain_delivery
+
     scheduler, factory = _runtime(inp, ctx)
 
     def save():

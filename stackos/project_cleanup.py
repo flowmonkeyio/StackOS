@@ -10,6 +10,7 @@ import errno
 import json
 import os
 import stat
+import sys
 from contextlib import ExitStack
 from datetime import UTC, datetime
 from pathlib import Path
@@ -20,7 +21,6 @@ from pydantic import BaseModel
 from sqlalchemy import delete, update
 from sqlmodel import Session, col, select
 
-from stackos.actions import ActionRepository
 from stackos.actions.repository.background import BACKGROUND_ACTION_TASKS
 from stackos.backups.filesystem import managed_writer_lock
 from stackos.browser.runtime import (
@@ -53,7 +53,6 @@ from stackos.db.models import (
     WorkflowTemplate,
 )
 from stackos.host_mcp.agent_execution import managed_launch_lock
-from stackos.host_mcp.service import usage_executions
 from stackos.repositories.base import ConflictError, ValidationError
 from stackos.repositories.projects import ScheduledJobRepository
 
@@ -64,6 +63,24 @@ class ProjectFileOwnershipRequired(ValueError):
             "trusted action receipt or explicit local-admin file reconciliation required"
         )
         self.artifact_ids = artifact_ids
+
+
+def __getattr__(name: str) -> Any:
+    if name == "ActionRepository":
+        from stackos.actions import ActionRepository
+
+        globals()[name] = ActionRepository
+        return ActionRepository
+    if name == "usage_executions":
+        from stackos.host_mcp.service import usage_executions
+
+        globals()[name] = usage_executions
+        return usage_executions
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def _sym(name: str) -> Any:
+    return getattr(sys.modules[__name__], name)
 
 
 class ProjectCleanupResult(BaseModel):
@@ -179,7 +196,7 @@ class ProjectCleanupService:
             try:
                 # Recovery can read/hash response files. Persist custody before
                 # deleting those sources, outside the global launch boundary.
-                ActionRepository(self.session).recover_generated_file_custody(
+                _sym("ActionRepository")(self.session).recover_generated_file_custody(
                     project_id=project_id, asset_root=self.settings.generated_assets_dir
                 )
                 self.session.commit()
@@ -232,7 +249,7 @@ class ProjectCleanupService:
     def _blockers(self, project_id: int) -> list[str]:
         s = self.session
         blockers = []
-        if usage_executions(project_id):
+        if _sym("usage_executions")(project_id):
             blockers.append("native_invocation")
         if BACKGROUND_ACTION_TASKS.foreground_active(project_id):
             blockers.append("foreground_action")
@@ -541,7 +558,7 @@ class ProjectCleanupService:
                             prune_to,
                         )
                     )
-            if not custodies and ActionRepository.requires_file_reconciliation(artifact):
+            if not custodies and _sym("ActionRepository").requires_file_reconciliation(artifact):
                 # Old provenance is editable, so it cannot authorize removal.
                 # Keep ambiguous legacy source rows for recovery rather than
                 # deleting bytes or claiming a completed cleanup with files left.

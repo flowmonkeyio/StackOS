@@ -164,7 +164,6 @@ def upgrade_to_head(settings: Settings) -> MigrationResult:
     Alembic's normal upgrade machinery, so fresh and existing local installs
     land on a version-tracked schema.
     """
-    from alembic import command
     from alembic.script import ScriptDirectory
 
     settings.ensure_dirs()
@@ -185,6 +184,8 @@ def upgrade_to_head(settings: Settings) -> MigrationResult:
                 already_at_head=True,
                 schema_complete=True,
             )
+    from alembic import command
+
     stamped = _stamp_create_all_schema_if_needed(settings, cfg)
     command.upgrade(cfg, "head")
     post_state = _inspect_sqlite_state(settings.db_path)

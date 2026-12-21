@@ -2,11 +2,10 @@
 
 from __future__ import annotations
 
-from functools import partial
 from typing import Any
 
 from stackos.mcp.contract import WriteEnvelope
-from stackos.operations._helpers import operation_spec
+from stackos.operations._helpers import lazy_handler, operation_spec
 from stackos.operations.spec import (
     OperationExample,
     OperationResponsePolicy,
@@ -15,27 +14,6 @@ from stackos.operations.spec import (
     OperationSurfaces,
 )
 from stackos.operations.tracker.capacity import operation_specs as capacity_specs
-from stackos.operations.tracker.read_handlers import (
-    tracker_active_tasks,
-    tracker_active_tasks_all,
-    tracker_agent_stats,
-    tracker_agent_stats_all,
-    tracker_blockers,
-    tracker_brief,
-    tracker_changed,
-    tracker_execute,
-    tracker_get,
-    tracker_history,
-    tracker_next,
-    tracker_search,
-    tracker_status,
-    tracker_task_activity,
-    tracker_task_results,
-    tracker_ticket_counts,
-    tracker_ticket_counts_all,
-    tracker_verify,
-    tracker_why,
-)
 from stackos.operations.tracker.schemas import (
     TrackerActiveTasksAllInput,
     TrackerActiveTasksInput,
@@ -75,29 +53,14 @@ from stackos.operations.tracker.spec_helpers import (
     _surfaces,
     _write_spec,
 )
-from stackos.operations.tracker.write_handlers import (
-    tracker_configure_delivery,
-    tracker_control_delivery,
-    tracker_create_task,
-    tracker_create_ticket,
-    tracker_link_run_plan,
-    tracker_patch,
-    tracker_pick,
-    tracker_place_task,
-    tracker_reject_task,
-    tracker_release,
-    tracker_reopen,
-    tracker_reorder_task,
-    tracker_start_delivery,
-    tracker_update_task,
-    tracker_update_task_content,
-    tracker_update_task_priority,
-    tracker_update_ticket,
-)
 from stackos.repositories.base import Page
-from stackos.repositories.tracker import (
+from stackos.repositories.tracker.inspection_schema import TaskActivityOut, TaskResultsOut
+from stackos.repositories.tracker.schema import (
+    ActiveTasksOut,
+    TrackerAgentStatsOut,
     TrackerBriefOut,
     TrackerChangedOut,
+    TrackerDetailPageOut,
     TrackerHistoryOut,
     TrackerNextOut,
     TrackerNotificationChangesOut,
@@ -105,16 +68,85 @@ from stackos.repositories.tracker import (
     TrackerSearchOut,
     TrackerSnapshotOut,
     TrackerStatusOut,
+    TrackerTaskBoardOut,
     TrackerTaskContentOut,
     TrackerTicketCountsOut,
     TrackerVerifyOut,
 )
-from stackos.repositories.tracker.inspection_schema import TaskActivityOut, TaskResultsOut
-from stackos.repositories.tracker.schema import (
-    ActiveTasksOut,
-    TrackerAgentStatsOut,
-    TrackerDetailPageOut,
-    TrackerTaskBoardOut,
+
+tracker_active_tasks = lazy_handler(
+    "stackos.operations.tracker.read_handlers", "tracker_active_tasks"
+)
+tracker_active_tasks_all = lazy_handler(
+    "stackos.operations.tracker.read_handlers", "tracker_active_tasks_all"
+)
+tracker_agent_stats = lazy_handler(
+    "stackos.operations.tracker.read_handlers", "tracker_agent_stats"
+)
+tracker_agent_stats_all = lazy_handler(
+    "stackos.operations.tracker.read_handlers", "tracker_agent_stats_all"
+)
+tracker_blockers = lazy_handler("stackos.operations.tracker.read_handlers", "tracker_blockers")
+tracker_brief = lazy_handler("stackos.operations.tracker.read_handlers", "tracker_brief")
+tracker_changed = lazy_handler("stackos.operations.tracker.read_handlers", "tracker_changed")
+tracker_execute = lazy_handler("stackos.operations.tracker.read_handlers", "tracker_execute")
+tracker_get = lazy_handler("stackos.operations.tracker.read_handlers", "tracker_get")
+tracker_history = lazy_handler("stackos.operations.tracker.read_handlers", "tracker_history")
+tracker_next = lazy_handler("stackos.operations.tracker.read_handlers", "tracker_next")
+tracker_search = lazy_handler("stackos.operations.tracker.read_handlers", "tracker_search")
+tracker_status = lazy_handler("stackos.operations.tracker.read_handlers", "tracker_status")
+tracker_task_activity = lazy_handler(
+    "stackos.operations.tracker.read_handlers", "tracker_task_activity"
+)
+tracker_task_results = lazy_handler(
+    "stackos.operations.tracker.read_handlers", "tracker_task_results"
+)
+tracker_ticket_counts = lazy_handler(
+    "stackos.operations.tracker.read_handlers", "tracker_ticket_counts"
+)
+tracker_ticket_counts_all = lazy_handler(
+    "stackos.operations.tracker.read_handlers", "tracker_ticket_counts_all"
+)
+tracker_verify = lazy_handler("stackos.operations.tracker.read_handlers", "tracker_verify")
+tracker_why = lazy_handler("stackos.operations.tracker.read_handlers", "tracker_why")
+
+tracker_configure_delivery = lazy_handler(
+    "stackos.operations.tracker.write_handlers", "tracker_configure_delivery"
+)
+tracker_create_task = lazy_handler(
+    "stackos.operations.tracker.write_handlers", "tracker_create_task"
+)
+tracker_create_ticket = lazy_handler(
+    "stackos.operations.tracker.write_handlers", "tracker_create_ticket"
+)
+tracker_link_run_plan = lazy_handler(
+    "stackos.operations.tracker.write_handlers", "tracker_link_run_plan"
+)
+tracker_patch = lazy_handler("stackos.operations.tracker.write_handlers", "tracker_patch")
+tracker_pick = lazy_handler("stackos.operations.tracker.write_handlers", "tracker_pick")
+tracker_place_task = lazy_handler("stackos.operations.tracker.write_handlers", "tracker_place_task")
+tracker_reject_task = lazy_handler(
+    "stackos.operations.tracker.write_handlers", "tracker_reject_task"
+)
+tracker_release = lazy_handler("stackos.operations.tracker.write_handlers", "tracker_release")
+tracker_reopen = lazy_handler("stackos.operations.tracker.write_handlers", "tracker_reopen")
+tracker_reorder_task = lazy_handler(
+    "stackos.operations.tracker.write_handlers", "tracker_reorder_task"
+)
+tracker_start_delivery = lazy_handler(
+    "stackos.operations.tracker.write_handlers", "tracker_start_delivery"
+)
+tracker_update_task = lazy_handler(
+    "stackos.operations.tracker.write_handlers", "tracker_update_task"
+)
+tracker_update_task_content = lazy_handler(
+    "stackos.operations.tracker.write_handlers", "tracker_update_task_content"
+)
+tracker_update_task_priority = lazy_handler(
+    "stackos.operations.tracker.write_handlers", "tracker_update_task_priority"
+)
+tracker_update_ticket = lazy_handler(
+    "stackos.operations.tracker.write_handlers", "tracker_update_ticket"
 )
 
 _AGENT_STATS_RESPONSE_POLICY = OperationResponsePolicy(
@@ -348,7 +380,11 @@ def operation_specs() -> list[OperationSpec]:
                 summary=summary,
                 input_model=TrackerControlDeliveryInput,
                 output_model=WriteEnvelope[dict[str, Any]],
-                handler=partial(tracker_control_delivery, action=action),
+                handler=lazy_handler(
+                    "stackos.operations.tracker.write_handlers",
+                    "tracker_control_delivery",
+                    action=action,
+                ),
                 surfaces=OperationSurfaces(
                     mcp=OperationSurface(enabled=True),
                     rest=OperationSurface(

@@ -13,18 +13,19 @@ from collections.abc import Callable
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from sqlmodel import Session
 
 from stackos.actions.connectors import ActionConnectorError, ActionConnectorRegistry
-from stackos.actions.repository import ActionRepository
-from stackos.actions.repository.durable_artifacts import validate_durable_action_artifact_pins
 from stackos.artifacts import redact_secret_text
 from stackos.db.models import ActionCall
 from stackos.repositories.base import ConflictError, NotFoundError
 from stackos.repositories.secrets import PayloadSecretRepository
 from stackos.secret_refs import materialize_secret_refs, redact_secret_values
+
+if TYPE_CHECKING:
+    from stackos.actions.repository import ActionRepository
 
 
 class DurableActionDispatcher:
@@ -75,7 +76,14 @@ class DurableActionDispatcher:
             return
         self._stopped.clear()
         with self._session_factory() as session:
-            self._repo(session).reconcile_durable_action_jobs()
+            has_jobs = (
+                session.connection()
+                .exec_driver_sql("SELECT 1 FROM durable_action_jobs LIMIT 1")
+                .first()
+                is not None
+            )
+            if has_jobs:
+                self._repo(session).reconcile_durable_action_jobs()
         self._task = asyncio.create_task(self._run(), name="stackos-durable-action-dispatch")
 
     async def stop(self) -> None:
@@ -131,7 +139,16 @@ class DurableActionDispatcher:
 
         scan_now = _as_naive_utc(now)
         with self._session_factory() as session:
-            repo = ActionRepository(session, connectors=self._connectors, asset_dir=self._asset_dir)
+            has_jobs = (
+                session.connection()
+                .exec_driver_sql("SELECT 1 FROM durable_action_jobs LIMIT 1")
+                .first()
+                is not None
+            )
+            if not has_jobs:
+                self._had_due_jobs = False
+                return 0
+            repo = self._repo(session)
             repo.expire_durable_action_jobs(now=scan_now)
             jobs = repo.list_dispatchable_durable_action_jobs(now=scan_now, limit=self._job_limit)
         self._had_due_jobs = bool(jobs)
@@ -228,6 +245,10 @@ class DurableActionDispatcher:
         sensitive_values: tuple[str, ...] = ()
         try:
             with self._session_factory() as session:
+                from stackos.actions.repository.durable_artifacts import (
+                    validate_durable_action_artifact_pins,
+                )
+
                 repo = self._repo(session)
                 validate_durable_action_artifact_pins(
                     session,
@@ -412,6 +433,8 @@ class DurableActionDispatcher:
                 return
 
     def _repo(self, session: Session) -> ActionRepository:
+        from stackos.actions.repository import ActionRepository
+
         return ActionRepository(session, connectors=self._connectors, asset_dir=self._asset_dir)
 
 

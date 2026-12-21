@@ -12,8 +12,6 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from jsonschema import Draft202012Validator
-from jsonschema.exceptions import SchemaError
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field
 from sqlalchemy import func, or_, update
 from sqlalchemy import select as sa_select
@@ -415,6 +413,9 @@ class ResourceRepository:
         schema = resource.schema_data or {}
         if not schema:
             return
+        from jsonschema import Draft202012Validator
+        from jsonschema.exceptions import SchemaError
+
         try:
             Draft202012Validator.check_schema(schema)
         except SchemaError as exc:

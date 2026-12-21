@@ -5,11 +5,12 @@ from __future__ import annotations
 import hashlib
 import hmac
 import secrets
+import sys
 from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, ConfigDict, Field
 from pydantic import ValidationError as PydanticValidationError
@@ -28,12 +29,6 @@ from stackos.db.models import (
 )
 from stackos.host_mcp.agent_execution import managed_launch_lock
 from stackos.host_mcp.result import AgentRunResult
-from stackos.host_mcp.service import (
-    ActiveInvocation,
-    active_request_execution,
-    managed_execution_error,
-    owns_request_invocation,
-)
 from stackos.repositories.base import (
     ConflictError,
     Envelope,
@@ -44,6 +39,28 @@ from stackos.repositories.base import (
     validate_transition,
 )
 from stackos.repositories.run_plans import RunPlanOut, RunPlanRepository
+
+if TYPE_CHECKING:
+    from stackos.host_mcp.service import ActiveInvocation
+
+
+def __getattr__(name: str) -> Any:
+    if name in {
+        "ActiveInvocation",
+        "active_request_execution",
+        "managed_execution_error",
+        "owns_request_invocation",
+    }:
+        from stackos.host_mcp import service as _svc
+
+        value = getattr(_svc, name)
+        globals()[name] = value
+        return value
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def _sym(name: str) -> Any:
+    return getattr(sys.modules[__name__], name)
 
 
 def _utcnow() -> datetime:
@@ -229,7 +246,7 @@ class AgentRequestRepository:
 
     def execution_evidence(self, *, project_id: int, request_id: int) -> dict[str, Any]:
         """Request history projection: committed final evidence wins over a bounded copy."""
-        observed = active_request_execution(project_id, request_id, include_handoff=True)
+        observed = _sym("active_request_execution")(project_id, request_id, include_handoff=True)
         row = self._fetch(project_id=project_id, request_id=request_id)
         evidence = deepcopy((row.metadata_json or {}).get("native_execution"))
         active = None
@@ -336,7 +353,7 @@ class AgentRequestRepository:
                     host_key
                     and retirement != "prevented"
                     and not hermes_settled
-                    and managed_execution_error(host_key)
+                    and _sym("managed_execution_error")(host_key)
                 )
             ):
                 issues.append("native_retirement_unconfirmed")
@@ -909,7 +926,7 @@ class AgentRequestRepository:
         if (
             call.scope.project_id != owner.project_id
             or call.scope.request_id != owner.request_id
-            or not owns_request_invocation(call, finished=finished)
+            or not _sym("owns_request_invocation")(call, finished=finished)
         ):
             raise ConflictError("native invocation does not own this request")
         row = self._fetch(project_id=owner.project_id, request_id=owner.request_id)

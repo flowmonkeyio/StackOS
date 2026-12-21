@@ -2,15 +2,15 @@
 
 from __future__ import annotations
 
+import sys
 from asyncio import gather, to_thread
 from collections.abc import Callable
 from datetime import UTC, datetime
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 from stackos.artifacts import redact_secrets
-from stackos.host_mcp import service as host_mcp_service
 from stackos.host_mcp.accounts import DesiredAccount
 from stackos.host_mcp.result import (
     AgentSandbox,
@@ -32,6 +32,19 @@ from stackos.operations.spec import (
     OperationSurface,
     OperationSurfaces,
 )
+
+
+def __getattr__(name: str) -> Any:
+    if name == "host_mcp_service":
+        from stackos.host_mcp import service as host_mcp_service
+
+        globals()[name] = host_mcp_service
+        return host_mcp_service
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def _sym(name: str) -> Any:
+    return getattr(sys.modules[__name__], name)
 
 
 class HostSubscriptionsInput(MCPInput):
@@ -151,8 +164,9 @@ async def host_subscriptions(
             # A native reader can fail independently. Never return raw tool diagnostics.
             return None
 
-    readers = host_mcp_service.subscription_readers()
-    accounts = host_mcp_service.host_accounts(ctx.extras["settings"].data_dir)
+    svc = _sym("host_mcp_service")
+    readers = svc.subscription_readers()
+    accounts = svc.host_accounts(ctx.extras["settings"].data_dir)
 
     async def read_host(
         key: str, reader: Callable[[], dict | None]
@@ -192,7 +206,7 @@ async def host_mcp_status(
 ) -> HostMcpStatusOut:
     settings = _ctx.extras.get("settings") if _ctx is not None else None
     aggregate = await to_thread(
-        host_mcp_service.inspect_all,
+        _sym("host_mcp_service").inspect_all,
         include_models=_inp.include_models,
         **({"data_dir": settings.data_dir} if settings else {}),
     )

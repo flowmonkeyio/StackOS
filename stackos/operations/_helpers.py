@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
+from importlib import import_module
 from typing import Any, Literal
 
 from stackos.mcp.contract import MCPInput
@@ -14,6 +15,18 @@ from stackos.operations.spec import (
     OperationSurface,
     OperationSurfaces,
 )
+
+
+def lazy_handler(module_name: str, attr_name: str, **bound_kwargs: Any) -> OperationHandler:
+    """Defer importing an operation handler implementation module until invocation."""
+
+    async def _invoke(payload: Any, ctx: Any, emitter: Any) -> Any:
+        target = getattr(import_module(module_name), attr_name)
+        return await target(payload, ctx, emitter, **bound_kwargs)
+
+    _invoke.__name__ = attr_name
+    _invoke.__qualname__ = attr_name
+    return _invoke
 
 
 def operation_spec(
@@ -74,4 +87,4 @@ def operation_spec(
     )
 
 
-__all__ = ["operation_spec"]
+__all__ = ["lazy_handler", "operation_spec"]

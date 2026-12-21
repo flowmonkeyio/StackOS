@@ -334,7 +334,18 @@ def _build_lifespan(
         }
 
         with Session(engine) as session:
-            reconciled_actions = _sym("ActionRepository")(session).reconcile_running_calls()
+            has_running_actions = (
+                "ActionRepository" in globals()
+                or session.connection()
+                .exec_driver_sql("SELECT 1 FROM action_calls WHERE status = 'running' LIMIT 1")
+                .first()
+                is not None
+            )
+            reconciled_actions = (
+                _sym("ActionRepository")(session).reconcile_running_calls()
+                if has_running_actions
+                else 0
+            )
             if reconciled_actions:
                 log.info(
                     "daemon.action_recovery_sweep.reconciled",

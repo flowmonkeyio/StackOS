@@ -3,21 +3,7 @@
 from __future__ import annotations
 
 from stackos.mcp.contract import WriteEnvelope
-from stackos.operations.run_plans.handlers import (
-    run_plan_abort,
-    run_plan_check_consistency,
-    run_plan_claim_step,
-    run_plan_create,
-    run_plan_get,
-    run_plan_get_step,
-    run_plan_list,
-    run_plan_record_step,
-    run_plan_recover,
-    run_plan_reopen,
-    run_plan_start,
-    run_plan_update,
-    run_plan_validate,
-)
+from stackos.operations._helpers import lazy_handler
 from stackos.operations.run_plans.schemas import (
     RunPlanAbortInput,
     RunPlanAbortOut,
@@ -40,8 +26,8 @@ from stackos.operations.spec import (
     OperationSpec,
 )
 from stackos.repositories.base import Page
-from stackos.repositories.run_plans import (
-    RunPlanConsistencyOut,
+from stackos.repositories.run_plan_lifecycle import RunPlanConsistencyOut
+from stackos.repositories.run_plan_views import (
     RunPlanOut,
     RunPlanReopenOut,
     RunPlanStartOut,
@@ -49,6 +35,22 @@ from stackos.repositories.run_plans import (
     RunPlanSummaryOut,
 )
 from stackos.workflows import RunPlanValidationOut
+
+run_plan_abort = lazy_handler("stackos.operations.run_plans.handlers", "run_plan_abort")
+run_plan_check_consistency = lazy_handler(
+    "stackos.operations.run_plans.handlers", "run_plan_check_consistency"
+)
+run_plan_claim_step = lazy_handler("stackos.operations.run_plans.handlers", "run_plan_claim_step")
+run_plan_create = lazy_handler("stackos.operations.run_plans.handlers", "run_plan_create")
+run_plan_get = lazy_handler("stackos.operations.run_plans.handlers", "run_plan_get")
+run_plan_get_step = lazy_handler("stackos.operations.run_plans.handlers", "run_plan_get_step")
+run_plan_list = lazy_handler("stackos.operations.run_plans.handlers", "run_plan_list")
+run_plan_record_step = lazy_handler("stackos.operations.run_plans.handlers", "run_plan_record_step")
+run_plan_recover = lazy_handler("stackos.operations.run_plans.handlers", "run_plan_recover")
+run_plan_reopen = lazy_handler("stackos.operations.run_plans.handlers", "run_plan_reopen")
+run_plan_start = lazy_handler("stackos.operations.run_plans.handlers", "run_plan_start")
+run_plan_update = lazy_handler("stackos.operations.run_plans.handlers", "run_plan_update")
+run_plan_validate = lazy_handler("stackos.operations.run_plans.handlers", "run_plan_validate")
 
 
 def operation_specs() -> list[OperationSpec]:

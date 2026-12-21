@@ -5,8 +5,6 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any
 
-from jsonschema import Draft202012Validator
-from jsonschema.exceptions import SchemaError
 from pydantic import ValidationError as SchemaValidationError
 
 from stackos.db.models import RunPlanStep, RunPlanStepStatus
@@ -186,6 +184,8 @@ def validate_step_expected_outputs(
     steps: Sequence[RunPlanStep] = (),
 ) -> None:
     """Validate a step result against its frozen expected-output contracts."""
+    from jsonschema import Draft202012Validator
+    from jsonschema.exceptions import SchemaError
 
     contracts = step.expected_outputs_json or {}
     result = result_json or {}

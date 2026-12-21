@@ -9,6 +9,8 @@ import re
 import stat
 import sys
 from pathlib import Path
+from typing import Any
+from uuid import uuid4
 
 
 def build_identity() -> dict[str, str | None]:
@@ -54,4 +56,16 @@ def compute_runtime_identity() -> str:
     return f"{build['version']}:{kind}:sha256:{digest}"
 
 
-__all__ = ["build_identity", "compute_runtime_identity"]
+def scheduler_admission_id(scheduler: Any) -> str:
+    """Return or assign the stable per-scheduler daemon generation fence."""
+    from stackos.host_mcp.agent_execution import managed_launch_lock
+
+    with managed_launch_lock:
+        identity = getattr(scheduler, "task_delivery_admission_id", None)
+        if identity is None:
+            identity = uuid4().hex
+            scheduler.task_delivery_admission_id = identity
+        return str(identity)
+
+
+__all__ = ["build_identity", "compute_runtime_identity", "scheduler_admission_id"]

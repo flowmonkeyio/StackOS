@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sys
 import time
 from datetime import datetime
 from typing import Any
@@ -24,9 +25,8 @@ from stackos.api.pagination import (
     page_response,
     pagination_params,
 )
-from stackos.context import (
+from stackos.context.repository.schema import (
     ContextQueryOut,
-    ContextRepository,
     ContextSnapshotOut,
     DecisionOut,
     ExperimentObservationOut,
@@ -36,10 +36,28 @@ from stackos.context import (
     ProjectEventOut,
 )
 from stackos.context.repository.utils import MAX_CONTEXT_LIMIT
-from stackos.host_mcp.service import usage_executions
 from stackos.repositories.base import Page
 from stackos.repositories.tracker.agent_stats import usage_read_token, usage_refresh
 from stackos.repositories.tracker.schema import TrackerMetricDemand, TrackerUsageDemand
+
+
+def __getattr__(name: str) -> Any:
+    if name == "ContextRepository":
+        from stackos.context.repository import ContextRepository
+
+        globals()[name] = ContextRepository
+        return ContextRepository
+    if name == "usage_executions":
+        from stackos.host_mcp.service import usage_executions
+
+        globals()[name] = usage_executions
+        return usage_executions
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def _sym(name: str) -> Any:
+    return getattr(sys.modules[__name__], name)
+
 
 router = APIRouter(prefix="/api/v1/projects/{project_id}", tags=["project-memory"])
 global_router = APIRouter(prefix="/api/v1", tags=["project-memory"])
@@ -169,7 +187,7 @@ async def query_context(
     session: Session = Depends(get_session),
 ) -> ContextQueryOut:
     """Query bounded, projected, sanitized project context."""
-    return ContextRepository(session).query_context(
+    return _sym("ContextRepository")(session).query_context(
         project_id=project_id,
         sources=body.sources,
         fields=body.fields,
@@ -196,7 +214,7 @@ async def context_timeline(
     `order=desc` is newest-first for the activity feed.
     """
     return page_response(
-        ContextRepository(session).timeline(
+        _sym("ContextRepository")(session).timeline(
             project_id=project_id,
             limit=page.limit,
             after_id=page.after,
@@ -290,7 +308,7 @@ def _timeline_stream(
 
     def latest_cursor():
         with Session(engine) as session:
-            return ContextRepository(session).latest_tracker_status_event_id(
+            return _sym("ContextRepository")(session).latest_tracker_status_event_id(
                 project_id=project_id, task_key=task_key
             )
 
@@ -299,7 +317,7 @@ def _timeline_stream(
         # event models and a serialized transient snapshot cross the await.
         with Session(engine) as session:
             read_token = usage_read_token(session, project_id) if demand is not None else None
-            repository = ContextRepository(session)
+            repository = _sym("ContextRepository")(session)
             latest = repository.event_position(project_id=project_id)
             watermark = latest[0] if latest is not None else 0
             if project_id is None and scan_anchor is not None and scan_anchor[0] > (cursor or 0):
@@ -329,7 +347,7 @@ def _timeline_stream(
             if page.items and (page.next_cursor is not None or page.items[-1].id > watermark):
                 scanned = (page.items[-1].id, page.items[-1].project_id)
 
-            usage = usage_executions(project_id)
+            usage = _sym("usage_executions")(project_id)
             if task_key:
                 usage = [call for call in usage if call["task_key"] == task_key]
             projects = None
@@ -668,7 +686,7 @@ async def query_context_snapshots(
 ) -> PageResponse[ContextSnapshotOut]:
     """Query sanitized context snapshots for generic project-data views."""
     return page_response(
-        ContextRepository(session).query_snapshots(
+        _sym("ContextRepository")(session).query_snapshots(
             project_id=project_id,
             run_id=run_id,
             limit=page.limit,
@@ -689,7 +707,7 @@ async def create_context_snapshot(
 ) -> WriteResponse[ContextSnapshotOut]:
     """Create a context snapshot through the local/admin REST surface."""
     return write_response(
-        ContextRepository(session).create_snapshot(
+        _sym("ContextRepository")(session).create_snapshot(
             project_id=project_id,
             run_id=body.run_id,
             name=body.name,
@@ -713,7 +731,7 @@ async def query_learnings(
 ) -> PageResponse[LearningOut]:
     """Query project learnings without inferring which ones are true."""
     return page_response(
-        ContextRepository(session).query_learnings(
+        _sym("ContextRepository")(session).query_learnings(
             project_id=project_id,
             domain=domain,
             status=status_value,
@@ -737,7 +755,7 @@ async def create_learning(
 ) -> WriteResponse[LearningOut]:
     """Record a learning candidate or accepted learning as supplied data."""
     return write_response(
-        ContextRepository(session).create_learning(
+        _sym("ContextRepository")(session).create_learning(
             project_id=project_id,
             statement=body.statement,
             domain=body.domain,
@@ -764,7 +782,7 @@ async def update_learning(
 ) -> WriteResponse[LearningOut]:
     """Update learning review/status fields supplied by an agent or human."""
     return write_response(
-        ContextRepository(session).update_learning(
+        _sym("ContextRepository")(session).update_learning(
             project_id=project_id,
             learning_id=learning_id,
             statement=body.statement,
@@ -791,7 +809,7 @@ async def query_experiments(
 ) -> PageResponse[ExperimentOut]:
     """Query project experiments without declaring a winner."""
     return page_response(
-        ContextRepository(session).query_experiments(
+        _sym("ContextRepository")(session).query_experiments(
             project_id=project_id,
             domain=domain,
             status=status_value,
@@ -814,7 +832,7 @@ async def create_experiment(
 ) -> WriteResponse[ExperimentOut]:
     """Create an experiment as data supplied by an agent or human."""
     return write_response(
-        ContextRepository(session).create_experiment(
+        _sym("ContextRepository")(session).create_experiment(
             project_id=project_id,
             hypothesis=body.hypothesis,
             key=body.key,
@@ -842,7 +860,7 @@ async def record_experiment_observation(
 ) -> WriteResponse[ExperimentObservationOut]:
     """Record supplied experiment observation data without interpreting it."""
     return write_response(
-        ContextRepository(session).record_observation(
+        _sym("ContextRepository")(session).record_observation(
             project_id=project_id,
             experiment_id=body.experiment_id,
             metrics_json=body.metrics_json,
@@ -865,7 +883,7 @@ async def query_experiment_observations(
 ) -> PageResponse[ExperimentObservationOut]:
     """Query sanitized experiment observations without interpreting them."""
     return page_response(
-        ContextRepository(session).query_observations(
+        _sym("ContextRepository")(session).query_observations(
             project_id=project_id,
             experiment_id=experiment_id,
             run_id=run_id,
@@ -883,7 +901,7 @@ async def record_experiment_decision(
 ) -> WriteResponse[DecisionOut]:
     """Record an explicit experiment decision supplied by agent or human."""
     return write_response(
-        ContextRepository(session).record_experiment_decision(
+        _sym("ContextRepository")(session).record_experiment_decision(
             project_id=project_id,
             experiment_id=body.experiment_id,
             decision=body.decision,
@@ -912,7 +930,7 @@ async def query_decisions(
 ) -> PageResponse[DecisionOut]:
     """Query explicit project decisions."""
     return page_response(
-        ContextRepository(session).query_decisions(
+        _sym("ContextRepository")(session).query_decisions(
             project_id=project_id,
             experiment_id=experiment_id,
             run_id=run_id,
@@ -932,7 +950,7 @@ async def record_decision(
 ) -> WriteResponse[DecisionOut]:
     """Record an explicit decision supplied by an agent or human."""
     return write_response(
-        ContextRepository(session).record_decision(
+        _sym("ContextRepository")(session).record_decision(
             project_id=project_id,
             decision=body.decision,
             title=body.title,
@@ -959,7 +977,7 @@ async def query_metrics(
 ) -> PageResponse[MetricSnapshotOut]:
     """Query supplied metric snapshots as data, without ranking or decisions."""
     return page_response(
-        ContextRepository(session).query_metrics(
+        _sym("ContextRepository")(session).query_metrics(
             project_id=project_id,
             metric_key=metric_key,
             source_type=source_type,

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sys
 from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from dataclasses import dataclass
@@ -32,12 +33,29 @@ from stackos.db.models import (
     ScheduledJob,
     TrackerTask,
 )
-from stackos.host_mcp import service as native_host
-from stackos.host_mcp.service import AgentExecutionScope
 from stackos.repositories.agent_requests import AgentRequestExecution, AgentRequestRepository
 from stackos.repositories.projects import ScheduleConfiguration, ScheduledJobRepository
 from stackos.repositories.run_plan_state import TERMINAL_PLAN_STATUSES
 from stackos.repositories.tracker.utils import TERMINAL_TRACKER_STATUSES
+
+
+def __getattr__(name: str) -> Any:
+    if name == "native_host":
+        from stackos.host_mcp import service as native_host
+
+        globals()[name] = native_host
+        return native_host
+    if name == "AgentExecutionScope":
+        from stackos.host_mcp.service import AgentExecutionScope
+
+        globals()[name] = AgentExecutionScope
+        return AgentExecutionScope
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def _sym(name: str) -> Any:
+    return getattr(sys.modules[__name__], name)
+
 
 WORKFLOW_JOB_PREFIX = "workflow-schedule-"
 MAIN_AGENT_BOOTSTRAP = """You are the main agent for this project automation.
@@ -285,11 +303,11 @@ class WorkflowScheduleRuntime:
                     return project.project_dir == settings["project_dir"]
 
             result = await asyncio.to_thread(
-                native_host.run_agent,
+                _sym("native_host").run_agent,
                 instructions=MAIN_AGENT_BOOTSTRAP,
                 prompt=prompt,
                 output_schema=MAIN_AGENT_RESULT_SCHEMA,
-                execution_scope=AgentExecutionScope(
+                execution_scope=_sym("AgentExecutionScope")(
                     project_id=row.project_id,
                     request_id=request_id,
                     agent="project-main",

@@ -11,28 +11,46 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import sys
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from importlib import import_module
 from typing import Any, NoReturn
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
 from sqlmodel import Session, select
-from stackos_connectors.connectors.hubspot.signature import verify_signature_v3
 
 from stackos.api.deps import get_session
 from stackos.artifacts import redact_secret_text, redact_secrets
-from stackos.auth_providers import AuthRepository
-from stackos.communications import (
-    NormalizedInboundEvent,
-    NormalizedResourceWrite,
-    communication_record_by_external_id,
-    evaluate_inbound_event_allowlist,
-    process_inbound_event,
-)
 from stackos.db.models import Credential, CredentialAccount
-from stackos.repositories.provider_refs import ProviderObjectReferenceRepository
+
+_LAZY_EXPORTS: dict[str, str] = {
+    "AuthRepository": "stackos.auth_providers",
+    "NormalizedInboundEvent": "stackos.communications",
+    "NormalizedResourceWrite": "stackos.communications",
+    "ProviderObjectReferenceRepository": "stackos.repositories.provider_refs",
+    "communication_record_by_external_id": "stackos.communications",
+    "evaluate_inbound_event_allowlist": "stackos.communications",
+    "process_inbound_event": "stackos.communications",
+    "verify_signature_v3": "stackos_connectors.connectors.hubspot.signature",
+}
+
+
+def __getattr__(name: str) -> Any:
+    try:
+        module_name = _LAZY_EXPORTS[name]
+    except KeyError as exc:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}") from exc
+    value = getattr(import_module(module_name), name)
+    globals()[name] = value
+    return value
+
+
+def _sym(name: str) -> Any:
+    return getattr(sys.modules[__name__], name)
+
 
 router = APIRouter(prefix="/api/v1/ingress/hubspot", tags=["hubspot-ingress"])
 
@@ -198,7 +216,7 @@ async def _require_hubspot_profile(
     if not _PROFILE_KEY_RE.fullmatch(profile_key):
         _invalid_ingress_target()
     try:
-        resolved = await AuthRepository(session).resolve_for_execution(
+        resolved = await _sym("AuthRepository")(session).resolve_for_execution(
             project_id=project_id,
             provider_key="hubspot",
             credential_ref=profile_key,
@@ -271,7 +289,7 @@ def _canonical_public_uri(
     profile_key: str,
     request: Request,
 ) -> str:
-    endpoint = communication_record_by_external_id(
+    endpoint = _sym("communication_record_by_external_id")(
         session,
         project_id=project_id,
         resource_key="ingress-endpoint",
@@ -319,7 +337,7 @@ def _verify_signature(
             _invalid_signature()
         if abs(int(time.time() * 1_000) - timestamp_ms) > _REPLAY_WINDOW_MS:
             _invalid_signature()
-        if not verify_signature_v3(
+        if not _sym("verify_signature_v3")(
             profile.client_secret, "POST", canonical_uri, request_timestamp, raw_body, signature_v3
         ):
             _invalid_signature()
@@ -446,7 +464,7 @@ def _process_subscription_event(
         )
     )
     digest = hashlib.sha256(identity.encode("utf-8")).hexdigest()
-    refs = ProviderObjectReferenceRepository(session, project_id=project_id)
+    refs = _sym("ProviderObjectReferenceRepository")(session, project_id=project_id)
     account_ref = refs.upsert(
         credential=profile.credential,
         object_type="account",
@@ -483,13 +501,13 @@ def _process_subscription_event(
             object_type=f"{event['object_type']}-property",
             provider_object_id=event["property_name"],
         )
-    decision = evaluate_inbound_event_allowlist(
+    decision = _sym("evaluate_inbound_event_allowlist")(
         enabled=True,
         event_key=event["subscription_type"],
         allowed_event_keys=profile.event_allowlist,
         trigger_reason="hubspot_event_allowlist",
     )
-    normalized = NormalizedInboundEvent(
+    normalized = _sym("NormalizedInboundEvent")(
         provider_key="hubspot",
         profile_key=profile.profile_key,
         event_key=digest,
@@ -498,7 +516,7 @@ def _process_subscription_event(
         request_key=f"hubspot-webhook:{profile.profile_key}:{digest}",
         request_title=f"HubSpot {event['subscription_type']}",
         body_preview=f"HubSpot {event['subscription_type']} event",
-        event=NormalizedResourceWrite(
+        event=_sym("NormalizedResourceWrite")(
             resource_key="communication-event",
             external_id=f"hubspot-webhook:{profile.profile_key}:{digest}",
             title=f"HubSpot {event['subscription_type']}",
@@ -538,7 +556,7 @@ def _process_subscription_event(
             ),
         },
     )
-    result = process_inbound_event(
+    result = _sym("process_inbound_event")(
         session,
         project_id=project_id,
         event=normalized,
@@ -556,7 +574,7 @@ def _store_workflow_action(
 ) -> dict[str, Any]:
     validated = _validated_workflow_action(payload, profile=profile)
     callback_digest = hashlib.sha256(validated["callback_id"].encode("utf-8")).hexdigest()
-    refs = ProviderObjectReferenceRepository(session, project_id=project_id)
+    refs = _sym("ProviderObjectReferenceRepository")(session, project_id=project_id)
     account_ref = refs.upsert(
         credential=profile.credential,
         object_type="account",
@@ -585,13 +603,13 @@ def _store_workflow_action(
             object_type="workflow",
             provider_object_id=validated["workflow_id"],
         )
-    decision = evaluate_inbound_event_allowlist(
+    decision = _sym("evaluate_inbound_event_allowlist")(
         enabled=True,
         event_key=validated["definition_id"],
         allowed_event_keys=profile.workflow_action_allowlist,
         trigger_reason="hubspot_workflow_action_allowlist",
     )
-    normalized = NormalizedInboundEvent(
+    normalized = _sym("NormalizedInboundEvent")(
         provider_key="hubspot",
         profile_key=profile.profile_key,
         event_key=callback_digest,
@@ -600,7 +618,7 @@ def _store_workflow_action(
         request_key=f"hubspot-workflow-action:{profile.profile_key}:{callback_digest}",
         request_title="HubSpot custom workflow action",
         body_preview="HubSpot custom workflow action invocation",
-        event=NormalizedResourceWrite(
+        event=_sym("NormalizedResourceWrite")(
             resource_key="communication-event",
             external_id=f"hubspot-workflow-action:{profile.profile_key}:{callback_digest}",
             title="HubSpot custom workflow action",
@@ -636,7 +654,7 @@ def _store_workflow_action(
             ),
         },
     )
-    result = process_inbound_event(
+    result = _sym("process_inbound_event")(
         session,
         project_id=project_id,
         event=normalized,

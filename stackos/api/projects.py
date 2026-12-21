@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
+import sys
 from typing import Any
 
 from fastapi import APIRouter, Depends, Query, status
 from pydantic import BaseModel, ConfigDict, Field
 from sqlmodel import Session
-from stackos_connectors.connectors.sitemap.integration import fetch_sitemap_entries
 from starlette.concurrency import run_in_threadpool
 
 from stackos.api.deps import get_session
@@ -27,6 +27,19 @@ from stackos.repositories.projects import (
 from stackos.repositories.runs import RunRepository
 
 router = APIRouter(prefix="/api/v1/projects", tags=["projects"])
+
+
+def __getattr__(name: str) -> Any:
+    if name == "fetch_sitemap_entries":
+        from stackos_connectors.connectors.sitemap.integration import fetch_sitemap_entries
+
+        globals()[name] = fetch_sitemap_entries
+        return fetch_sitemap_entries
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def _sym(name: str) -> Any:
+    return getattr(sys.modules[__name__], name)
 
 
 class ProjectCreateRequest(BaseModel):
@@ -251,7 +264,7 @@ async def fetch_project_sitemap(
     session: Session = Depends(get_session),
 ) -> SitemapFetchResponse:
     ProjectRepository(session).get(project_id)
-    result = await fetch_sitemap_entries([body.url], max_entries=body.limit)
+    result = await _sym("fetch_sitemap_entries")([body.url], max_entries=body.limit)
     return SitemapFetchResponse(
         url=body.url,
         entries=[

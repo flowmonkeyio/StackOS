@@ -1,10 +1,11 @@
 """Operation registry entry for scoped readiness checks."""
 
-from stackos.operations._helpers import operation_spec
+from stackos.operations._helpers import lazy_handler, operation_spec
 from stackos.operations.spec import OperationExample, OperationSpec
 
-from .action import readiness_check
 from .schemas import ReadinessCheckInput, ReadinessCheckOut
+
+readiness_check = lazy_handler("stackos.operations.readiness.action", "readiness_check")
 
 
 def operation_specs() -> list[OperationSpec]:

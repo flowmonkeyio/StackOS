@@ -5,14 +5,15 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
 
-from stackos_connectors.connectors.telegram.tdlib.sessions import (
-    TelegramTdlibSession,
-    TelegramTdlibSessionConfig,
-    TelegramTdlibSessionError,
-    TelegramTdlibSessionReceipt,
-    _TdlibClient,
-)
+if TYPE_CHECKING:
+    from stackos_connectors.connectors.telegram.tdlib.sessions import (
+        TelegramTdlibSession,
+        TelegramTdlibSessionConfig,
+        TelegramTdlibSessionReceipt,
+        _TdlibClient,
+    )
 
 
 @dataclass(frozen=True)
@@ -46,6 +47,8 @@ class TelegramTdlibSessionRegistry:
         startup_timeout_seconds: float = 30.0,
     ) -> TelegramTdlibSessionRegistration:
         """Close and replace the account's one session with the supplied setup."""
+        from stackos_connectors.connectors.telegram.tdlib.sessions import TelegramTdlibSession
+
         lock = self._lock_for(account_ref)
         async with lock:
             previous = self._sessions.pop(account_ref, None)
@@ -70,6 +73,10 @@ class TelegramTdlibSessionRegistry:
         async with lock:
             session = self._sessions.get(account_ref)
             if session is None:
+                from stackos_connectors.connectors.telegram.tdlib.sessions import (
+                    TelegramTdlibSessionError,
+                )
+
                 raise TelegramTdlibSessionError("TDLib session isn't configured for this account")
             return session
 
@@ -88,6 +95,10 @@ class TelegramTdlibSessionRegistry:
 
     def _lock_for(self, account_ref: str) -> asyncio.Lock:
         if not isinstance(account_ref, str) or not account_ref:
+            from stackos_connectors.connectors.telegram.tdlib.sessions import (
+                TelegramTdlibSessionError,
+            )
+
             raise TelegramTdlibSessionError("TDLib account reference is required")
         lock = self._locks.get(account_ref)
         if lock is None:

@@ -137,11 +137,15 @@ def normalize_default_columns(session: Session) -> list[dict[str, Any]]:
     never guessed. Status-entry events win; only missing entry events fall back
     to creation time/ID. Neither ordinary edits nor updated_at order arrivals.
     """
+    trackers = session.exec(select(TaskTracker).order_by(col(TaskTracker.id))).all()
+    if not trackers:
+        return []
+
     from stackos.repositories.tracker.repository import TrackerRepository
 
     repo = TrackerRepository(session)
     reports = []
-    for tracker in session.exec(select(TaskTracker).order_by(col(TaskTracker.id))).all():
+    for tracker in trackers:
         revisions = session.exec(
             select(TrackerRevision)
             .where(TrackerRevision.tracker_id == tracker.id)

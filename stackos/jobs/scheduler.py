@@ -114,27 +114,54 @@ def build_scheduler(settings: Settings, engine: Engine) -> AsyncIOScheduler:
         job_defaults=job_defaults,
         timezone="UTC",
     )
-    from stackos.task_delivery import continue_delivery, drain_delivery, missed_delivery_job
 
-    def started(_event):
+    def started(_event: Any) -> None:
         scheduler.task_delivery_started = True
+        with Session(engine) as session:
+            conn = session.connection()
+            has_table = (
+                conn.exec_driver_sql(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='tracker_tasks'"
+                ).first()
+                is not None
+            )
+            has_delivery = (
+                has_table
+                and conn.exec_driver_sql(
+                    "SELECT 1 FROM tracker_tasks "
+                    "WHERE json_extract(metadata_json, '$.delivery') IS NOT NULL LIMIT 1"
+                ).first()
+                is not None
+            )
+        if not has_delivery:
+            return
+        from stackos.task_delivery import continue_delivery
+
         continue_delivery(session_factory=lambda: Session(engine), scheduler=scheduler)
 
     scheduler.add_listener(started, EVENT_SCHEDULER_STARTED)
+
+    def _drain_on_loop() -> None:
+        from stackos.task_delivery import drain_delivery
+
+        drain_delivery(session_factory=lambda: Session(engine), scheduler=scheduler)
 
     try:
         loop = asyncio.get_running_loop()
     except RuntimeError:
         loop = None  # Configuration-only callers need no live callback dispatcher.
     if loop is not None:
-        scheduler.task_delivery_drain = lambda: loop.call_soon_threadsafe(
-            lambda: drain_delivery(session_factory=lambda: Session(engine), scheduler=scheduler)
-        )
+        scheduler.task_delivery_drain = lambda: loop.call_soon_threadsafe(_drain_on_loop)
+
+    def _on_job_missed(event: Any) -> None:
+        if not str(getattr(event, "job_id", "")).startswith("task-delivery:"):
+            return
+        from stackos.task_delivery import missed_delivery_job
+
+        missed_delivery_job(event, session_factory=lambda: Session(engine), scheduler=scheduler)
 
     scheduler.add_listener(
-        lambda event: missed_delivery_job(
-            event, session_factory=lambda: Session(engine), scheduler=scheduler
-        ),
+        _on_job_missed,
         EVENT_JOB_MISSED,
     )
     return scheduler

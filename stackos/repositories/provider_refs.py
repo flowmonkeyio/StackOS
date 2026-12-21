@@ -10,7 +10,6 @@ from typing import Any
 from sqlmodel import Session, col, select
 
 from stackos.artifacts import redact_secrets
-from stackos.auth_providers import AuthRepository
 from stackos.db.models import (
     Credential,
     CredentialAccount,
@@ -233,6 +232,8 @@ class ProviderObjectReferenceRepository:
     def _binding(self, credential: Credential) -> tuple[int, str]:
         if credential.id is None:
             raise ConflictError("provider object refs require a persisted Account")
+        from stackos.auth_providers import AuthRepository
+
         credential = AuthRepository(self._s).require_attached_account(
             project_id=self._project_id,
             credential_ref=credential.credential_ref,

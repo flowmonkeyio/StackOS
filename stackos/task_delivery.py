@@ -3678,13 +3678,9 @@ def workflow_agent_assignments(
 
 
 def _admission_id(scheduler: BaseScheduler) -> str:
-    # A generation is an ownership fence, never continuation authority itself.
-    with managed_launch_lock:
-        identity = getattr(scheduler, "task_delivery_admission_id", None)
-        if identity is None:
-            identity = uuid4().hex
-            scheduler.task_delivery_admission_id = identity
-        return identity
+    from stackos.runtime_identity import scheduler_admission_id
+
+    return scheduler_admission_id(scheduler)
 
 
 def _require_ordinary_handoff(state):

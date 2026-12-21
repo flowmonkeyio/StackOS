@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import json
+import sys
 from copy import deepcopy
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 from apscheduler.jobstores.base import JobLookupError
 from pydantic import BaseModel, ConfigDict, Field
@@ -21,9 +23,21 @@ from stackos.db.models import (
     TrackerTask,
     TrackerTicket,
 )
-from stackos.host_mcp import service
 from stackos.host_mcp.agent_execution import managed_launch_lock
 from stackos.repositories.base import ConflictError, ValidationError
+
+
+def __getattr__(name: str) -> Any:
+    if name == "service":
+        from stackos.host_mcp import service
+
+        globals()[name] = service
+        return service
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def _sym(name: str) -> Any:
+    return getattr(sys.modules[__name__], name)
 
 
 class MainAgentPreferences(BaseModel):
@@ -96,11 +110,11 @@ def resolve_preferences(
         host_key = next(
             (
                 d.policy.host_key
-                for d in service._definitions()
+                for d in _sym("service")._definitions()
                 if d.run_agent
                 and d.policy.agent_execution.managed_execution
                 and "workspace-write" in d.policy.agent_execution.sandboxes
-                and service.inspect_host(d.policy.host_key, data_dir=data_dir).available
+                and _sym("service").inspect_host(d.policy.host_key, data_dir=data_dir).available
             ),
             None,
         )
@@ -111,12 +125,12 @@ def resolve_preferences(
     # invalid or unavailable saved choices so the operator can repair them.
     if not validate_selection:
         return selected
-    host = service.inspect_host(host_key, data_dir=data_dir)
+    host = _sym("service").inspect_host(host_key, data_dir=data_dir)
     if host.agent_execution.get("probe_status") == "stale":
         raise ValidationError(
             "Native host or account changed during inspection; refresh before setup"
         )
-    error = service.agent_selection_error(
+    error = _sym("service").agent_selection_error(
         sandbox="workspace-write", **selected, catalog=host.agent_execution or None
     )
     if error:
@@ -775,12 +789,14 @@ def _cancel_legacy(project_id, request_id, *, session_factory, scheduler):
         if (
             attempt.status in {"success", "partial", "failed", "cancelled"}
             and not attempt.managed.slot_reserved
-            and service.active_request_execution(project_id, request_id, include_handoff=True)
+            and _sym("service").active_request_execution(
+                project_id, request_id, include_handoff=True
+            )
             is None
         ):
             return attempt
         attempt.managed.cancel_requested = True
-        calls = service.cancel_request_invocations(project_id, request_id)
+        calls = _sym("service").cancel_request_invocations(project_id, request_id)
         native = (row.metadata_json or {}).get("native_execution")
         # Queued callbacks are fenced before admission. Running/restarted invocations
         # retain their slot until their owning callback observes actual retirement.
@@ -801,7 +817,7 @@ def _cancel_legacy(project_id, request_id, *, session_factory, scheduler):
             )
         _save(session, row, attempt)
     for call in calls:
-        service.retire_invocation(call)
+        _sym("service").retire_invocation(call)
     # Scheduler availability must not prevent native cancellation. Keep scheduler
     # I/O outside the launch lock; persisted cancellation already fences callbacks.
     try:

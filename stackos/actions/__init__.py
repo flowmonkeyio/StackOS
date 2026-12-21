@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from importlib import import_module
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from stackos.action_availability import (
     ActionAvailabilityOut,
@@ -26,14 +26,16 @@ from stackos.actions.manifest import (
     ExecutableActionManifest,
     parse_action_manifest,
 )
-from stackos.actions.repository import (
+from stackos.actions.repository.schema import (
     ActionCallAuditOut,
     ActionCallOut,
     ActionDescribeOut,
     ActionExecutionOut,
-    ActionRepository,
     ActionValidationOut,
 )
+
+if TYPE_CHECKING:
+    from stackos.actions.repository import ActionRepository
 
 _CONNECTOR_EXPORTS: dict[str, tuple[str, str]] = {
     "AhrefsActionConnector": ("stackos.actions.ahrefs", "AhrefsActionConnector"),
@@ -214,6 +216,11 @@ DEFAULT_ACTION_CONNECTORS._initialized = False
 
 
 def __getattr__(name: str) -> Any:
+    if name == "ActionRepository":
+        from stackos.actions.repository import ActionRepository
+
+        globals()[name] = ActionRepository
+        return ActionRepository
     spec = _CONNECTOR_EXPORTS.get(name)
     if spec is None:
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

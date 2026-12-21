@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
-from stackos.actions import ActionDescribeOut, ActionExecutionOut, ActionValidationOut
-from stackos.actions.repository.durable import DurableActionJobOut
-from stackos.actions.repository.schema import ActionCallAuditOut
+from stackos.actions.repository.schema import (
+    ActionCallAuditOut,
+    ActionDescribeOut,
+    ActionExecutionOut,
+    ActionValidationOut,
+    DurableActionJobOut,
+)
 from stackos.mcp.contract import WriteEnvelope
-from stackos.operations._helpers import operation_spec
+from stackos.operations._helpers import lazy_handler, operation_spec
 from stackos.operations.spec import (
     OperationExample,
     OperationSpec,
@@ -15,16 +19,6 @@ from stackos.operations.spec import (
 )
 from stackos.repositories.base import Page
 
-from .discovery import action_describe, action_list, action_validate
-from .execution import action_call_get, action_execute, action_run
-from .history import action_call_query
-from .lifecycle import (
-    action_call_cancel,
-    action_call_items,
-    action_call_pause,
-    action_call_resume,
-    action_call_retry,
-)
 from .schemas import (
     ACTION_CALL_HISTORY_RESPONSE_POLICY,
     ACTION_CALL_LIFECYCLE_RESPONSE_POLICY,
@@ -46,6 +40,19 @@ from .schemas import (
     ActionRunOut,
     ActionValidateInput,
 )
+
+action_describe = lazy_handler("stackos.operations.actions.discovery", "action_describe")
+action_list = lazy_handler("stackos.operations.actions.discovery", "action_list")
+action_validate = lazy_handler("stackos.operations.actions.discovery", "action_validate")
+action_call_get = lazy_handler("stackos.operations.actions.execution", "action_call_get")
+action_execute = lazy_handler("stackos.operations.actions.execution", "action_execute")
+action_run = lazy_handler("stackos.operations.actions.execution", "action_run")
+action_call_query = lazy_handler("stackos.operations.actions.history", "action_call_query")
+action_call_cancel = lazy_handler("stackos.operations.actions.lifecycle", "action_call_cancel")
+action_call_items = lazy_handler("stackos.operations.actions.lifecycle", "action_call_items")
+action_call_pause = lazy_handler("stackos.operations.actions.lifecycle", "action_call_pause")
+action_call_resume = lazy_handler("stackos.operations.actions.lifecycle", "action_call_resume")
+action_call_retry = lazy_handler("stackos.operations.actions.lifecycle", "action_call_retry")
 
 
 def operation_specs() -> list[OperationSpec]:

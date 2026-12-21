@@ -14,7 +14,6 @@ from sqlalchemy import select as sa_select
 from sqlmodel import Session, col, select
 
 from stackos.actions.manifest import ExecutableActionManifest, parse_action_manifest
-from stackos.auth_providers import AuthRepository
 from stackos.db.models import (
     Action,
     Artifact,
@@ -881,6 +880,8 @@ class ExecutionContextRepository:
     ) -> None:
         if credential_ref is None:
             return
+        from stackos.auth_providers import AuthRepository
+
         AuthRepository(self._s).require_attached_account(
             project_id=project_id,
             credential_ref=credential_ref,

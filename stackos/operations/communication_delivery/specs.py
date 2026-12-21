@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from stackos.mcp.contract import WriteEnvelope
+from stackos.operations._helpers import lazy_handler
 from stackos.operations.spec import (
     OperationExample,
     OperationSpec,
@@ -10,12 +11,21 @@ from stackos.operations.spec import (
     OperationSurfaces,
 )
 
-from .handlers import communication_reply, communication_send, communication_send_batch
 from .schemas import (
     CommunicationReplyInput,
     CommunicationSendBatchInput,
     CommunicationSendInput,
     CommunicationSendOut,
+)
+
+communication_reply = lazy_handler(
+    "stackos.operations.communication_delivery.handlers", "communication_reply"
+)
+communication_send = lazy_handler(
+    "stackos.operations.communication_delivery.handlers", "communication_send"
+)
+communication_send_batch = lazy_handler(
+    "stackos.operations.communication_delivery.handlers", "communication_send_batch"
 )
 
 

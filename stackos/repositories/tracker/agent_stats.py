@@ -1,13 +1,16 @@
 """One safe projection of existing automatic-delivery invocation receipts."""
 
+from __future__ import annotations
+
 import json
+import sys
 from collections import defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from functools import cached_property, lru_cache
 from hashlib import sha256
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from sqlalchemy import or_, select, true
@@ -20,9 +23,7 @@ from stackos.db.models import (
     TrackerTask,
     TrackerTicket,
 )
-from stackos.host_mcp import service as host_service
 from stackos.host_mcp.result import normalize_model_observation, usage_snapshot
-from stackos.host_mcp.service import ProvisionalUsage, active_execution, provisional_usage
 from stackos.repositories.tracker.receipt_projection import decode_receipt, receipt_input
 from stackos.repositories.tracker.schema import (
     AgentStatsCoverageOut,
@@ -40,6 +41,28 @@ from stackos.repositories.tracker.schema import (
 )
 from stackos.repositories.tracker.utils import DEFAULT_TRACKER_KEY
 
+if TYPE_CHECKING:
+    from stackos.host_mcp.service import ProvisionalUsage
+
+
+def __getattr__(name: str) -> Any:
+    if name == "host_service":
+        from stackos.host_mcp import service as host_service
+
+        globals()[name] = host_service
+        return host_service
+    if name in {"ProvisionalUsage", "active_execution", "provisional_usage"}:
+        from stackos.host_mcp import service as host_service
+
+        value = getattr(host_service, name)
+        globals()[name] = value
+        return value
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def _sym(name: str) -> Any:
+    return getattr(sys.modules[__name__], name)
+
 
 def usage_read_token(session: Session, project_id: int | None) -> str | None:
     """Equality fence for Home reads and the stream's initial baseline only.
@@ -52,7 +75,7 @@ def usage_read_token(session: Session, project_id: int | None) -> str | None:
     from stackos.context import ContextRepository
     from stackos.repositories.base import NotFoundError
 
-    live = host_service.usage_executions(project_id)
+    live = _sym("host_service").usage_executions(project_id)
     try:
         position = ContextRepository(session).event_position(project_id=project_id)
     except NotFoundError:
@@ -828,9 +851,11 @@ class ReceiptProjection:
     ):
         self.session = session
         # Copy live state before fresh scalar SQL, preserving native-exit handoff.
-        self.provisional = provisional_usage() if provisional is None else provisional
+        self.provisional = _sym("provisional_usage")() if provisional is None else provisional
         self.timing = (
-            host_service.invocation_timings() if timing_snapshot is None else timing_snapshot
+            _sym("host_service").invocation_timings()
+            if timing_snapshot is None
+            else timing_snapshot
         )
         self.tickets: dict[int, TicketReceipts] = {}
         self.task_scopes: set[tuple[int | None, int]] = set()
@@ -1096,8 +1121,8 @@ def usage_refresh(
     # Snapshot before SQL: removal implies the receipt commit already happened;
     # otherwise this request owns its counter copy through projection. No DB I/O
     # runs under the registry lock and no finished-call history is retained.
-    provisional = provisional_usage(project_id)
-    timing_snapshot = host_service.invocation_timings()
+    provisional = _sym("provisional_usage")(project_id)
+    timing_snapshot = _sym("host_service").invocation_timings()
     projection = ReceiptProjection(
         session, provisional=provisional, timing_snapshot=timing_snapshot
     )
@@ -1174,7 +1199,7 @@ def usage_refresh(
                 "key": task.key,
                 "agent_stats": task_stats[task.id].model_dump(mode="json"),
                 "work_duration": task_durations[task.id].model_dump(mode="json"),
-                "active_execution": active_execution(project_id, task.key),
+                "active_execution": _sym("active_execution")(project_id, task.key),
             }
             for task in tasks
         ],
@@ -1183,7 +1208,7 @@ def usage_refresh(
                 "key": ticket.key,
                 "agent_stats": ticket_stats[ticket.id].model_dump(mode="json"),
                 "work_duration": ticket_durations[ticket.id].model_dump(mode="json"),
-                "active_execution": active_execution(
+                "active_execution": _sym("active_execution")(
                     project_id, task_by_id[ticket.task_id].key, ticket.key
                 ),
             }
@@ -1332,8 +1357,8 @@ def query_agent_stats(
     zone = stats_timezone(start_date, end_date, timezone)
     if group_by not in ("agent", "model", "agent_model"):
         raise ValueError("group_by must be agent, model or agent_model")
-    provisional = provisional_usage(project_id)
-    timing = host_service.invocation_timings()
+    provisional = _sym("provisional_usage")(project_id)
+    timing = _sym("host_service").invocation_timings()
     table = TrackerReceiptProjection
     statement = (
         select(  # type: ignore[call-overload]

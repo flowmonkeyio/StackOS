@@ -34,7 +34,6 @@ from stackos.repositories.run_plan_state import (
     TERMINAL_RUN_STATUSES,
     TERMINAL_STEP_STATUSES,
 )
-from stackos.repositories.tracker import TrackerRepository
 from stackos.repositories.tracker.workflow import is_workflow_step_mirror_ticket
 
 STALE_RUN_ERROR = "daemon-restart-orphan"
@@ -131,6 +130,8 @@ class RunPlanLifecycleReconciler:
         plan.updated_at = now
         self._s.add(plan)
         self.finish_linked_run(plan, status=run_status, error=error)
+        from stackos.repositories.tracker import TrackerRepository
+
         TrackerRepository(self._s).mirror_run_plan_status(plan=plan)
         self._s.flush()
         return True
@@ -236,6 +237,8 @@ class RunPlanLifecycleReconciler:
         flag_modified(plan, "metadata_json")
         self._s.add(plan)
         self.finish_linked_run(plan, status=RunStatus.ABORTED, error=linked_run_error)
+        from stackos.repositories.tracker import TrackerRepository
+
         TrackerRepository(self._s).mirror_run_plan_aborted(
             plan=plan,
             reason=reason,
@@ -445,6 +448,8 @@ class RunPlanLifecycleReconciler:
             approval.decision_json = None
             approval.updated_at = now
             self._s.add(approval)
+
+        from stackos.repositories.tracker import TrackerRepository
 
         TrackerRepository(self._s).mirror_run_plan_recovered(
             plan=plan,

@@ -14,19 +14,16 @@ from collections.abc import Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Protocol
-
-from stackos_connectors.connectors.telegram.tdlib.native import (
-    TelegramTdlibClosedError,
-    TelegramTdlibRequestError,
-)
-from stackos_connectors.connectors.telegram.tdlib.sessions import (
-    TelegramTdlibSession,
-    TelegramTdlibSessionConfig,
-    TelegramTdlibSessionReceipt,
-)
+from typing import TYPE_CHECKING, Any, Protocol
 
 from stackos.integrations.telegram_tdlib.sessions import TelegramTdlibSessionRegistration
+
+if TYPE_CHECKING:
+    from stackos_connectors.connectors.telegram.tdlib.sessions import (
+        TelegramTdlibSession,
+        TelegramTdlibSessionConfig,
+        TelegramTdlibSessionReceipt,
+    )
 
 AuthorizationSink = Callable[[str, int, dict[str, Any]], Awaitable[None]]
 AuthorizationSettledSink = Callable[[str, int, dict[str, Any]], Awaitable[None]]
@@ -365,6 +362,8 @@ class TelegramTdlibService:
             await asyncio.gather(*tuple(self._retirement_tasks), return_exceptions=True)
 
     async def _receive_updates(self, entry: _RuntimeSession) -> None:
+        from stackos_connectors.connectors.telegram.tdlib.native import TelegramTdlibClosedError
+
         try:
             while self._is_current(entry):
                 update = await entry.session.next_update()
@@ -448,6 +447,8 @@ class TelegramTdlibService:
     async def _fail(
         self, entry: _RuntimeSession, message: str, *, error: Exception | None = None
     ) -> None:
+        from stackos_connectors.connectors.telegram.tdlib.native import TelegramTdlibRequestError
+
         async with entry.state_changed:
             entry.failure = (
                 error

@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any, Literal
 from uuid import uuid4
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict
 from sqlalchemy import and_, or_
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, col, select
@@ -41,6 +41,7 @@ from .durable_artifacts import (
     validate_durable_action_artifact_pins,
 )
 from .run_scope import require_replay_scope
+from .schema import DurableActionItemOut, DurableActionJobOut
 from .utils import utcnow
 
 _ACCOUNT_SCOPE = "account"
@@ -52,60 +53,6 @@ _TERMINAL_ITEM_STATES = frozenset(
         DurableActionItemStatus.UNKNOWN_HOLD,
     }
 )
-
-
-class DurableActionItemOut(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-
-    id: int
-    project_id: int
-    job_id: int
-    ordinal: int
-    destination_ref: str
-    correlation_ref: str
-    input_json: dict[str, Any]
-    state: DurableActionItemStatus
-    next_eligible_at: datetime
-    attempt_ref: str | None = None
-    lease_ref: str | None = None
-    lease_expires_at: datetime | None = None
-    attempt_count: int
-    result_json: dict[str, Any] | None = None
-    error: str | None = None
-    progress_json: dict[str, Any] | None = None
-    temporary_message_ref: str | None = None
-    final_message_ref: str | None = None
-    provider_sending_id: str | None = None
-    can_retry: bool = False
-
-
-class DurableActionJobOut(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-
-    id: int
-    project_id: int
-    action_call_id: int
-    credential_ref: str
-    action_ref: str
-    input_digest: str
-    state: DurableActionJobStatus
-    due_at: datetime
-    expires_at: datetime | None = None
-    pacing_json: dict[str, float]
-    pacing_units_input_field: str | None = None
-    destination_interval_multipliers: list[dict[str, Any]] = Field(default_factory=list)
-    item_count: int
-    pending_count: int
-    leased_count: int
-    completed_count: int
-    failed_count: int
-    cancelled_count: int
-    unknown_count: int
-    next_eligible_at: datetime | None = None
-    can_cancel: bool = False
-    paused_at: datetime | None = None
-    pause_reason: str | None = None
-    pause_item_id: int | None = None
 
 
 class DeliveryAdmissionOut(BaseModel):

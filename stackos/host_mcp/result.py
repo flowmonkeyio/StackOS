@@ -6,8 +6,6 @@ import re
 from dataclasses import dataclass, field, replace
 from typing import Any, Literal, NotRequired, TypedDict
 
-from jsonschema import ValidationError, validate
-
 AgentSandbox = Literal["read-only", "workspace-write", "normal"]
 ModelObservationSource = Literal[
     "codex.turn_context", "claude.messages", "grok.messages", "hermes.usage-file.v0.23.3"
@@ -145,6 +143,8 @@ def validate_agent_result(
     """All native adapters enforce the same caller-supplied result contract."""
     if result.result is None and (result.error is not None or result.exit_code != 0):
         return result
+    from jsonschema import ValidationError, validate
+
     try:
         validate(result.result, schema)
     except ValidationError as exc:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import builtins
 import secrets
+import sys
 from datetime import UTC, datetime
 from typing import Any
 
@@ -66,7 +67,6 @@ from stackos.repositories.run_plan_views import (
     step_action_execution_guidance,
 )
 from stackos.repositories.runs import RunOut, RunRepository
-from stackos.repositories.tracker import TrackerRepository
 from stackos.workflows.run_plan_grants import allowed_tools_for_run_plan_step
 from stackos.workflows.run_plan_schema import (
     RunPlanIssue,
@@ -82,6 +82,20 @@ from stackos.workflows.template_loader import (
     LoadedWorkflowTemplate,
     WorkflowTemplateLoader,
 )
+
+
+def __getattr__(name: str) -> Any:
+    if name == "TrackerRepository":
+        from stackos.repositories.tracker import TrackerRepository
+
+        globals()[name] = TrackerRepository
+        return TrackerRepository
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def _sym(name: str) -> Any:
+    return getattr(sys.modules[__name__], name)
+
 
 RUN_PLAN_CONTROLLER_SKILL = "stackos/run-plan-controller"
 
@@ -384,7 +398,7 @@ class RunPlanRepository:
             )
             self._s.add(approval_row)
 
-        TrackerRepository(self._s).mirror_run_plan_created(
+        _sym("TrackerRepository")(self._s).mirror_run_plan_created(
             plan=row,
             steps=list(step_rows.values()),
             created_by=created_by,
@@ -447,7 +461,7 @@ class RunPlanRepository:
                 snapshot.run_id = run.id
                 self._s.add(snapshot)
         self._s.add(row)
-        TrackerRepository(self._s).mirror_run_plan_started(plan=row)
+        _sym("TrackerRepository")(self._s).mirror_run_plan_started(plan=row)
         self._s.commit()
         self._s.refresh(row)
         return Envelope(
@@ -494,7 +508,7 @@ class RunPlanRepository:
         ).first()
         if task is not None:
             # Only tracker.reopen has the existing assigned correction exception.
-            TrackerRepository._check_delivery_edit(task, taking_work=not correction)
+            _sym("TrackerRepository")._check_delivery_edit(task, taking_work=not correction)
 
     def validate_delivery_controller(
         self, *, run_plan_id: int, project_id: int, run_id: int | None
@@ -643,7 +657,7 @@ class RunPlanRepository:
             item.updated_at = now
             self._s.add(item)
 
-        TrackerRepository(self._s).mirror_run_plan_reopened(
+        _sym("TrackerRepository")(self._s).mirror_run_plan_reopened(
             plan=plan,
             steps=steps,
             actor=actor,
@@ -880,7 +894,7 @@ class RunPlanRepository:
         self._s.add(step)
         self._s.add(plan)
         self._touch_linked_run(plan, step_id=step.step_id, now=now)
-        TrackerRepository(self._s).mirror_run_plan_step_claimed(plan=plan, step=step)
+        _sym("TrackerRepository")(self._s).mirror_run_plan_step_claimed(plan=plan, step=step)
         self._s.commit()
         self._s.refresh(step)
         return Envelope(
@@ -970,7 +984,7 @@ class RunPlanRepository:
         self._s.add(step)
         self._s.add(plan)
         self._touch_linked_run(plan, step_id=step.step_id, now=now)
-        TrackerRepository(self._s).mirror_run_plan_step_recorded(plan=plan, step=step)
+        _sym("TrackerRepository")(self._s).mirror_run_plan_step_recorded(plan=plan, step=step)
         self._sync_terminal_status(plan, status, now=now)
         if _commit:
             self._s.commit()

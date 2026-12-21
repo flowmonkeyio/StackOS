@@ -6,7 +6,6 @@ from typing import Any, Literal
 
 from sqlmodel import Session, col, select
 
-from stackos.auth_providers import AuthRepository
 from stackos.communications.resources import communication_record_by_external_id
 from stackos.db.models import Credential, Plugin, ProjectCredential, Resource, ResourceRecord
 from stackos.repositories.base import ConflictError, ValidationError
@@ -51,6 +50,8 @@ def validate_communication_profile_account_bindings(
     provider_facets: dict[str, dict[str, Any]],
 ) -> None:
     """Validate that every referenced Account is attached and provider-compatible."""
+
+    from stackos.auth_providers import AuthRepository
 
     accounts = AuthRepository(session)
     for provider_key, facet in provider_facets.items():

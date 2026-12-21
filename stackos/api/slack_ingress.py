@@ -10,37 +10,20 @@ from __future__ import annotations
 
 import hashlib
 import json
+import sys
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any
+from importlib import import_module
+from typing import TYPE_CHECKING, Any
 from urllib.parse import parse_qs
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
 from pydantic import BaseModel
 from sqlmodel import Session
-from stackos_connectors.connectors.slack_bot.auth import verify_signature_v0
 
 from stackos.api.deps import get_session
 from stackos.artifacts import redact_secret_text
-from stackos.auth_providers import AuthRepository
-from stackos.communications import (
-    CommunicationDecision,
-    CommunicationInteractionCheck,
-    CommunicationPolicyEvent,
-    CommunicationPolicyProfile,
-    NormalizedInboundEvent,
-    NormalizedResourcePatch,
-    NormalizedResourceWrite,
-    candidate_refs,
-    communication_record_by_external_id,
-    communication_surface_binding_external_id,
-    config_policy,
-    evaluate_inbound_policy,
-    process_inbound_event,
-    provider_ingress_enabled,
-    validate_communication_profile_ingress_ownership,
-)
 from stackos.communications.provider_ids import (
     slack_message_ref as _message_ref,
 )
@@ -54,6 +37,51 @@ from stackos.communications.provider_ids import (
     slack_thread_ref as _thread_ref,
 )
 from stackos.repositories.base import RepositoryError, ValidationError
+
+if TYPE_CHECKING:
+    from stackos.communications import (
+        CommunicationDecision,
+        CommunicationInteractionCheck,
+        CommunicationPolicyEvent,
+        NormalizedInboundEvent,
+        NormalizedResourcePatch,
+        NormalizedResourceWrite,
+    )
+
+_LAZY_EXPORTS: dict[str, str] = {
+    "AuthRepository": "stackos.auth_providers",
+    "CommunicationDecision": "stackos.communications",
+    "CommunicationInteractionCheck": "stackos.communications",
+    "CommunicationPolicyEvent": "stackos.communications",
+    "CommunicationPolicyProfile": "stackos.communications",
+    "NormalizedInboundEvent": "stackos.communications",
+    "NormalizedResourcePatch": "stackos.communications",
+    "NormalizedResourceWrite": "stackos.communications",
+    "candidate_refs": "stackos.communications",
+    "communication_record_by_external_id": "stackos.communications",
+    "communication_surface_binding_external_id": "stackos.communications",
+    "config_policy": "stackos.communications",
+    "evaluate_inbound_policy": "stackos.communications",
+    "process_inbound_event": "stackos.communications",
+    "provider_ingress_enabled": "stackos.communications",
+    "validate_communication_profile_ingress_ownership": "stackos.communications",
+    "verify_signature_v0": "stackos_connectors.connectors.slack_bot.auth",
+}
+
+
+def __getattr__(name: str) -> Any:
+    try:
+        module_name = _LAZY_EXPORTS[name]
+    except KeyError as exc:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}") from exc
+    value = getattr(import_module(module_name), name)
+    globals()[name] = value
+    return value
+
+
+def _sym(name: str) -> Any:
+    return getattr(sys.modules[__name__], name)
+
 
 router = APIRouter(prefix="/api/v1/ingress/slack", tags=["slack-ingress"])
 
@@ -154,7 +182,7 @@ async def _verify_signature(
         project_id=project_id,
         credential_ref=profile.credential_ref,
     )
-    if not verify_signature_v0(signing_secret, timestamp, raw_body, signature):
+    if not _sym("verify_signature_v0")(signing_secret, timestamp, raw_body, signature):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="invalid Slack signature")
 
 
@@ -165,7 +193,7 @@ async def _signing_secret(
     credential_ref: str,
 ) -> str:
     try:
-        resolved = await AuthRepository(session).resolve_for_execution(
+        resolved = await _sym("AuthRepository")(session).resolve_for_execution(
             project_id=project_id,
             provider_key="slack-bot",
             credential_ref=credential_ref,
@@ -193,7 +221,7 @@ def _require_slack_profile(
     project_id: int,
     profile_key: str,
 ) -> SlackProfile:
-    record = communication_record_by_external_id(
+    record = _sym("communication_record_by_external_id")(
         session,
         project_id=project_id,
         resource_key="communication-profile",
@@ -208,18 +236,18 @@ def _require_slack_profile(
     slack_facet = facets.get("slack-bot") if isinstance(facets, Mapping) else None
     if not isinstance(slack_facet, Mapping):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="invalid Slack signature")
-    if not provider_ingress_enabled(dict(slack_facet)):
+    if not _sym("provider_ingress_enabled")(dict(slack_facet)):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="invalid Slack signature")
     credential_ref = str(slack_facet.get("credential_ref") or "").strip()
     if not credential_ref:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="invalid Slack signature")
     try:
-        AuthRepository(session).require_attached_account(
+        _sym("AuthRepository")(session).require_attached_account(
             project_id=project_id,
             credential_ref=credential_ref,
             provider_key="slack-bot",
         )
-        validate_communication_profile_ingress_ownership(
+        _sym("validate_communication_profile_ingress_ownership")(
             session,
             project_id=project_id,
             profile_ref=f"communication-profile:{profile_key}",
@@ -276,7 +304,7 @@ def _store_payload(
         retry_reason=retry_reason,
         mark_interaction_clicked=decision.create_request,
     )
-    result = process_inbound_event(
+    result = _sym("process_inbound_event")(
         session,
         project_id=project_id,
         event=normalized,
@@ -392,10 +420,10 @@ def _policy_decision(
     profile: SlackProfile,
     parsed: dict[str, Any],
 ) -> CommunicationDecision:
-    return evaluate_inbound_policy(
+    return _sym("evaluate_inbound_policy")(
         session,
         project_id=project_id,
-        profile=CommunicationPolicyProfile(
+        profile=_sym("CommunicationPolicyProfile")(
             provider_key="slack-bot",
             profile_key=profile.key,
             data=profile.data,
@@ -412,7 +440,7 @@ def _slack_policy_event(
     parsed: Mapping[str, Any],
 ) -> CommunicationPolicyEvent:
     bot_user_id = _slack_facet_text(profile, "bot_user_id")
-    return CommunicationPolicyEvent(
+    return _sym("CommunicationPolicyEvent")(
         update_type=str(parsed["update_type"]),
         event_type=str(parsed.get("event_type") or parsed["update_type"]),
         text=str(parsed.get("text") or ""),
@@ -432,12 +460,12 @@ def _slack_policy_event(
             "denied_channel_ids",
             "denied_channels",
         ),
-        surface_candidate_refs=candidate_refs(
+        surface_candidate_refs=_sym("candidate_refs")(
             parsed.get("surface_ref"),
             parsed.get("channel_id"),
             "slack-channel",
         ),
-        user_candidate_refs=candidate_refs(
+        user_candidate_refs=_sym("candidate_refs")(
             parsed.get("user_ref"),
             parsed.get("user_id"),
             "slack-user",
@@ -460,7 +488,7 @@ def _slack_interaction_check(
 ) -> CommunicationInteractionCheck | None:
     if parsed.get("update_type") != "block_actions":
         return None
-    trigger = config_policy(profile.data, "trigger_policy")
+    trigger = _sym("config_policy")(profile.data, "trigger_policy")
     message_ref = parsed.get("message_ref")
     action_id = str(parsed.get("action_id") or "")
     external_id = None
@@ -472,7 +500,7 @@ def _slack_interaction_check(
             value=str(parsed.get("button_value") or ""),
             block_id=str(parsed.get("block_id") or ""),
         )
-    return CommunicationInteractionCheck(
+    return _sym("CommunicationInteractionCheck")(
         external_id=external_id,
         trigger_reason="interaction",
         blocked_status="interaction_blocked",
@@ -488,7 +516,7 @@ def _normalized_slack_event(
     retry_reason: str | None,
     mark_interaction_clicked: bool,
 ) -> NormalizedInboundEvent:
-    return NormalizedInboundEvent(
+    return _sym("NormalizedInboundEvent")(
         provider_key="slack-bot",
         profile_key=profile.key,
         event_key=str(parsed["event_key"]),
@@ -499,7 +527,7 @@ def _normalized_slack_event(
         body_preview=str(parsed["body_preview"] or ""),
         source_message_ref=parsed.get("message_ref"),
         surface=_slack_surface_write(profile, parsed),
-        event=NormalizedResourceWrite(
+        event=_sym("NormalizedResourceWrite")(
             resource_key="communication-event",
             external_id=f"slack-event:{profile.key}:{parsed['event_key']}",
             title=f"Slack {parsed['update_type']}",
@@ -561,7 +589,7 @@ def _slack_message_write(
     message_ts = parsed.get("message_ts")
     if not isinstance(channel_id, str) or not isinstance(message_ts, str):
         return None
-    return NormalizedResourceWrite(
+    return _sym("NormalizedResourceWrite")(
         resource_key="communication-message",
         external_id=f"slack-message:{profile.key}:{channel_id}:{message_ts}",
         title=parsed["request_title"],
@@ -606,7 +634,7 @@ def _slack_interaction_write(
     interaction_ref = parsed.get("interaction_ref")
     if not isinstance(interaction_ref, str):
         return None
-    return NormalizedResourceWrite(
+    return _sym("NormalizedResourceWrite")(
         resource_key="communication-interaction",
         external_id=f"{profile.key}:{interaction_ref}",
         title=parsed["request_title"],
@@ -636,9 +664,9 @@ def _slack_surface_write(
     channel_id = parsed.get("channel_id")
     if not isinstance(channel_id, str) or not channel_id:
         return None
-    return NormalizedResourceWrite(
+    return _sym("NormalizedResourceWrite")(
         resource_key="communication-channel",
-        external_id=communication_surface_binding_external_id(
+        external_id=_sym("communication_surface_binding_external_id")(
             provider_key="slack-bot",
             profile_ref=f"communication-profile:{profile.key}",
             surface_ref=_surface_ref(channel_id),
@@ -672,7 +700,7 @@ def _slack_click_patch(
     action_id = str(parsed.get("action_id") or "")
     value = str(parsed.get("button_value") or "")
     block_id = str(parsed.get("block_id") or "")
-    return NormalizedResourcePatch(
+    return _sym("NormalizedResourcePatch")(
         resource_key="communication-interaction",
         external_id=_outbound_button_external_id(
             profile_key=profile.key,

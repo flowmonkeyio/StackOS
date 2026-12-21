@@ -2,15 +2,15 @@
 
 from __future__ import annotations
 
+import sys
 from datetime import datetime
 from typing import Any
 
 from pydantic import ConfigDict, Field
 
-from stackos.context import (
+from stackos.context.repository.schema import (
     ContextPageOut,
     ContextQueryOut,
-    ContextRepository,
     ContextSnapshotOut,
     DecisionOut,
     ExperimentObservationOut,
@@ -22,6 +22,19 @@ from stackos.mcp.context import MCPContext
 from stackos.mcp.contract import MCPInput, WriteEnvelope
 from stackos.mcp.server import ToolRegistry
 from stackos.mcp.streaming import ProgressEmitter
+
+
+def __getattr__(name: str) -> Any:
+    if name == "ContextRepository":
+        from stackos.context import ContextRepository
+
+        globals()[name] = ContextRepository
+        return ContextRepository
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def _sym(name: str) -> Any:
+    return getattr(sys.modules[__name__], name)
 
 
 class ContextQueryInput(MCPInput):
@@ -249,7 +262,7 @@ async def _context_query(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> ContextQueryOut:
-    return ContextRepository(ctx.session).query_context(
+    return _sym("ContextRepository")(ctx.session).query_context(
         project_id=inp.project_id,
         sources=inp.sources,
         fields=inp.fields,
@@ -267,7 +280,7 @@ async def _context_timeline(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> ContextPageOut:
-    return ContextRepository(ctx.session).query_event_context(
+    return _sym("ContextRepository")(ctx.session).query_event_context(
         project_id=inp.project_id,
         fields=inp.fields,
         event_type=inp.event_type,
@@ -281,7 +294,7 @@ async def _context_snapshot(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> WriteEnvelope[ContextSnapshotOut]:
-    env = ContextRepository(ctx.session).create_snapshot(
+    env = _sym("ContextRepository")(ctx.session).create_snapshot(
         project_id=inp.project_id,
         run_id=inp.run_id,
         name=inp.name,
@@ -302,7 +315,7 @@ async def _learning_query(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> ContextPageOut:
-    return ContextRepository(ctx.session).query_learning_context(
+    return _sym("ContextRepository")(ctx.session).query_learning_context(
         project_id=inp.project_id,
         fields=inp.fields,
         domain=inp.domain,
@@ -319,7 +332,7 @@ async def _learning_create(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> WriteEnvelope[LearningOut]:
-    env = ContextRepository(ctx.session).create_learning(
+    env = _sym("ContextRepository")(ctx.session).create_learning(
         project_id=inp.project_id,
         statement=inp.statement,
         domain=inp.domain,
@@ -342,7 +355,7 @@ async def _learning_update(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> WriteEnvelope[LearningOut]:
-    env = ContextRepository(ctx.session).update_learning(
+    env = _sym("ContextRepository")(ctx.session).update_learning(
         project_id=inp.project_id,
         learning_id=inp.learning_id,
         statement=inp.statement,
@@ -363,7 +376,7 @@ async def _experiment_query(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> ContextPageOut:
-    return ContextRepository(ctx.session).query_experiment_context(
+    return _sym("ContextRepository")(ctx.session).query_experiment_context(
         project_id=inp.project_id,
         fields=inp.fields,
         domain=inp.domain,
@@ -379,7 +392,7 @@ async def _experiment_create(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> WriteEnvelope[ExperimentOut]:
-    env = ContextRepository(ctx.session).create_experiment(
+    env = _sym("ContextRepository")(ctx.session).create_experiment(
         project_id=inp.project_id,
         hypothesis=inp.hypothesis,
         key=inp.key,
@@ -405,7 +418,7 @@ async def _experiment_record_observation(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> WriteEnvelope[ExperimentObservationOut]:
-    env = ContextRepository(ctx.session).record_observation(
+    env = _sym("ContextRepository")(ctx.session).record_observation(
         project_id=inp.project_id,
         experiment_id=inp.experiment_id,
         metrics_json=inp.metrics_json,
@@ -427,7 +440,7 @@ async def _experiment_record_decision(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> WriteEnvelope[DecisionOut]:
-    env = ContextRepository(ctx.session).record_experiment_decision(
+    env = _sym("ContextRepository")(ctx.session).record_experiment_decision(
         project_id=inp.project_id,
         experiment_id=inp.experiment_id,
         decision=inp.decision,
@@ -449,7 +462,7 @@ async def _decision_query(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> ContextPageOut:
-    return ContextRepository(ctx.session).query_decision_context(
+    return _sym("ContextRepository")(ctx.session).query_decision_context(
         project_id=inp.project_id,
         fields=inp.fields,
         experiment_id=inp.experiment_id,
@@ -465,7 +478,7 @@ async def _decision_record(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> WriteEnvelope[DecisionOut]:
-    env = ContextRepository(ctx.session).record_decision(
+    env = _sym("ContextRepository")(ctx.session).record_decision(
         project_id=inp.project_id,
         decision=inp.decision,
         title=inp.title,

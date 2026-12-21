@@ -8,7 +8,7 @@ from typing import Literal
 from fastapi import APIRouter, Depends, Query
 from sqlmodel import Session
 
-from stackos.actions import ActionCallAuditOut, ActionRepository
+from stackos.actions.repository.schema import ActionCallAuditOut
 from stackos.api.deps import get_session
 from stackos.api.pagination import (
     PageResponse,
@@ -40,6 +40,8 @@ async def query_action_calls(
     session: Session = Depends(get_session),
 ) -> PageResponse[ActionCallAuditOut]:
     """Query redacted action execution audit rows for generic run renderers."""
+    from stackos.actions import ActionRepository
+
     return page_response(
         ActionRepository(session).query_calls(
             project_id=project_id,
