@@ -1687,7 +1687,8 @@ def repair_all(*, home: Path | None = None) -> HostMcpAggregate:
     retired = retired_gemini.remove_owned_registration(home_dir)
     if retired is not None:
         results.append(retired)
-    for definition in _definitions():
+
+    def _repair_one(definition: HostMcpDefinition) -> HostMcpResult:
         current = normalize_result(
             _call_adapter(
                 definition.adapter.inspect,
@@ -1709,7 +1710,15 @@ def repair_all(*, home: Path | None = None) -> HostMcpAggregate:
                 _invoke_adapter(definition, lifecycle_action, home_dir),
                 definition.policy,
             )
-        results.append(current)
+        return current
+
+    definitions = _definitions()
+    with ThreadPoolExecutor(
+        max_workers=len(definitions),
+        thread_name_prefix="stackos-host-repair",
+    ) as executor:
+        futures = [executor.submit(_repair_one, definition) for definition in definitions]
+        results.extend(future.result() for future in futures)
     return _aggregate(results)
 
 

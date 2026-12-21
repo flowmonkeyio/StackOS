@@ -134,22 +134,67 @@ class ActionConnector(Protocol):
 class ActionConnectorRegistry:
     """In-memory connector registry owned by the daemon process."""
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        *,
+        fallback: ActionConnectorRegistry | None = None,
+        initializer: Callable[[ActionConnectorRegistry], None] | None = None,
+    ) -> None:
         self._connectors: dict[str, ActionConnector] = {}
+        self._lazy_factories: dict[str, Callable[[], ActionConnector]] = {}
+        self._fallback = fallback
+        self._initializer = initializer
+        self._initialized = initializer is None
+
+    def _ensure_initialized(self) -> None:
+        if not self._initialized:
+            self._initialized = True
+            init = self._initializer
+            self._initializer = None
+            if init is not None:
+                init(self)
 
     def register(self, connector: ActionConnector) -> None:
         if not connector.key:
             raise ValueError("connector key is required")
+        self._lazy_factories.pop(connector.key, None)
         self._connectors[connector.key] = connector
+
+    def register_lazy(self, key: str, factory: Callable[[], ActionConnector]) -> None:
+        if not key:
+            raise ValueError("connector key is required")
+        self._connectors.pop(key, None)
+        self._lazy_factories[key] = factory
 
     def get(self, key: str) -> ActionConnector:
         connector = self._connectors.get(key)
-        if connector is None:
-            raise NotFoundError(f"action connector {key!r} is not registered")
-        return connector
+        if connector is not None:
+            return connector
+        factory = self._lazy_factories.pop(key, None)
+        if factory is not None:
+            connector = factory()
+            self._connectors[key] = connector
+            return connector
+        if not self._initialized:
+            self._ensure_initialized()
+            connector = self._connectors.get(key)
+            if connector is not None:
+                return connector
+            factory = self._lazy_factories.pop(key, None)
+            if factory is not None:
+                connector = factory()
+                self._connectors[key] = connector
+                return connector
+        if self._fallback is not None:
+            return self._fallback.get(key)
+        raise NotFoundError(f"action connector {key!r} is not registered")
 
     def list_keys(self) -> list[str]:
-        return sorted(self._connectors)
+        self._ensure_initialized()
+        keys = set(self._connectors) | set(self._lazy_factories)
+        if self._fallback is not None:
+            keys |= set(self._fallback.list_keys())
+        return sorted(keys)
 
 
 DEFAULT_ACTION_CONNECTORS = ActionConnectorRegistry()

@@ -3,17 +3,45 @@
 from __future__ import annotations
 
 import json
+import sys
+from importlib import import_module
 from pathlib import Path
 from typing import Annotated, Any
 
 import typer
-from pydantic import ValidationError
 
-from stackos import backups
-from stackos.backups import service
 from stackos.config import get_settings
 
 from .app import app, backups_app
+
+_LAZY_EXPORTS: dict[str, tuple[str, str | None]] = {
+    "ValidationError": ("pydantic", "ValidationError"),
+    "backups": ("stackos.backups", None),
+    "service": ("stackos.backups.service", None),
+}
+
+
+def __getattr__(name: str) -> Any:
+    try:
+        module_name, attr_name = _LAZY_EXPORTS[name]
+    except KeyError as exc:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}") from exc
+    module = import_module(module_name)
+    value = module if attr_name is None else getattr(module, attr_name)
+    globals()[name] = value
+    return value
+
+
+def _backups() -> Any:
+    return sys.modules[__name__].backups
+
+
+def _service() -> Any:
+    return sys.modules[__name__].service
+
+
+def _validation_error() -> Any:
+    return sys.modules[__name__].ValidationError
 
 
 def _emit(value: dict[str, Any]) -> None:
@@ -21,7 +49,7 @@ def _emit(value: dict[str, Any]) -> None:
 
 
 def _fail(exc: Exception) -> None:
-    if isinstance(exc, backups.BackupError):
+    if isinstance(exc, _backups().BackupError):
         typer.echo(f"backup: {exc.code}: {exc.message}", err=True)
         typer.echo(exc.next_action, err=True)
     else:
@@ -47,15 +75,16 @@ def backup(
     ] = None,
 ) -> None:
     """Encrypt StackOS state and every explicitly enrolled external folder."""
+    backups_mod = _backups()
     try:
         _emit(
-            backups.create_backup(
+            backups_mod.create_backup(
                 get_settings(),
                 output=output,
                 recipient_public_key=_public_key(public_key_file) if public_key_file else None,
             )
         )
-    except (backups.BackupError, OSError, ValueError) as exc:
+    except (backups_mod.BackupError, OSError, ValueError) as exc:
         _fail(exc)
 
 
@@ -73,9 +102,10 @@ def keygen(
     ] = None,
 ) -> None:
     """Generate a recovery key pair; store the private file separately/off-device."""
+    backups_mod = _backups()
     try:
         _emit(
-            backups.generate_recovery_key(
+            backups_mod.generate_recovery_key(
                 get_settings(),
                 private_key_file,
                 public_key_file,
@@ -84,7 +114,7 @@ def keygen(
                 protected_paths=protected_path or [],
             )
         )
-    except (backups.BackupError, OSError, ValueError) as exc:
+    except (backups_mod.BackupError, OSError, ValueError) as exc:
         _fail(exc)
 
 
@@ -105,9 +135,10 @@ def custody(
     ] = None,
 ) -> None:
     """Check custody without writes, or reserve it durably with --reserve."""
+    backups_mod = _backups()
     try:
         _emit(
-            service.recovery_key_custody(
+            _service().recovery_key_custody(
                 get_settings(),
                 protected_path,
                 reserve=reserve,
@@ -116,7 +147,7 @@ def custody(
                 expected_recipient=expected_recipient,
             )
         )
-    except (backups.BackupError, OSError, ValueError) as exc:
+    except (backups_mod.BackupError, OSError, ValueError) as exc:
         _fail(exc)
 
 
@@ -130,17 +161,18 @@ def initialize(
     destination: Annotated[Path | None, typer.Option()] = None,
 ) -> None:
     """Enable a first-time setup while preserving existing targets and schedule choices."""
+    backups_mod = _backups()
     try:
         settings = get_settings()
-        service.initialize_backups(
+        _service().initialize_backups(
             settings,
             _public_key(public_key_file),
             private_key_path=private_key_file,
             protected_key_path=protected_key_file,
             destination=destination,
         )
-        _emit(backups.backup_status(settings))
-    except (backups.BackupError, OSError, ValueError) as exc:
+        _emit(backups_mod.backup_status(settings))
+    except (backups_mod.BackupError, OSError, ValueError) as exc:
         _fail(exc)
 
 
@@ -149,9 +181,10 @@ def export_archive(
     output: Annotated[Path, typer.Option(help="New copy of the last verified archive.")],
 ) -> None:
     """Export the latest successful backup after verifying its saved checksum and size."""
+    backups_mod = _backups()
     try:
-        _emit(service.export_latest_backup(get_settings(), output))
-    except (backups.BackupError, OSError, ValueError) as exc:
+        _emit(_service().export_latest_backup(get_settings(), output))
+    except (backups_mod.BackupError, OSError, ValueError) as exc:
         _fail(exc)
 
 
@@ -166,13 +199,14 @@ def export_key(
     ] = None,
 ) -> None:
     """Export the configured recovery key without regenerating or rotating it."""
+    backups_mod = _backups()
     try:
         _emit(
-            service.export_recovery_key(
+            _service().export_recovery_key(
                 get_settings(), private_key_file, output, expected_recipient=expected_recipient
             )
         )
-    except (backups.BackupError, OSError, ValueError) as exc:
+    except (backups_mod.BackupError, OSError, ValueError) as exc:
         _fail(exc)
 
 
@@ -195,6 +229,7 @@ def configure(
     ] = None,
 ) -> None:
     """Patch local policy. Automatic backups remain off until --enabled."""
+    backups_mod = _backups()
     try:
         settings = get_settings()
         fields: dict[str, Any] = {}
@@ -212,24 +247,25 @@ def configure(
         if any(value is not None for value in (target_id, target_path, target_label, target_lock)):
             if target_id is None or target_path is None:
                 raise ValueError("target-id and target-path are required together")
-            target = backups.BackupTarget(
+            target = backups_mod.BackupTarget(
                 id=target_id,
                 label=target_label or target_id,
                 path=target_path,
                 lock_file=target_lock,
             )
-        backups.update_policy(settings, fields, upsert_target=target)
-        _emit(backups.backup_status(settings))
-    except (backups.BackupError, OSError, ValueError, ValidationError) as exc:
+        backups_mod.update_policy(settings, fields, upsert_target=target)
+        _emit(backups_mod.backup_status(settings))
+    except (backups_mod.BackupError, OSError, ValueError, _validation_error()) as exc:
         _fail(exc)
 
 
 @backups_app.command("status")
 def status() -> None:
     """Show safe coverage, opt-in state, and the latest backup outcomes."""
+    backups_mod = _backups()
     try:
-        _emit(backups.backup_status(get_settings()))
-    except (backups.BackupError, OSError, ValueError) as exc:
+        _emit(backups_mod.backup_status(get_settings()))
+    except (backups_mod.BackupError, OSError, ValueError) as exc:
         _fail(exc)
 
 
@@ -242,7 +278,8 @@ def restore(
     ],
 ) -> None:
     """Authenticate and verify a backup into a new directory without activating it."""
+    backups_mod = _backups()
     try:
-        _emit(backups.restore_backup(get_settings(), file, private_key_file, output_dir))
-    except (backups.BackupError, OSError, ValueError) as exc:
+        _emit(backups_mod.restore_backup(get_settings(), file, private_key_file, output_dir))
+    except (backups_mod.BackupError, OSError, ValueError) as exc:
         _fail(exc)

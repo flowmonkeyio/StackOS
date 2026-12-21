@@ -18,6 +18,7 @@ class MigrationResult:
     """Outcome of an upgrade-to-head attempt."""
 
     stamped_existing_schema: bool = False
+    already_at_head: bool = False
 
 
 def _alembic_ini_path() -> Path:
@@ -122,24 +123,34 @@ def upgrade_to_head(settings: Settings) -> MigrationResult:
     """
     settings.ensure_dirs()
     cfg = alembic_config(settings)
+    if settings.db_path.exists():
+        from alembic.script import ScriptDirectory
+
+        head = ScriptDirectory.from_config(cfg).get_current_head()
+        if head is not None and current_alembic_version(settings) == head:
+            return MigrationResult(stamped_existing_schema=False, already_at_head=True)
     stamped = _stamp_create_all_schema_if_needed(settings, cfg)
     command.upgrade(cfg, "head")
-    return MigrationResult(stamped_existing_schema=stamped)
+    return MigrationResult(stamped_existing_schema=stamped, already_at_head=False)
 
 
 def current_alembic_version(settings: Settings) -> str | None:
     """Return the current version row, or None when version tracking is absent."""
     if not settings.db_path.exists():
         return None
-    engine = make_engine(settings.db_path)
+    import sqlite3
+
     try:
-        with engine.connect() as conn:
-            if not inspect(conn).has_table("alembic_version"):
+        with sqlite3.connect(f"file:{settings.db_path}?mode=ro", uri=True) as conn:
+            table_row = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='alembic_version'"
+            ).fetchone()
+            if table_row is None:
                 return None
-            row = conn.execute(text("SELECT version_num FROM alembic_version")).first()
-            return row[0] if row else None
-    finally:
-        engine.dispose()
+            row = conn.execute("SELECT version_num FROM alembic_version LIMIT 1").fetchone()
+            return str(row[0]) if row and row[0] is not None else None
+    except sqlite3.Error:
+        return None
 
 
 __all__ = [

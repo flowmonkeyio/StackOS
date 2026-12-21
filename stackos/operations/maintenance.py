@@ -1,12 +1,8 @@
 """Explicit installation-wide managed upgrades, never project-agent authority."""
 
-import json
-from hashlib import sha256
-from pathlib import Path
 from typing import Literal
 
 from pydantic import ConfigDict, Field
-from starlette.concurrency import run_in_threadpool
 
 from stackos.mcp.contract import MCPInput, WriteEnvelope
 from stackos.mcp.errors import ToolNotGrantedError
@@ -18,7 +14,6 @@ from stackos.operations.spec import (
     OperationSurfaces,
 )
 from stackos.repositories.base import ValidationError
-from stackos.repositories.managed_upgrades import ManagedUpgradeRepository
 
 
 class UpgradeStatusInput(MCPInput):
@@ -45,21 +40,9 @@ class FinishUpgradeInput(UpgradeStatusInput):
 
 def runtime_identity():
     """Identify staged CLI inputs using the same contract as the running daemon."""
-    import stackos
-    from stackos.mcp.bridge.diagnostics import _build_identity
+    from stackos.runtime_identity import compute_runtime_identity
 
-    build = _build_identity()
-    digest = build["build_info_sha256"]
-    kind = "build-info"
-    if digest is None:
-        kind = "python-source"
-        fingerprint = sha256()
-        root = Path(stackos.__file__).parent
-        for path in sorted(root.rglob("*.py")):
-            fingerprint.update(json.dumps(str(path.relative_to(root))).encode())
-            fingerprint.update(sha256(path.read_bytes()).digest())
-        digest = fingerprint.hexdigest()
-    return f"{build['version']}:{kind}:sha256:{digest}"
+    return compute_runtime_identity()
 
 
 def upgrade_runtime(scheduler):
@@ -91,6 +74,8 @@ def _authorize(inp, ctx):
 
 
 async def upgrade_status(inp, ctx, _emitter):
+    from stackos.repositories.managed_upgrades import ManagedUpgradeRepository
+
     _authorize(inp, ctx)
     runtime = upgrade_runtime(ctx.extras["scheduler"])
     return _runtime_result(
@@ -102,6 +87,8 @@ async def upgrade_status(inp, ctx, _emitter):
 
 
 async def prepare_upgrade(inp, ctx, _emitter):
+    from starlette.concurrency import run_in_threadpool
+
     from stackos.task_delivery import prepare_managed_upgrade
 
     _authorize(inp, ctx)
@@ -122,6 +109,8 @@ async def prepare_upgrade(inp, ctx, _emitter):
 
 
 async def finish_upgrade(inp, ctx, _emitter):
+    from starlette.concurrency import run_in_threadpool
+
     from stackos.task_delivery import finish_managed_upgrade
 
     _authorize(inp, ctx)

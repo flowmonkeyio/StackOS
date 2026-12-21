@@ -31,7 +31,6 @@ from starlette.types import Scope
 from stackos import __milestone__, __version__
 from stackos.actions import DEFAULT_ACTION_CONNECTORS, ActionConnectorRegistry, ActionRepository
 from stackos.actions.durable_dispatcher import DurableActionDispatcher
-from stackos.actions.telegram import TelegramActionConnector
 from stackos.api import register_routers
 from stackos.auth import BearerTokenMiddleware, derive_ui_token, ensure_token
 from stackos.backups import run_due_backup
@@ -264,10 +263,11 @@ def _build_lifespan(
         # Bring the SQLite schema to the tracked Alembic head on every daemon
         # boot. The follow-up ``create_all`` remains a no-op safety net for
         # tests and partially-initialised dev databases.
-        upgrade_to_head(settings)
+        migration_result = upgrade_to_head(settings)
         engine = make_engine(settings.db_path)
 
-        SQLModel.metadata.create_all(engine)
+        if not migration_result.already_at_head:
+            SQLModel.metadata.create_all(engine)
         try:
             with Session(engine) as session:
                 refreshed = PatternRepository(session).refresh_bundle(
@@ -285,10 +285,14 @@ def _build_lifespan(
         app.state.started_at = time.monotonic()
 
         telegram_runtime = build_telegram_runtime(engine, settings)
-        connectors = ActionConnectorRegistry()
-        for key in DEFAULT_ACTION_CONNECTORS.list_keys():
-            connectors.register(DEFAULT_ACTION_CONNECTORS.get(key))
-        connectors.register(TelegramActionConnector(telegram_runtime))
+        connectors = ActionConnectorRegistry(fallback=DEFAULT_ACTION_CONNECTORS)
+
+        def _make_telegram_connector():
+            from stackos.actions.telegram import TelegramActionConnector
+
+            return TelegramActionConnector(telegram_runtime)
+
+        connectors.register_lazy("telegram", _make_telegram_connector)
         delivery = DurableActionDispatcher(
             session_factory=lambda: Session(engine),
             connectors=connectors,

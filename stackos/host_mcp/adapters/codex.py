@@ -621,7 +621,10 @@ def register(
     server_name: str = MCP_SERVER_NAME,
     force: bool = False,
 ) -> HostMcpResult:
-    codex_bin = _select_codex_bin()
+    current = inspect(home, server_name=server_name)
+    if current.status == "absent":
+        return current
+    codex_bin = current._cli[0] if current._cli else _select_codex_bin()
     if codex_bin is None:
         return _absent()
     token_error = token_preflight(home)
@@ -637,7 +640,6 @@ def register(
             repair="Run `stackos install` or desktop Repair before registering Codex MCP.",
         )
 
-    current = inspect(home, server_name=server_name)
     if current.ok and not force:
         command = resolve_bridge_command(runtime=HOST_KEY)
         return HostMcpResult(

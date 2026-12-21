@@ -14,8 +14,6 @@ from uuid import uuid4
 from zipfile import BadZipFile, ZipFile
 
 import typer
-from sqlalchemy import and_, create_engine, func, or_, select
-from sqlmodel import Session, col
 
 from stackos.config import Settings, get_settings
 
@@ -63,6 +61,9 @@ def _offline_state(settings: Settings):
     This is a refusal/bootstrap check, never a legacy checkpoint coordinator.
     Unknown schemas/owners fail closed. No prompts or credentials are read.
     """
+    from sqlalchemy import and_, create_engine, func, or_, select
+    from sqlmodel import Session, col
+
     from stackos.db.models import TrackerTask
     from stackos.repositories.agent_requests import AgentRequestRepository
     from stackos.repositories.managed_upgrades import ManagedUpgradeRepository

@@ -2734,3 +2734,81 @@ def test_doctor_redacts_secret_like_mcp_entries() -> None:
         doctor_cli._redact_secretish_mcp_text("stackos --bearer-token-env-var STACKOS_TOKEN")
         == "<redacted: secret-like MCP entry>"
     )
+
+
+def test_doctor_installation_skips_model_catalog_probes(
+    sandbox: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seed = sandbox / ".local" / "state" / "stackos" / "seed.bin"
+    seed.write_bytes(b"0" * 32)
+    os.chmod(seed, 0o600)
+    observed_include_models: list[bool] = []
+
+    monkeypatch.setattr(daemon_processes, "_tcp_can_connect", lambda host, port: True)
+    monkeypatch.setattr(
+        doctor_cli, "_check_credentials_decrypt", lambda settings, db_present: (True, [])
+    )
+    monkeypatch.setattr(
+        doctor_cli, "_check_alembic_at_head", lambda settings, db_present: (True, None)
+    )
+    monkeypatch.setattr(doctor_cli, "_check_scheduler_jobs", lambda settings: (True, 4))
+    monkeypatch.setattr(doctor_cli, "_check_browser_runtime", lambda: (True, {"repair": None}))
+    monkeypatch.setattr(
+        doctor_cli,
+        "_check_browser_launcher",
+        lambda home, settings: (True, {"status": "current", "repair": None}),
+    )
+    monkeypatch.setattr(
+        doctor_cli,
+        "_check_installed_assets",
+        lambda home: (
+            {
+                "codex_skills_installed": True,
+                "claude_skills_installed": True,
+                "plugins_installed": True,
+                "plugin_marketplace_registered": True,
+                "stackos_plugin_skill_current": True,
+            },
+            {},
+        ),
+    )
+
+    def fake_check_hosts(home: Path, *, include_models: bool = True):
+        observed_include_models.append(include_models)
+        return (
+            True,
+            [
+                {
+                    "host_key": "codex",
+                    "surface": "shared-config",
+                    "status": "registered_current",
+                    "message": "Codex StackOS MCP registration is healthy.",
+                    "ok": True,
+                    "available": True,
+                    "advisory": False,
+                    "blocking": False,
+                    "needs_restart": False,
+                    "command": [],
+                    "config_path": None,
+                    "repair": None,
+                    "warnings": [],
+                    "installation_ok": True,
+                }
+            ],
+        )
+
+    monkeypatch.setattr(doctor_cli, "_check_mcp_hosts", fake_check_hosts)
+    monkeypatch.setattr(doctor_cli, "_check_launchd_plist", lambda home: (True, {}))
+    monkeypatch.setattr(
+        doctor_cli,
+        "_check_provider_readiness",
+        lambda settings, db_present: (True, {"status": "ready", "repair": None}),
+    )
+
+    res_install = CliRunner().invoke(
+        app, ["doctor", "--json", "--installation"], catch_exceptions=False
+    )
+    assert res_install.exit_code == 0, res_install.stdout
+    res_full = CliRunner().invoke(app, ["doctor", "--json"], catch_exceptions=False)
+    assert res_full.exit_code == 0, res_full.stdout
+    assert observed_include_models == [False, True]

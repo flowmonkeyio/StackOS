@@ -1311,12 +1311,15 @@ class DurableActionMixin:
         """Hold in-flight leases unknown after a process restart; never resend them."""
 
         now = _as_naive_utc(now or utcnow())
-        for job in self._s.exec(
-            select(DurableActionJob).where(
-                DurableActionJob.expires_at.is_not(None),  # type: ignore[union-attr]
-                DurableActionJob.expires_at <= now,  # type: ignore[operator]
-            )
-        ).all():
+        expired_jobs = list(
+            self._s.exec(
+                select(DurableActionJob).where(
+                    DurableActionJob.expires_at.is_not(None),  # type: ignore[union-attr]
+                    DurableActionJob.expires_at <= now,  # type: ignore[operator]
+                )
+            ).all()
+        )
+        for job in expired_jobs:
             self._expire_durable_action_job(job, now=now)
         unknown_held = 0
         jobs: dict[int, DurableActionJob] = {}
@@ -1344,13 +1347,16 @@ class DurableActionMixin:
             jobs[_required_id(leased_job.id)] = leased_job
             unknown_held += 1
         resumable = 0
-        for job in self._s.exec(
-            select(DurableActionJob).where(
-                col(DurableActionJob.state).in_(
-                    [DurableActionJobStatus.SCHEDULED, DurableActionJobStatus.RUNNING]
+        active_jobs = list(
+            self._s.exec(
+                select(DurableActionJob).where(
+                    col(DurableActionJob.state).in_(
+                        [DurableActionJobStatus.SCHEDULED, DurableActionJobStatus.RUNNING]
+                    )
                 )
-            )
-        ).all():
+            ).all()
+        )
+        for job in active_jobs:
             if any(
                 item.state in {DurableActionItemStatus.PENDING, DurableActionItemStatus.DEFERRED}
                 for item in self._job_items(_required_id(job.id))
@@ -1358,7 +1364,8 @@ class DurableActionMixin:
                 resumable += 1
         for job in jobs.values():
             self._recompute_job(job, now=now)
-        self._s.commit()
+        if expired_jobs or unknown_held:
+            self._s.commit()
         return DurableRecoveryOut(unknown_held_count=unknown_held, resumable_job_count=resumable)
 
     def _admit_delivery(

@@ -7,11 +7,8 @@ from pathlib import Path
 from typing import Annotated
 
 import typer
-from sqlmodel import Session, create_engine
 
-from stackos.backups.models import BackupError
 from stackos.config import get_settings
-from stackos.repositories.base import RepositoryError
 
 from .app import app
 from .daemon_processes import _tcp_can_connect
@@ -33,7 +30,11 @@ def finance_recover(
     Local operator recovery only. Never use this command to work around a denied
     agent operation. Stop StackOS before --apply; review the JSON preview first.
     """
+    from sqlmodel import Session, create_engine
+
+    from stackos.backups.models import BackupError
     from stackos.plugins.finance_recovery import FinanceRecovery
+    from stackos.repositories.base import RepositoryError
 
     settings = get_settings()
     if not settings.db_path.is_file():

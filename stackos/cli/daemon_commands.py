@@ -12,32 +12,47 @@ import subprocess
 import sys
 import time
 from contextlib import ExitStack, suppress
+from importlib import import_module
 from pathlib import Path
 from typing import Annotated, Any
 
 import typer
 
 from stackos.config import Settings, get_settings
-from stackos.host_mcp.bridge import WORKSPACE_ROOT_ENV
-from stackos.mcp.bridge import AgentBridgeProxy, bridge_error
-from stackos.mcp.bridge.diagnostics import (
-    BridgeLifecycle,
-    bridge_attempt_id,
-    bridge_failure_response,
-    emit_bridge_diagnostic,
-    emit_bridge_startup_completed,
-)
-from stackos.mcp.bridge.protocol import bounded_stdio_response
-from stackos.workspace_identity import (
-    is_usable_workspace_root,
-    normalize_path,
-    path_fingerprint,
-)
 
 from . import daemon_processes, launchd
 from .app import app, autostart_app
 from .constants import _LOOPBACK_HOSTS
 from .paths import _doctor_home
+
+_LAZY_EXPORTS: dict[str, str] = {
+    "AgentBridgeProxy": "stackos.mcp.bridge",
+    "BridgeLifecycle": "stackos.mcp.bridge.diagnostics",
+    "WORKSPACE_ROOT_ENV": "stackos.host_mcp.bridge",
+    "bounded_stdio_response": "stackos.mcp.bridge.protocol",
+    "bridge_attempt_id": "stackos.mcp.bridge.diagnostics",
+    "bridge_error": "stackos.mcp.bridge",
+    "bridge_failure_response": "stackos.mcp.bridge.diagnostics",
+    "emit_bridge_diagnostic": "stackos.mcp.bridge.diagnostics",
+    "emit_bridge_startup_completed": "stackos.mcp.bridge.diagnostics",
+    "is_usable_workspace_root": "stackos.workspace_identity",
+    "normalize_path": "stackos.workspace_identity",
+    "path_fingerprint": "stackos.workspace_identity",
+}
+
+
+def __getattr__(name: str) -> Any:
+    try:
+        module_name = _LAZY_EXPORTS[name]
+    except KeyError as exc:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}") from exc
+    value = getattr(import_module(module_name), name)
+    globals()[name] = value
+    return value
+
+
+def _sym(name: str) -> Any:
+    return getattr(sys.modules[__name__], name)
 
 
 @app.command()
@@ -190,8 +205,8 @@ def _git_output(cwd: Path, args: list[str]) -> str | None:
 
 
 def _usable_workspace_root(path: Path) -> Path | None:
-    resolved = normalize_path(path)
-    if not resolved or not is_usable_workspace_root(resolved):
+    resolved = _sym("normalize_path")(path)
+    if not resolved or not _sym("is_usable_workspace_root")(resolved):
         return None
     return Path(resolved)
 
@@ -203,7 +218,7 @@ def _mcp_bridge_workspace_hints(
 ) -> dict[str, Any]:
     # Host hints can name generated scratch directories. Only an explicit
     # StackOS root establishes deliberate workspace intent.
-    env_workspace_root = os.environ.get(WORKSPACE_ROOT_ENV)
+    env_workspace_root = os.environ.get(_sym("WORKSPACE_ROOT_ENV"))
     candidate = (
         workspace_root
         or (Path(env_workspace_root) if env_workspace_root else None)
@@ -213,7 +228,7 @@ def _mcp_bridge_workspace_hints(
     if resolved_root is None:
         return {}
     remote = _git_output(resolved_root, ["config", "--get", "remote.origin.url"])
-    fingerprint = path_fingerprint(resolved_root)
+    fingerprint = _sym("path_fingerprint")(resolved_root)
     if fingerprint is None:
         return {}
     hints = {
@@ -708,14 +723,22 @@ def mcp_bridge(
     the user's StackOS state dir rather than from project files.
     """
     bridge_started_at = started_at = time.monotonic()
-    attempt_id = bridge_attempt_id(os.environ.get("STACKOS_BRIDGE_ATTEMPT_ID"))
+    _bridge_attempt_id = _sym("bridge_attempt_id")
+    _BridgeLifecycle = _sym("BridgeLifecycle")
+    _AgentBridgeProxy = _sym("AgentBridgeProxy")
+    _emit_bridge_diagnostic = _sym("emit_bridge_diagnostic")
+    _emit_bridge_startup_completed = _sym("emit_bridge_startup_completed")
+    _bounded_stdio_response = _sym("bounded_stdio_response")
+    _bridge_error = _sym("bridge_error")
+    _bridge_failure_response = _sym("bridge_failure_response")
+    attempt_id = _bridge_attempt_id(os.environ.get("STACKOS_BRIDGE_ATTEMPT_ID"))
     import httpx
 
     if data_dir is not None:
         os.environ["STACKOS_DATA_DIR"] = str(data_dir)
     if state_dir is not None:
         os.environ["STACKOS_STATE_DIR"] = str(state_dir)
-    lifecycle = BridgeLifecycle(attempt_id, bridge_started_at)
+    lifecycle = _BridgeLifecycle(attempt_id, bridge_started_at)
     phase = "configuration"
     diagnostic_log_path: Path | None = None
     try:
@@ -738,7 +761,7 @@ def mcp_bridge(
         lifecycle.stage(phase)
         started_at = time.monotonic()
         workspace_hints = _mcp_bridge_workspace_hints(Path.cwd(), workspace_root=workspace_root)
-        proxy = AgentBridgeProxy(
+        proxy = _AgentBridgeProxy(
             url=url,
             headers={
                 "Authorization": f"Bearer {token}",
@@ -753,7 +776,7 @@ def mcp_bridge(
             **workspace_hints,
         )
     except Exception as exc:
-        emit_bridge_diagnostic(
+        _emit_bridge_diagnostic(
             phase=phase,
             started_at=started_at,
             original=exc,
@@ -800,7 +823,7 @@ def mcp_bridge(
                         request_id = payload.get("id")
                         has_request_id = "id" in payload
                 except json.JSONDecodeError as exc:
-                    emit_bridge_diagnostic(
+                    _emit_bridge_diagnostic(
                         phase="request",
                         started_at=time.monotonic(),
                         original=exc,
@@ -811,8 +834,8 @@ def mcp_bridge(
                     phase = "response_write"
                     started_at = time.monotonic()
                     sys.stdout.write(
-                        bounded_stdio_response(
-                            bridge_error(None, -32700, f"Parse error: {exc.msg}"),
+                        _bounded_stdio_response(
+                            _bridge_error(None, -32700, f"Parse error: {exc.msg}"),
                             request_payload={},
                         )
                         + "\n"
@@ -866,7 +889,7 @@ def mcp_bridge(
                         except Exception as recovery_exc:
                             recovery_failure = recovery_exc
                             autostart = "error"
-                    diagnostic = emit_bridge_diagnostic(
+                    diagnostic = _emit_bridge_diagnostic(
                         phase=phase,
                         started_at=started_at,
                         original=original_exc,
@@ -881,10 +904,10 @@ def mcp_bridge(
                     if not recovered:
                         if not has_request_id:
                             continue
-                        out = bridge_failure_response(request_id, diagnostic)
+                        out = _bridge_failure_response(request_id, diagnostic)
 
                 if out:
-                    out = bounded_stdio_response(
+                    out = _bounded_stdio_response(
                         out,
                         request_payload=payload,
                         runtime=runtime,
@@ -903,7 +926,7 @@ def mcp_bridge(
                         and not startup_completed
                         and "result" in json.loads(out)
                     ):
-                        emit_bridge_startup_completed(
+                        _emit_bridge_startup_completed(
                             bridge_started_at=bridge_started_at,
                             initialize_started_at=initialize_started_at,
                             response_write_started_at=started_at,
@@ -914,7 +937,7 @@ def mcp_bridge(
             phase = "client"
             started_at = time.monotonic()
     except Exception as exc:
-        emit_bridge_diagnostic(
+        _emit_bridge_diagnostic(
             phase=phase,
             started_at=started_at,
             original=exc,

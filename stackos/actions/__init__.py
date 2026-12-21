@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from stackos_connectors import get_default_client as _native_client
+from collections.abc import Callable
+from importlib import import_module
+from typing import Any
 
 from stackos.action_availability import (
     ActionAvailabilityOut,
@@ -10,13 +12,6 @@ from stackos.action_availability import (
     build_action_availability,
     build_action_exposure,
 )
-from stackos.actions.ahrefs import AhrefsActionConnector
-from stackos.actions.aignc import AigncActionConnector
-from stackos.actions.alibaba_wan import AlibabaWanVideoActionConnector
-from stackos.actions.branding import BrandingActionConnector
-from stackos.actions.byteplus_seedance import BytePlusSeedanceVideoActionConnector
-from stackos.actions.byteplus_seedream import BytePlusSeedreamImageActionConnector
-from stackos.actions.cfobooth import CFOBoothActionConnector
 from stackos.actions.connectors import (
     DEFAULT_ACTION_CONNECTORS,
     ActionConnector,
@@ -26,23 +21,11 @@ from stackos.actions.connectors import (
     ActionConnectorResult,
     ActionValidationIssue,
 )
-from stackos.actions.elevenlabs import ElevenLabsActionConnector
-from stackos.actions.google_gemini_image import GoogleGeminiImageActionConnector
-from stackos.actions.google_veo import GoogleVeoVideoActionConnector
-from stackos.actions.http import HttpActionConnector
-from stackos.actions.hubspot import HubSpotActionConnector
-from stackos.actions.ideogram_images import IdeogramImagesActionConnector
-from stackos.actions.imap import ImapActionConnector
-from stackos.actions.kling_video import KlingVideoActionConnector
-from stackos.actions.linear import LinearActionConnector
 from stackos.actions.manifest import (
     ACTION_MANIFEST_SCHEMA_VERSION,
     ExecutableActionManifest,
     parse_action_manifest,
 )
-from stackos.actions.mock_provider import MockProviderActionConnector
-from stackos.actions.openai_images import OpenAIImagesActionConnector
-from stackos.actions.package_bridge import PackageActionConnector
 from stackos.actions.repository import (
     ActionCallAuditOut,
     ActionCallOut,
@@ -51,70 +34,194 @@ from stackos.actions.repository import (
     ActionRepository,
     ActionValidationOut,
 )
-from stackos.actions.reve_images import ReveImagesActionConnector
-from stackos.actions.shopify import ShopifyActionConnector
-from stackos.actions.slack_bot import SlackBotActionConnector
-from stackos.actions.smtp import SmtpActionConnector
-from stackos.actions.stripe import StripeActionConnector
-from stackos.actions.telegram import TelegramActionConnector
-from stackos.actions.trackbooth import TrackboothActionConnector
-from stackos.actions.xai_imagine import XAIImagineActionConnector
 
-DEFAULT_ACTION_CONNECTORS.register(OpenAIImagesActionConnector())
-DEFAULT_ACTION_CONNECTORS.register(AigncActionConnector())
-DEFAULT_ACTION_CONNECTORS.register(AlibabaWanVideoActionConnector())
-DEFAULT_ACTION_CONNECTORS.register(XAIImagineActionConnector())
-DEFAULT_ACTION_CONNECTORS.register(ReveImagesActionConnector())
-DEFAULT_ACTION_CONNECTORS.register(GoogleGeminiImageActionConnector())
-DEFAULT_ACTION_CONNECTORS.register(GoogleVeoVideoActionConnector())
-DEFAULT_ACTION_CONNECTORS.register(IdeogramImagesActionConnector())
-DEFAULT_ACTION_CONNECTORS.register(KlingVideoActionConnector())
-DEFAULT_ACTION_CONNECTORS.register(LinearActionConnector())
-DEFAULT_ACTION_CONNECTORS.register(BytePlusSeedreamImageActionConnector())
-DEFAULT_ACTION_CONNECTORS.register(BytePlusSeedanceVideoActionConnector())
-DEFAULT_ACTION_CONNECTORS.register(AhrefsActionConnector())
-DEFAULT_ACTION_CONNECTORS.register(HttpActionConnector())
-DEFAULT_ACTION_CONNECTORS.register(HubSpotActionConnector())
-DEFAULT_ACTION_CONNECTORS.register(BrandingActionConnector())
-DEFAULT_ACTION_CONNECTORS.register(TelegramActionConnector())
-DEFAULT_ACTION_CONNECTORS.register(TrackboothActionConnector())
-if "cfobooth" in _native_client().registry.connector_metadata:
-    DEFAULT_ACTION_CONNECTORS.register(CFOBoothActionConnector())
-DEFAULT_ACTION_CONNECTORS.register(ShopifyActionConnector())
-DEFAULT_ACTION_CONNECTORS.register(SlackBotActionConnector())
-DEFAULT_ACTION_CONNECTORS.register(SmtpActionConnector())
-DEFAULT_ACTION_CONNECTORS.register(ImapActionConnector())
-DEFAULT_ACTION_CONNECTORS.register(StripeActionConnector())
-DEFAULT_ACTION_CONNECTORS.register(MockProviderActionConnector())
+_CONNECTOR_EXPORTS: dict[str, tuple[str, str]] = {
+    "AhrefsActionConnector": ("stackos.actions.ahrefs", "AhrefsActionConnector"),
+    "AigncActionConnector": ("stackos.actions.aignc", "AigncActionConnector"),
+    "AlibabaWanVideoActionConnector": (
+        "stackos.actions.alibaba_wan",
+        "AlibabaWanVideoActionConnector",
+    ),
+    "BrandingActionConnector": ("stackos.actions.branding", "BrandingActionConnector"),
+    "BytePlusSeedanceVideoActionConnector": (
+        "stackos.actions.byteplus_seedance",
+        "BytePlusSeedanceVideoActionConnector",
+    ),
+    "BytePlusSeedreamImageActionConnector": (
+        "stackos.actions.byteplus_seedream",
+        "BytePlusSeedreamImageActionConnector",
+    ),
+    "CFOBoothActionConnector": ("stackos.actions.cfobooth", "CFOBoothActionConnector"),
+    "ElevenLabsActionConnector": ("stackos.actions.elevenlabs", "ElevenLabsActionConnector"),
+    "GoogleGeminiImageActionConnector": (
+        "stackos.actions.google_gemini_image",
+        "GoogleGeminiImageActionConnector",
+    ),
+    "GoogleVeoVideoActionConnector": (
+        "stackos.actions.google_veo",
+        "GoogleVeoVideoActionConnector",
+    ),
+    "HttpActionConnector": ("stackos.actions.http", "HttpActionConnector"),
+    "HubSpotActionConnector": ("stackos.actions.hubspot", "HubSpotActionConnector"),
+    "IdeogramImagesActionConnector": (
+        "stackos.actions.ideogram_images",
+        "IdeogramImagesActionConnector",
+    ),
+    "ImapActionConnector": ("stackos.actions.imap", "ImapActionConnector"),
+    "KlingVideoActionConnector": ("stackos.actions.kling_video", "KlingVideoActionConnector"),
+    "LinearActionConnector": ("stackos.actions.linear", "LinearActionConnector"),
+    "MockProviderActionConnector": (
+        "stackos.actions.mock_provider",
+        "MockProviderActionConnector",
+    ),
+    "OpenAIImagesActionConnector": (
+        "stackos.actions.openai_images",
+        "OpenAIImagesActionConnector",
+    ),
+    "PackageActionConnector": ("stackos.actions.package_bridge", "PackageActionConnector"),
+    "ReveImagesActionConnector": ("stackos.actions.reve_images", "ReveImagesActionConnector"),
+    "ShopifyActionConnector": ("stackos.actions.shopify", "ShopifyActionConnector"),
+    "SlackBotActionConnector": ("stackos.actions.slack_bot", "SlackBotActionConnector"),
+    "SmtpActionConnector": ("stackos.actions.smtp", "SmtpActionConnector"),
+    "StripeActionConnector": ("stackos.actions.stripe", "StripeActionConnector"),
+    "TelegramActionConnector": ("stackos.actions.telegram", "TelegramActionConnector"),
+    "TrackboothActionConnector": ("stackos.actions.trackbooth", "TrackboothActionConnector"),
+    "XAIImagineActionConnector": ("stackos.actions.xai_imagine", "XAIImagineActionConnector"),
+}
 
-DEFAULT_ACTION_CONNECTORS.register(PackageActionConnector("apollo"))
-DEFAULT_ACTION_CONNECTORS.register(PackageActionConnector("clay"))
-DEFAULT_ACTION_CONNECTORS.register(PackageActionConnector("cloudflare"))
-DEFAULT_ACTION_CONNECTORS.register(PackageActionConnector("dataforseo"))
-DEFAULT_ACTION_CONNECTORS.register(ElevenLabsActionConnector())
-DEFAULT_ACTION_CONNECTORS.register(PackageActionConnector("firecrawl"))
-DEFAULT_ACTION_CONNECTORS.register(PackageActionConnector("ftp"))
-DEFAULT_ACTION_CONNECTORS.register(PackageActionConnector("ghost"))
-DEFAULT_ACTION_CONNECTORS.register(PackageActionConnector("google-ads"))
-DEFAULT_ACTION_CONNECTORS.register(PackageActionConnector("google-analytics"))
-DEFAULT_ACTION_CONNECTORS.register(PackageActionConnector("google-indexing"))
-DEFAULT_ACTION_CONNECTORS.register(PackageActionConnector("google-search-console"))
-DEFAULT_ACTION_CONNECTORS.register(PackageActionConnector("google-tag-manager"))
-DEFAULT_ACTION_CONNECTORS.register(PackageActionConnector("google-workspace"))
-DEFAULT_ACTION_CONNECTORS.register(PackageActionConnector("jina"))
-DEFAULT_ACTION_CONNECTORS.register(PackageActionConnector("meta-ads"))
-DEFAULT_ACTION_CONNECTORS.register(PackageActionConnector("microsoft-365"))
-DEFAULT_ACTION_CONNECTORS.register(PackageActionConnector("outreach"))
-DEFAULT_ACTION_CONNECTORS.register(PackageActionConnector("pipedrive"))
-DEFAULT_ACTION_CONNECTORS.register(PackageActionConnector("quickbooks-online"))
-DEFAULT_ACTION_CONNECTORS.register(PackageActionConnector("reddit"))
-DEFAULT_ACTION_CONNECTORS.register(PackageActionConnector("aws-s3"))
-DEFAULT_ACTION_CONNECTORS.register(PackageActionConnector("salesforce"))
-DEFAULT_ACTION_CONNECTORS.register(PackageActionConnector("salesloft"))
-DEFAULT_ACTION_CONNECTORS.register(PackageActionConnector("serper"))
-DEFAULT_ACTION_CONNECTORS.register(PackageActionConnector("sitemap"))
-DEFAULT_ACTION_CONNECTORS.register(PackageActionConnector("taboola"))
-DEFAULT_ACTION_CONNECTORS.register(PackageActionConnector("wordpress"))
+_CLASS_CONNECTOR_SPECS: tuple[tuple[str, str, str], ...] = (
+    ("openai-images", "stackos.actions.openai_images", "OpenAIImagesActionConnector"),
+    ("aignc", "stackos.actions.aignc", "AigncActionConnector"),
+    ("alibaba-wan-video", "stackos.actions.alibaba_wan", "AlibabaWanVideoActionConnector"),
+    ("xai-imagine", "stackos.actions.xai_imagine", "XAIImagineActionConnector"),
+    ("reve-images", "stackos.actions.reve_images", "ReveImagesActionConnector"),
+    (
+        "google-gemini-image",
+        "stackos.actions.google_gemini_image",
+        "GoogleGeminiImageActionConnector",
+    ),
+    ("google-veo-video", "stackos.actions.google_veo", "GoogleVeoVideoActionConnector"),
+    ("ideogram-images", "stackos.actions.ideogram_images", "IdeogramImagesActionConnector"),
+    ("kling-video", "stackos.actions.kling_video", "KlingVideoActionConnector"),
+    ("linear", "stackos.actions.linear", "LinearActionConnector"),
+    (
+        "byteplus-seedream-images",
+        "stackos.actions.byteplus_seedream",
+        "BytePlusSeedreamImageActionConnector",
+    ),
+    (
+        "byteplus-seedance-video",
+        "stackos.actions.byteplus_seedance",
+        "BytePlusSeedanceVideoActionConnector",
+    ),
+    ("ahrefs", "stackos.actions.ahrefs", "AhrefsActionConnector"),
+    ("http", "stackos.actions.http", "HttpActionConnector"),
+    ("hubspot", "stackos.actions.hubspot", "HubSpotActionConnector"),
+    ("branding", "stackos.actions.branding", "BrandingActionConnector"),
+    ("telegram", "stackos.actions.telegram", "TelegramActionConnector"),
+    ("trackbooth", "stackos.actions.trackbooth", "TrackboothActionConnector"),
+    ("shopify", "stackos.actions.shopify", "ShopifyActionConnector"),
+    ("slack-bot", "stackos.actions.slack_bot", "SlackBotActionConnector"),
+    ("smtp", "stackos.actions.smtp", "SmtpActionConnector"),
+    ("imap", "stackos.actions.imap", "ImapActionConnector"),
+    ("stripe", "stackos.actions.stripe", "StripeActionConnector"),
+    ("mock-provider", "stackos.actions.mock_provider", "MockProviderActionConnector"),
+    ("elevenlabs", "stackos.actions.elevenlabs", "ElevenLabsActionConnector"),
+)
+
+_PACKAGE_CONNECTOR_KEYS: tuple[str, ...] = (
+    "apollo",
+    "clay",
+    "cloudflare",
+    "dataforseo",
+    "firecrawl",
+    "ftp",
+    "ghost",
+    "google-ads",
+    "google-analytics",
+    "google-indexing",
+    "google-search-console",
+    "google-tag-manager",
+    "google-workspace",
+    "jina",
+    "meta-ads",
+    "microsoft-365",
+    "outreach",
+    "pipedrive",
+    "quickbooks-online",
+    "reddit",
+    "aws-s3",
+    "salesforce",
+    "salesloft",
+    "serper",
+    "sitemap",
+    "taboola",
+    "wordpress",
+)
+
+
+def _instantiate_connector(module_name: str, class_name: str) -> ActionConnector:
+    cls = getattr(import_module(module_name), class_name)
+    connector: ActionConnector = cls()
+    return connector
+
+
+def _instantiate_package_connector(provider_key: str) -> ActionConnector:
+    from stackos.actions.package_bridge import PackageActionConnector
+
+    return PackageActionConnector(provider_key)
+
+
+def _class_connector_factory(module_name: str, class_name: str) -> Callable[[], ActionConnector]:
+    def _build() -> ActionConnector:
+        return _instantiate_connector(module_name, class_name)
+
+    return _build
+
+
+def _package_connector_factory(provider_key: str) -> Callable[[], ActionConnector]:
+    def _build() -> ActionConnector:
+        return _instantiate_package_connector(provider_key)
+
+    return _build
+
+
+def _populate_default_action_connectors(registry: ActionConnectorRegistry) -> None:
+    from stackos_connectors import get_default_client
+
+    for key, mod_name, cls_name in _CLASS_CONNECTOR_SPECS:
+        if key not in registry._connectors and key not in registry._lazy_factories:
+            registry.register_lazy(key, _class_connector_factory(mod_name, cls_name))
+    if (
+        "cfobooth" in get_default_client().registry.connector_metadata
+        and "cfobooth" not in registry._connectors
+        and "cfobooth" not in registry._lazy_factories
+    ):
+        registry.register_lazy(
+            "cfobooth",
+            _class_connector_factory("stackos.actions.cfobooth", "CFOBoothActionConnector"),
+        )
+    for provider_key in _PACKAGE_CONNECTOR_KEYS:
+        if (
+            provider_key not in registry._connectors
+            and provider_key not in registry._lazy_factories
+        ):
+            registry.register_lazy(provider_key, _package_connector_factory(provider_key))
+
+
+DEFAULT_ACTION_CONNECTORS._initializer = _populate_default_action_connectors
+DEFAULT_ACTION_CONNECTORS._initialized = False
+
+
+def __getattr__(name: str) -> Any:
+    spec = _CONNECTOR_EXPORTS.get(name)
+    if spec is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    module_name, attr_name = spec
+    value = getattr(import_module(module_name), attr_name)
+    globals()[name] = value
+    return value
+
 
 __all__ = [
     "ACTION_MANIFEST_SCHEMA_VERSION",

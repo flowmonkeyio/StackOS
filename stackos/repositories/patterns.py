@@ -295,6 +295,9 @@ class PatternRepository:
             # Do not log article content or unbounded validation input at startup.
             raise ValidationError("Invalid packaged pattern bundle") from exc
         result = dict(inserted=0, updated=0, customized=0, deleted=0, collisions=0, concurrent=0)
+        fast_result = self._try_noop_bundle_check(bundle)
+        if fast_result is not None:
+            return fast_result
         try:
             for entry in bundle.entries:
                 self._refresh_entry(entry, bundle.version, result)
@@ -302,6 +305,68 @@ class PatternRepository:
         except Exception:
             self._s.rollback()
             raise
+        return result
+
+    def _try_noop_bundle_check(self, bundle: PatternBundle) -> dict[str, int] | None:
+        """Return summary without per-entry queries or a write commit when nothing can change."""
+        deleted_ids = set(self._s.exec(select(PatternDeletion.bundled_id)).all())
+        bundled_rows = {
+            row.bundled_id: row
+            for row in self._s.exec(
+                select(Pattern).where(col(Pattern.bundled_id).is_not(None))
+            ).all()
+        }
+        custom_keys_titles = list(
+            self._s.exec(
+                select(Pattern.id, Pattern.key, Pattern.title).where(
+                    col(Pattern.bundled_id).is_(None)
+                )
+            ).all()
+        )
+        # Also include keys/titles of other bundled rows for collision checks.
+        all_keys: dict[str, int] = {}
+        all_titles: dict[str, int] = {}
+        for row_id, key, title in custom_keys_titles:
+            if row_id is not None:
+                all_keys[key] = row_id
+                all_titles[title] = row_id
+        for row in bundled_rows.values():
+            if row.id is not None:
+                all_keys[row.key] = row.id
+                all_titles[row.title] = row.id
+
+        result = dict(inserted=0, updated=0, customized=0, deleted=0, collisions=0, concurrent=0)
+        for entry in bundle.entries:
+            if entry.bundled_id in deleted_ids:
+                result["deleted"] += 1
+                continue
+            matched_row = bundled_rows.get(entry.bundled_id)
+            key_owner = all_keys.get(entry.key)
+            title_owner = all_titles.get(entry.title)
+            row_id = matched_row.id if matched_row is not None else None
+            if (key_owner is not None and key_owner != row_id) or (
+                title_owner is not None and title_owner != row_id
+            ):
+                result["collisions"] += 1
+                continue
+            if matched_row is None:
+                return None
+            current_hash = _content_hash(
+                title=matched_row.title,
+                summary=matched_row.summary,
+                tags=matched_row.tags_json,
+                body=matched_row.body,
+            )
+            if current_hash != matched_row.bundled_base_hash:
+                result["customized"] += 1
+                continue
+            content = entry.model_dump(exclude={"bundled_id", "key"})
+            digest = _content_hash(**content)
+            if (
+                digest != matched_row.bundled_base_hash
+                or bundle.version != matched_row.bundled_version
+            ):
+                return None
         return result
 
     def _refresh_entry(self, entry: BundledPattern, version: str, result: dict[str, int]) -> None:

@@ -526,6 +526,11 @@ class ActionAuditMixin:
         the generic background reconciler must not finalize the parent first.
         """
         self.reconcile_durable_action_jobs()
+        has_running = self._s.exec(
+            select(ActionCall.id).where(ActionCall.status == ActionCallStatus.RUNNING).limit(1)
+        ).first()
+        if has_running is None:
+            return 0
         durable_action_call_ids = select(DurableActionJob.action_call_id)
         result = self._s.execute(
             update(ActionCall)

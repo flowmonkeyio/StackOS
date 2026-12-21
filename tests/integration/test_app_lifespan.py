@@ -277,3 +277,166 @@ async def test_startup_preserves_queued_delivery_until_telegram_restore_finishes
         stop.set()
         await asyncio.wait_for(task, timeout=5)
         queue_engine.dispose()
+
+
+def test_cli_and_daemon_startup_defer_heavy_manifests_and_connectors(tmp_path) -> None:
+    """CLI and daemon boot must not eagerly load builtin code manifests or vendor connectors."""
+    import json
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    probe = """
+import asyncio, json, os, sys
+from pathlib import Path
+from httpx import ASGITransport, AsyncClient
+
+import stackos.cli
+from stackos.operations.maintenance import runtime_identity
+identity = runtime_identity()
+after_cli = set(sys.modules)
+
+from stackos.config import Settings
+from stackos.server import create_app
+
+settings = Settings(
+    data_dir=Path(os.environ["STACKOS_DATA_DIR"]),
+    state_dir=Path(os.environ["STACKOS_STATE_DIR"]),
+)
+app = create_app(settings)
+
+async def check():
+    async with app.router.lifespan_context(app):
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://127.0.0.1:5180") as client:
+            resp = await client.get("/api/v1/health")
+            assert resp.status_code == 200, resp.text
+            assert resp.json()["db_status"] == "ok"
+        return set(sys.modules)
+
+after_boot = asyncio.run(check())
+
+from stackos.actions import DEFAULT_ACTION_CONNECTORS
+from stackos.integrations import integration_class_for
+from stackos.plugins import BUILTIN_PLUGIN_MANIFESTS
+
+assert len(BUILTIN_PLUGIN_MANIFESTS) >= 8
+assert DEFAULT_ACTION_CONNECTORS.get("mock-provider").key == "mock-provider"
+assert integration_class_for("serper") is not None
+
+print(json.dumps({
+    "identity": identity,
+    "cli_forbidden": sorted(
+        m for m in (
+            "boto3",
+            "stackos_connectors",
+            "stackos.plugins._builtin_code_manifests",
+            "stackos.mcp.bridge.proxy",
+            "stackos.repositories.tracker.repository",
+        )
+        if m in after_cli
+    ),
+    "boot_forbidden": sorted(
+        m for m in (
+            "boto3",
+            "stackos.plugins._builtin_code_manifests",
+            "stackos.actions.openai_images",
+            "stackos.actions.telegram",
+        )
+        if m in after_boot
+    ),
+}))
+"""
+    repo_root = Path(__file__).resolve().parents[2]
+    env = {
+        **os.environ,
+        "PYTHONPATH": str(repo_root),
+        "STACKOS_DATA_DIR": str(tmp_path / "data"),
+        "STACKOS_STATE_DIR": str(tmp_path / "state"),
+    }
+    proc = subprocess.run(
+        [sys.executable, "-P", "-B", "-c", probe],
+        cwd=str(repo_root),
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=30,
+    )
+    payload = json.loads(proc.stdout.strip().splitlines()[-1])
+    assert payload["identity"]
+    assert payload["cli_forbidden"] == []
+    assert payload["boot_forbidden"] == []
+
+
+def test_lifespan_fast_paths_preserve_migration_pattern_and_action_recovery(
+    tmp_path,
+) -> None:
+    """Fast-path checks must skip redundant work while preserving real recovery and updates."""
+    from sqlmodel import col, select
+
+    from stackos.actions import ActionRepository
+    from stackos.db.connection import make_engine
+    from stackos.db.migrate import upgrade_to_head
+    from stackos.db.models import ActionCall, ActionCallStatus, Pattern, Project
+    from stackos.install import bundled_patterns_source
+    from stackos.repositories.patterns import PatternRepository
+
+    settings = Settings(data_dir=tmp_path / "data", state_dir=tmp_path / "state")
+    first_mig = upgrade_to_head(settings)
+    assert first_mig.already_at_head is False
+    second_mig = upgrade_to_head(settings)
+    assert second_mig.already_at_head is True
+
+    raw_bundle = bundled_patterns_source().read_text(encoding="utf-8")
+    engine = make_engine(settings.db_path)
+    try:
+        with Session(engine) as session:
+            first_refresh = PatternRepository(session).refresh_bundle(raw_bundle)
+            assert first_refresh["inserted"] > 0
+            second_refresh = PatternRepository(session).refresh_bundle(raw_bundle)
+            assert second_refresh["inserted"] == 0
+            assert second_refresh["updated"] == 0
+
+            first_pattern = session.exec(
+                select(Pattern).where(col(Pattern.bundled_id).is_not(None))
+            ).first()
+            assert first_pattern is not None
+            first_pattern.body = first_pattern.body + "\n\nLocal customization."
+            session.add(first_pattern)
+            session.commit()
+
+            third_refresh = PatternRepository(session).refresh_bundle(raw_bundle)
+            assert third_refresh["customized"] == 1
+            assert third_refresh["updated"] == 0
+
+            assert ActionRepository(session).reconcile_running_calls() == 0
+
+            proj = Project(
+                slug="orphan-check",
+                name="Orphan Check",
+                domain="orphan.example.test",
+                locale="en-US",
+            )
+            session.add(proj)
+            session.flush()
+            assert proj.id is not None
+            call = ActionCall(
+                project_id=proj.id,
+                plugin_slug="utils",
+                action_key="utils.sitemap.fetch",
+                operation="fetch",
+                status=ActionCallStatus.RUNNING,
+            )
+            session.add(call)
+            session.commit()
+            call_id = call.id
+
+            assert ActionRepository(session).reconcile_running_calls() == 1
+            recovered = session.get(ActionCall, call_id)
+            assert recovered is not None
+            assert recovered.status == ActionCallStatus.FAILED
+            assert recovered.error == "daemon-restart-orphan"
+    finally:
+        engine.dispose()

@@ -357,7 +357,12 @@ def register(home: Path, *, server_name: str = MCP_SERVER_NAME) -> HostMcpResult
             managed=True,
             repair=REPAIR,
         )
-    return inspect(home, server_name=server_name)
+    refreshed = _inspect_assets(home, read_json_object(path), server_name=server_name)
+    return replace(
+        refreshed,
+        _cli=current._cli,
+        _execution_basis=current._execution_basis,
+    )
 
 
 def remove(home: Path, *, server_name: str = MCP_SERVER_NAME) -> HostMcpResult:

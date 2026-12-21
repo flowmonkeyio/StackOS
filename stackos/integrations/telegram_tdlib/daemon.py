@@ -1,13 +1,9 @@
 """Daemon composition for the managed Account sessions and shared ingress owner."""
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy.engine import Engine
 from sqlmodel import Session, select
-from stackos_connectors.connectors.telegram.tdlib.native import (
-    TelegramTdlibClient,
-    safe_request_error_details,
-)
 
 from stackos.actions import ActionRepository
 from stackos.auth_providers import AuthRepository
@@ -21,13 +17,18 @@ from stackos.integrations.telegram_tdlib.sessions import TelegramTdlibSessionReg
 from stackos.integrations.telegram_tdlib.updates import process_telegram_update
 from stackos.logging import get_logger
 
+if TYPE_CHECKING:
+    from stackos_connectors.connectors.telegram.tdlib.native import TelegramTdlibClient
+
 
 def build_telegram_runtime(engine: Engine, settings: Settings) -> TelegramTdlibService:
     # Load lazily: an optional provider must not prevent unrelated daemon work.
     # Once requested, both bot and user clients use this one verified ABI.
     abi = None
 
-    def client_factory() -> TelegramTdlibClient:
+    def client_factory() -> "TelegramTdlibClient":
+        from stackos_connectors.connectors.telegram.tdlib.native import TelegramTdlibClient
+
         nonlocal abi
         if abi is None:
             _, abi = load_managed_tdlib(runtime_root=tdlib_runtime_root(settings.data_dir))
@@ -131,6 +132,10 @@ async def restore_telegram_accounts(
                     settings=settings,
                 )
         except Exception as exc:
+            from stackos_connectors.connectors.telegram.tdlib.native import (
+                safe_request_error_details,
+            )
+
             # Native payloads and setup answers must never enter daemon logs.
             get_logger(__name__).warning(
                 "telegram.account.restore_failed",

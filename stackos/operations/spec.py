@@ -11,15 +11,17 @@ from collections.abc import Awaitable, Callable
 from copy import deepcopy
 from dataclasses import dataclass, field
 from functools import lru_cache
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, Field, TypeAdapter
 
-from stackos.mcp.context import MCPContext
 from stackos.mcp.contract import MCPInput, verb_is_mutating
-from stackos.mcp.streaming import ProgressEmitter
 
-OperationHandler = Callable[[Any, MCPContext, ProgressEmitter], Awaitable[Any]]
+if TYPE_CHECKING:
+    from stackos.mcp.context import MCPContext
+    from stackos.mcp.streaming import ProgressEmitter
+
+OperationHandler = Callable[[Any, "MCPContext", "ProgressEmitter"], Awaitable[Any]]
 ResponseMode = Literal["compact", "raw", "ack"]
 
 _RAW_ONLY_RESPONSE_OPERATIONS = frozenset(
@@ -142,6 +144,16 @@ class OperationSpec:
         if self.response_policy is not None:
             return self.response_policy
         return _default_response_policy(self)
+
+    def response_policy_json(self) -> dict[str, Any]:
+        policy = self.effective_response_policy
+        return {
+            "default_mode": policy.default_mode,
+            "allowed_modes": list(policy.allowed_modes),
+            "ack_safe": policy.ack_safe,
+            "raw_only_reason": policy.raw_only_reason,
+            "compact_notes": list(policy.compact_notes),
+        }
 
     def summary_out(self) -> OperationSummaryOut:
         return OperationSummaryOut(

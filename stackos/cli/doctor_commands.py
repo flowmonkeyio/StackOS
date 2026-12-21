@@ -5,32 +5,53 @@ from __future__ import annotations
 import hashlib
 import json
 import stat
+import sys
 from collections import Counter
+from importlib import import_module
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
 import typer
 
 from stackos import __milestone__, __version__
-from stackos.browser.distribution import (
-    BROWSER_RUNTIME_REPAIR,
-    chromium_executable_path,
-    driver_ready,
-    verify_browser_runtime,
-)
-from stackos.browser.runtime import BROWSER_PROVIDER
 from stackos.config import Settings, get_settings, get_state_dir
-from stackos.install import _codex_mcp_line_is_bridge as _install_codex_mcp_line_is_bridge
-from stackos.install import desktop_provisions_browser
-from stackos.integrations.telegram_tdlib.runtime import (
-    TelegramTdlibRuntimeError,
-    tdlib_runtime_root,
-    verify_tdlib_runtime,
-)
 
 from . import daemon_processes, launchd
 from .app import _exit, app
 from .paths import _doctor_home
+
+_LAZY_EXPORTS: dict[str, tuple[str, str]] = {
+    "BROWSER_PROVIDER": ("stackos.browser.runtime", "BROWSER_PROVIDER"),
+    "BROWSER_RUNTIME_REPAIR": ("stackos.browser.distribution", "BROWSER_RUNTIME_REPAIR"),
+    "TelegramTdlibRuntimeError": (
+        "stackos.integrations.telegram_tdlib.runtime",
+        "TelegramTdlibRuntimeError",
+    ),
+    "_install_codex_mcp_line_is_bridge": ("stackos.install", "_codex_mcp_line_is_bridge"),
+    "chromium_executable_path": ("stackos.browser.distribution", "chromium_executable_path"),
+    "desktop_provisions_browser": ("stackos.install", "desktop_provisions_browser"),
+    "driver_ready": ("stackos.browser.distribution", "driver_ready"),
+    "tdlib_runtime_root": ("stackos.integrations.telegram_tdlib.runtime", "tdlib_runtime_root"),
+    "verify_browser_runtime": ("stackos.browser.distribution", "verify_browser_runtime"),
+    "verify_tdlib_runtime": (
+        "stackos.integrations.telegram_tdlib.runtime",
+        "verify_tdlib_runtime",
+    ),
+}
+
+
+def __getattr__(name: str) -> Any:
+    try:
+        module_name, attr_name = _LAZY_EXPORTS[name]
+    except KeyError as exc:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}") from exc
+    value = getattr(import_module(module_name), attr_name)
+    globals()[name] = value
+    return value
+
+
+def _sym(name: str) -> Any:
+    return getattr(sys.modules[__name__], name)
 
 
 def _file_mode_or_none(path: Path) -> int | None:
@@ -175,22 +196,25 @@ def _check_scheduler_jobs(settings: Settings) -> tuple[bool, int]:
 
 def _check_browser_runtime() -> tuple[bool, dict[str, object]]:
     """Return Chromium readiness without paths or upstream state."""
-    path = chromium_executable_path()
-    ok, runtime_reason = verify_browser_runtime()
+    path = _sym("chromium_executable_path")()
+    ok, runtime_reason = _sym("verify_browser_runtime")()
     return ok, {
-        "provider": BROWSER_PROVIDER,
-        "package_installed": driver_ready(),
+        "provider": _sym("BROWSER_PROVIDER"),
+        "package_installed": _sym("driver_ready")(),
         "browser_downloaded": ok,
         "browser_path_present": bool(path),
-        "repair": None if ok else f"{runtime_reason} {BROWSER_RUNTIME_REPAIR}",
+        "repair": None if ok else f"{runtime_reason} {_sym('BROWSER_RUNTIME_REPAIR')}",
     }
 
 
 def _check_telegram_tdlib_runtime(settings: Settings) -> tuple[bool, dict[str, object]]:
     """Return optional managed TDLib readiness without native paths or secrets."""
+    runtime_error_cls = _sym("TelegramTdlibRuntimeError")
     try:
-        runtime = verify_tdlib_runtime(runtime_root=tdlib_runtime_root(settings.data_dir))
-    except TelegramTdlibRuntimeError as exc:
+        runtime = _sym("verify_tdlib_runtime")(
+            runtime_root=_sym("tdlib_runtime_root")(settings.data_dir)
+        )
+    except runtime_error_cls as exc:
         return False, {
             "provider": "telegram",
             "runtime": "tdlib",
@@ -433,7 +457,7 @@ def _check_installed_assets(home: Path) -> tuple[dict[str, bool], dict[str, obje
 
 
 def _codex_mcp_line_is_bridge(line: str) -> bool:
-    return _install_codex_mcp_line_is_bridge(line)
+    return bool(_sym("_install_codex_mcp_line_is_bridge")(line))
 
 
 def _redact_secretish_mcp_text(value: str) -> str:
@@ -731,7 +755,13 @@ def _run_doctor(*, json_output: bool = False, installation: bool = False) -> Non
     home = _doctor_home()
     browser_launcher_ok, browser_launcher_info = _check_browser_launcher(home, settings)
     install_checks, install_info = _check_installed_assets(home)
-    mcp_registration_ready, mcp_host_infos = _check_mcp_hosts(home)
+    if installation:
+        try:
+            mcp_registration_ready, mcp_host_infos = _check_mcp_hosts(home, include_models=False)
+        except TypeError:
+            mcp_registration_ready, mcp_host_infos = _check_mcp_hosts(home)
+    else:
+        mcp_registration_ready, mcp_host_infos = _check_mcp_hosts(home)
     mcp_host_by_key = {str(info["host_key"]): info for info in mcp_host_infos}
     codex_mcp_info = mcp_host_by_key.get("codex", {"available": False})
     claude_mcp_info = mcp_host_by_key.get("claude-code", {"available": False})
@@ -815,7 +845,7 @@ def _run_doctor(*, json_output: bool = False, installation: bool = False) -> Non
     installation_code = exit_code(
         bool(mcp_host_infos)
         and all(host.get("installation_ok") is True for host in mcp_host_infos),
-        browser_required=not desktop_provisions_browser(),
+        browser_required=not _sym("desktop_provisions_browser")(),
     )
 
     if json_output:
