@@ -1143,3 +1143,170 @@ def test_cli_restart_launchd_diagnostics_and_fenced_upgrade_guidance(
     else:
         assert "state=running, pid=84059, runs=1" in result.stderr
     assert "stackos finish-upgrade --upgrade-id upgrade-fenced-123" in result.stderr
+
+
+def test_start_and_upgrade_postflight_accept_750ms_healthy_daemon(
+    sandbox: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Audit P2-1 & P2-2: 750ms health responses must pass `start` and `finish-upgrade`."""
+    import urllib.request
+
+    observed_timeouts: list[float] = []
+
+    class _Slow750MsHealthResponse:
+        status = 200
+
+        def read(self, _n: int = -1) -> bytes:
+            return (
+                b'{"db_status":"ok","scheduler_running":true,"version":"3.0.5","milestone":"M10"}'
+            )
+
+        def __enter__(self) -> _Slow750MsHealthResponse:
+            return self
+
+        def __exit__(self, *_exc: object) -> None:
+            return None
+
+    def fake_urlopen(req: object, timeout: float = 0.25) -> _Slow750MsHealthResponse:
+        observed_timeouts.append(timeout)
+        if timeout < 0.75:
+            raise TimeoutError("simulated 750ms health response exceeded short probe timeout")
+        return _Slow750MsHealthResponse()
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(daemon_processes, "_discover_daemon_processes", lambda *_a: ([4242], []))
+
+    start_res = CliRunner().invoke(app, ["start", "--timeout", "5"])
+    assert start_res.exit_code == 0, start_res.output
+    assert "daemon already running" in start_res.stdout
+
+    # Managed-upgrade postflight calls _daemon_health_ok(host, port) without kwargs.
+    monkeypatch.setattr(upgrade_cli, "runtime_identity", lambda: "3.0.5:test", raising=False)
+    import stackos.operations.maintenance as maint_mod
+
+    monkeypatch.setattr(maint_mod, "runtime_identity", lambda: "3.0.5:test")
+    monkeypatch.setattr(upgrade_cli, "run_target_doctor", lambda _s: "/tmp/doctor-receipt.json")
+
+    def fake_call(_settings: Settings, name: str, _args: dict | None = None, **_kw: object) -> dict:
+        if name == "upgradeStatus":
+            return {
+                "upgrade_id": "upgrade-750ms",
+                "status": "quiesced",
+                "revision": 1,
+                "target_identity": "3.0.5:test",
+                "runtime": {
+                    "running_identity": "3.0.5:test",
+                    "daemon_generation": "gen-1",
+                },
+            }
+        assert name == "finishUpgrade"
+        return {"data": {"upgrade_id": "upgrade-750ms", "status": "continued", "fenced": False}}
+
+    monkeypatch.setattr(upgrade_cli, "_call", fake_call)
+    finished = upgrade_cli.finish_pending_upgrade(Settings(), upgrade_id="upgrade-750ms")
+    assert finished is not None and finished["status"] == "continued"
+    assert all(t >= 1.5 for t in observed_timeouts)
+
+
+def test_probe_daemon_health_brackets_ipv6_and_rejects_unreachable_db(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import urllib.request
+
+    seen_urls: list[str] = []
+
+    class _UnreachableDbResponse:
+        status = 200
+
+        def read(self, _n: int = -1) -> bytes:
+            return b'{"db_status":"unreachable"}'
+
+        def __enter__(self) -> _UnreachableDbResponse:
+            return self
+
+        def __exit__(self, *_exc: object) -> None:
+            return None
+
+    def fake_urlopen(req: urllib.request.Request, timeout: float = 2.0) -> _UnreachableDbResponse:
+        seen_urls.append(req.full_url)
+        return _UnreachableDbResponse()
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    outcome = daemon_processes._probe_daemon_health("::1", 5180)
+    assert seen_urls == ["http://[::1]:5180/api/v1/health"]
+    assert outcome.ok is False
+    assert outcome.category == "http_status"
+
+
+def test_restart_omits_prior_exit_code_while_running_and_bounds_blocking_launchctl(
+    sandbox: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Audit P2-3 & P2-4: running daemon omits prior exit code; blocking launchctl is bounded."""
+    import subprocess as std_subprocess
+    import time as real_time
+
+    _write_launchd_plist(sandbox, Settings())
+    monkeypatch.setattr(upgrade_cli, "prepare_for_upgrade", lambda *_a, **_k: None)
+    monkeypatch.setattr(launchd_cli, "_launchd_loaded", lambda: (False, "not loaded"))
+    monkeypatch.setattr(launchd_cli, "_launchd_bootstrap", lambda _p: (True, "launchd job loaded"))
+    monkeypatch.setattr(daemon_processes, "_discover_daemon_processes", lambda *_a: ([], []))
+    monkeypatch.setattr(daemon_processes, "_tcp_can_connect", lambda *_a, **_k: False)
+    monkeypatch.setattr(
+        daemon_processes,
+        "_probe_daemon_health",
+        lambda *_a, **_k: daemon_processes._HealthProbeOutcome(
+            ok=False,
+            category="port_unreachable",
+        ),
+    )
+
+    # Part A (P2-3): replacement is running, but launchd retains last_exit_code=1 from an older run.
+    orig_runtime_summary = launchd_cli._launchd_runtime_summary
+    monkeypatch.setattr(
+        launchd_cli,
+        "_launchd_runtime_summary",
+        lambda *_a, **_k: {
+            "loaded": True,
+            "state": "running",
+            "pid": 91234,
+            "runs": 2,
+            "last_exit_code": "1",
+        },
+    )
+    running_res = CliRunner().invoke(app, ["restart", "--timeout", "0.3"])
+    assert running_res.exit_code == 1
+    assert "did not become ready" in running_res.stderr
+    assert "exited before becoming ready" not in running_res.stderr
+    assert "state=running, pid=91234, runs=2" in running_res.stderr
+    assert "last_exit_code=" not in running_res.stderr
+
+    # Part B (P2-4): restore real _launchd_runtime_summary/_launchd_loaded; simulate wedged print.
+    monkeypatch.setattr(launchd_cli, "_launchd_runtime_summary", orig_runtime_summary)
+    monkeypatch.setattr(launchd_cli, "_launchd_loaded", launchd_cli._DEFAULT_LAUNCHD_LOADED)
+    monkeypatch.setattr(launchd_cli.shutil, "which", lambda _cmd: "/bin/launchctl")
+
+    call_count = 0
+
+    def slow_subprocess_run(cmd: list[str], *args: object, **kwargs: object) -> object:
+        nonlocal call_count
+        if len(cmd) >= 2 and cmd[1] == "print":
+            call_count += 1
+            if call_count == 1:
+                # Initial restart _launchd_loaded() check before bootstrap
+                return std_subprocess.CompletedProcess(cmd, 1, "", "not loaded")
+            req_timeout = float(kwargs.get("timeout", 10.0))  # type: ignore[arg-type]
+            real_time.sleep(min(req_timeout, 2.0))
+            raise std_subprocess.TimeoutExpired(cmd=cmd, timeout=req_timeout)
+        return std_subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(launchd_cli.subprocess, "run", slow_subprocess_run)
+
+    t0 = real_time.monotonic()
+    wedged_res = CliRunner().invoke(app, ["restart", "--timeout", "1.2"])
+    elapsed = real_time.monotonic() - t0
+    assert wedged_res.exit_code == 1
+    assert "did not become ready" in wedged_res.stderr
+    assert elapsed < 1.8, f"wedged launchctl stretched 1.2s deadline to {elapsed:.2f}s"
+    assert call_count == 2, "wedged launchctl print must be tripped once, not retried on every poll"

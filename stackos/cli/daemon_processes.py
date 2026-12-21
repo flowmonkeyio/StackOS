@@ -79,17 +79,40 @@ def _is_loopback_host(host: str) -> bool:
         return False
 
 
-def _probe_daemon_health(host: str, port: int, *, timeout: float = 0.5) -> _HealthProbeOutcome:
+def _probe_daemon_health(
+    host: str,
+    port: int,
+    *,
+    timeout: float = _MAX_PROBE_TIMEOUT_SECONDS,
+) -> _HealthProbeOutcome:
     """Probe the unauthenticated health endpoint and classify failure mode."""
+    import json
     from urllib.error import HTTPError, URLError
     from urllib.request import Request, urlopen
 
     t0 = time.monotonic()
-    request = Request(f"http://{host}:{port}/api/v1/health", method="GET")
+    url_host = f"[{host}]" if ":" in host and not host.startswith("[") else host
+    request = Request(f"http://{url_host}:{port}/api/v1/health", method="GET")
     try:
         with urlopen(request, timeout=timeout) as response:
+            raw_body = b""
+            reader = getattr(response, "read", None)
+            if callable(reader):
+                raw_body = reader(4096)
             dt = round((time.monotonic() - t0) * 1000, 2)
             if 200 <= response.status < 300:
+                if raw_body:
+                    try:
+                        parsed = json.loads(raw_body.decode("utf-8"))
+                    except (UnicodeDecodeError, ValueError):
+                        parsed = None
+                    if isinstance(parsed, dict) and parsed.get("db_status") == "unreachable":
+                        return _HealthProbeOutcome(
+                            ok=False,
+                            category="http_status",
+                            status_code=503,
+                            duration_ms=dt,
+                        )
                 return _HealthProbeOutcome(
                     ok=True,
                     category="ok",
@@ -138,7 +161,12 @@ def _probe_daemon_health(host: str, port: int, *, timeout: float = 0.5) -> _Heal
         return _HealthProbeOutcome(ok=False, category="probe_error", duration_ms=dt)
 
 
-def _daemon_health_ok(host: str, port: int, *, timeout: float = 0.5) -> bool:
+def _daemon_health_ok(
+    host: str,
+    port: int,
+    *,
+    timeout: float = _MAX_PROBE_TIMEOUT_SECONDS,
+) -> bool:
     """Return True iff the daemon's unauthenticated health endpoint is ready."""
     return _probe_daemon_health(host, port, timeout=timeout).ok
 
@@ -200,9 +228,12 @@ def _wait_for_daemon_with_diagnostics(
 
     while True:
         remaining = deadline - time.monotonic()
-        probe_timeout = min(
-            _MAX_PROBE_TIMEOUT_SECONDS,
-            max(_MIN_PROBE_TIMEOUT_SECONDS, remaining),
+        if attempts > 0 and remaining <= 0:
+            break
+        probe_timeout = (
+            min(_MAX_PROBE_TIMEOUT_SECONDS, max(0.05, remaining))
+            if remaining > 0
+            else _MIN_PROBE_TIMEOUT_SECONDS
         )
         attempts += 1
         last = _run_probe(probe_timeout)
@@ -215,8 +246,14 @@ def _wait_for_daemon_with_diagnostics(
                 last_status_code=last.status_code,
                 last_probe_ms=last.duration_ms,
             )
+        if time.monotonic() >= deadline:
+            break
         if abort_check is not None and (reason := abort_check()):
-            final_check = _run_probe(_MIN_PROBE_TIMEOUT_SECONDS)
+            final_rem = deadline - time.monotonic()
+            final_timeout = (
+                min(_MIN_PROBE_TIMEOUT_SECONDS, max(0.05, final_rem)) if final_rem > 0 else 0.05
+            )
+            final_check = _run_probe(final_timeout)
             if final_check.ok:
                 return _WaitReadinessOutcome(
                     ok=True,
@@ -329,16 +366,15 @@ def _spawn_detached_daemon(
 
 
 def _write_pid_file(path: Path, pid: int) -> None:
-    path.write_text(f"{pid}\n", encoding="utf-8")
+    from stackos.serve_runner import write_pid_file
+
+    write_pid_file(path, pid)
 
 
 def _remove_pid_file(path: Path, pid: int) -> None:
-    try:
-        current = int(path.read_text(encoding="utf-8").strip())
-    except (FileNotFoundError, ValueError):
-        return
-    if current == pid:
-        path.unlink(missing_ok=True)
+    from stackos.serve_runner import remove_pid_file
+
+    remove_pid_file(path, pid)
 
 
 def _read_pid_file(path: Path) -> int | None:

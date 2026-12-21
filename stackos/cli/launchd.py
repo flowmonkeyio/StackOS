@@ -50,7 +50,7 @@ def _launchd_service() -> str:
     return f"{_launchd_domain()}/{_LAUNCHD_LABEL}"
 
 
-def _launchctl(args: list[str]) -> tuple[bool, str]:
+def _launchctl(args: list[str], *, timeout: float = 10.0) -> tuple[bool, str]:
     launchctl = shutil.which("launchctl")
     if launchctl is None:
         return False, "launchctl is not on PATH; launchd autostart requires macOS."
@@ -59,13 +59,16 @@ def _launchctl(args: list[str]) -> tuple[bool, str]:
             [launchctl, *args],
             capture_output=True,
             text=True,
-            timeout=10,
+            timeout=max(0.05, timeout),
             check=False,
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         return False, str(exc)
     output = (result.stderr or result.stdout).strip()
     return result.returncode == 0, output
+
+
+_DEFAULT_LAUNCHCTL = _launchctl
 
 
 def _launchd_loaded() -> tuple[bool, str]:
@@ -76,6 +79,9 @@ def _launchd_loaded() -> tuple[bool, str]:
     return _launchctl(["print", service])
 
 
+_DEFAULT_LAUNCHD_LOADED = _launchd_loaded
+
+
 _LAUNCHD_STATE_RE = re.compile(r"^\s*state = ([A-Za-z0-9_ -]+?)\s*$")
 _LAUNCHD_PID_RE = re.compile(r"^\s*pid = (\d+)\s*$")
 _LAUNCHD_RUNS_RE = re.compile(r"^\s*runs = (\d+)\s*$")
@@ -84,17 +90,32 @@ _LAUNCHD_EXIT_RE = re.compile(r"^\s*last exit code = ([A-Za-z0-9_:() -]+?)\s*$")
 
 def _launchd_runtime_summary(
     raw_output: str | None = None,
+    *,
+    timeout: float = 1.5,
 ) -> dict[str, bool | int | str | None]:
     """Extract only sanitized runtime fields (state, pid, runs, last_exit_code)."""
     if raw_output is None:
-        loaded, message = _launchd_loaded()
+        if _launchd_loaded is not _DEFAULT_LAUNCHD_LOADED:
+            loaded, message = _launchd_loaded()
+        else:
+            try:
+                service = _launchd_service()
+            except RuntimeError as exc:
+                loaded, message = False, str(exc)
+            else:
+                if _launchctl is not _DEFAULT_LAUNCHCTL:
+                    loaded, message = _launchctl(["print", service])
+                else:
+                    loaded, message = _launchctl(["print", service], timeout=timeout)
         if not loaded:
+            timed_out = "timed out" in message.lower()
             return {
                 "loaded": False,
                 "state": None,
                 "pid": None,
                 "runs": None,
                 "last_exit_code": None,
+                **({"timed_out": True} if timed_out else {}),
             }
         raw_output = message
 

@@ -246,7 +246,15 @@ def start(
         )
         raise typer.Exit(code=1)
 
-    if daemon_processes._daemon_health_ok(daemon_host, daemon_port, timeout=0.25):
+    existing_probe_timeout = min(
+        daemon_processes._MAX_PROBE_TIMEOUT_SECONDS,
+        max(daemon_processes._MIN_PROBE_TIMEOUT_SECONDS, timeout),
+    )
+    if daemon_processes._daemon_health_ok(
+        daemon_host,
+        daemon_port,
+        timeout=existing_probe_timeout,
+    ):
         typer.echo(f"start: daemon already running; url=http://{daemon_host}:{daemon_port}")
         return
 
@@ -491,13 +499,23 @@ def restart(
             raise typer.Exit(code=1)
 
         probe_checks = 0
+        readiness_deadline = time.monotonic() + max(0.0, timeout)
+        launchctl_timed_out = False
+        last_observed_summary: dict[str, bool | int | str | None] | None = None
 
         def _check_launchd_early_exit() -> str | None:
-            nonlocal probe_checks
+            nonlocal probe_checks, launchctl_timed_out, last_observed_summary
             probe_checks += 1
-            if probe_checks < 2 or probe_checks % 2 != 0:
+            if launchctl_timed_out or probe_checks < 2 or probe_checks % 2 != 0:
                 return None
-            summary = launchd._launchd_runtime_summary()
+            rem = readiness_deadline - time.monotonic()
+            if rem <= 0.15:
+                return None
+            summary = launchd._launchd_runtime_summary(timeout=min(0.75, rem))
+            if summary.get("timed_out") is True:
+                launchctl_timed_out = True
+                return None
+            last_observed_summary = summary
             if not summary.get("loaded"):
                 return None
             state = summary.get("state")
@@ -506,7 +524,11 @@ def restart(
             if (
                 state != "running"
                 and last_exit not in (None, "0", "(never exited)")
-                and not daemon_processes._tcp_can_connect(daemon_host, daemon_port, timeout=0.1)
+                and not daemon_processes._tcp_can_connect(
+                    daemon_host,
+                    daemon_port,
+                    timeout=min(0.1, max(0.05, readiness_deadline - time.monotonic())),
+                )
             ):
                 return (
                     f"launchd job exited before readiness (state={state or 'exited'}, "
@@ -514,10 +536,11 @@ def restart(
                 )
             return None
 
+        remaining_wait = max(0.0, readiness_deadline - time.monotonic())
         outcome = daemon_processes._wait_for_daemon_with_diagnostics(
             daemon_host,
             daemon_port,
-            timeout=timeout,
+            timeout=remaining_wait,
             abort_check=_check_launchd_early_exit,
         )
         if not outcome.ok:
@@ -528,7 +551,12 @@ def restart(
                     err=True,
                 )
             else:
-                summary = launchd._launchd_runtime_summary()
+                if launchctl_timed_out:
+                    summary = last_observed_summary or {"loaded": False}
+                else:
+                    summary = launchd._launchd_runtime_summary(timeout=0.5)
+                    if summary.get("timed_out") is True and last_observed_summary is not None:
+                        summary = last_observed_summary
                 if (
                     summary.get("loaded")
                     and summary.get("state") != "running"
@@ -550,7 +578,12 @@ def restart(
                     )
                     ld_parts: list[str] = []
                     if summary.get("loaded"):
-                        for key in ("state", "pid", "runs", "last_exit_code"):
+                        summary_keys: tuple[str, ...] = (
+                            ("state", "pid", "runs")
+                            if summary.get("state") == "running"
+                            else ("state", "pid", "runs", "last_exit_code")
+                        )
+                        for key in summary_keys:
                             val = summary.get(key)
                             if val is not None:
                                 ld_parts.append(f"{key}={val}")
