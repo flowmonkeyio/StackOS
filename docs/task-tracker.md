@@ -1291,6 +1291,31 @@ step IDs identify the parent phase, whose owner claims and records the step.
 `tracker.verify` reports unmet dependencies, blockers and missing criteria
 with the corresponding repair. It does not grant completion authority.
 
+Resolve a ticket's explicit blocker in a separate update before completion.
+Both preview and apply reject completion while the blocker remains.
+
+For an implementation child attached to the `verify-delivery` step of
+`engineering.tracked-delivery`, create the ticket open. The automatic runner
+supplies its validated delivery and review outcomes internally. Copying these
+fields into a public patch cannot authorize completion.
+
+For terminal-managed work, main records the current `context_json.review_basis`
+before acceptance. Include nonblank `author`, `candidate_revision` and
+`contract_revision`. Preserve other context fields. Record the independent
+reviewer's actual return in `completion_evidence_json.independent_review` with
+the ticket's `ticket_key`, an exact copy of the current basis under `basis`,
+a distinct `reviewer`, `decision` set to `approved` and one entry in `checks`
+for each definition of done, in order. Each entry carries the exact criterion
+text in `criterion`, `status` set to `passed`, `executed` set to true, the
+`environment` and nonempty `evidence_refs`. Superseded checks cannot count.
+Update the basis when the candidate or contract changes. Reopening a completed
+child retires its manual review from current evidence.
+
+These checks validate the submitted record. Main remains responsible for
+confirming who reviewed the work, inspecting the evidence and reconciling
+the basis with the actual candidate. Integrated verification still requires
+the workflow's separate accepted contract and verification summary.
+
 For a generated mirror, the packet carries `run_plan_id`, `run_plan_step_id`,
 `run_id` when available, the template/step refs, and the intended operation
 sequence:
