@@ -312,11 +312,43 @@ function payloadText(payload, key) {
   return typeof value === "string" && value.trim() ? value.trim() : null;
 }
 
-function commandError(result) {
-  if (!result || typeof result !== "object") {
+function sanitizeSummaryText(raw) {
+  if (typeof raw !== "string" || !raw.trim()) {
     return null;
   }
-  return payloadText(result, "stderr") || payloadText(result, "error") || payloadText(result, "stdout");
+  const lines = raw
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .filter(
+      (line) =>
+        !line.startsWith("{") &&
+        !line.startsWith("[") &&
+        !/^[A-Za-z_][A-Za-z0-9_]*\s*(?:=|=>)/.test(line)
+    );
+  if (!lines.length) {
+    return null;
+  }
+  const cleaned = lines[0]
+    .replace(/;\s*log=\S+/gi, "")
+    .replace(/(?:\/Users|\/home|\/private|\/var|\/tmp|\/Applications|~\/)\S*/g, "<local-path>")
+    .replace(
+      /\b[A-Za-z_][A-Za-z0-9_]*(?:TOKEN|SECRET|KEY|PASSWORD|AUTH)[A-Za-z0-9_]*=\S+/gi,
+      "<redacted>"
+    )
+    .trim();
+  return cleaned || null;
+}
+
+function commandError(result) {
+  if (!result || typeof result !== "object" || result.ok === true) {
+    return null;
+  }
+  return (
+    sanitizeSummaryText(payloadText(result, "stderr")) ||
+    sanitizeSummaryText(payloadText(result, "error")) ||
+    sanitizeSummaryText(payloadText(result, "stdout"))
+  );
 }
 
 function failureCopy(title, payload) {
@@ -352,7 +384,11 @@ function failureCopy(title, payload) {
   }
   const installError = commandError(payload.install || payload.externalRepair?.install);
   const startError = commandError(
-    payload.finishUpgrade || payload.start || payload.restart || payload.externalRepair?.restart
+    payload.finishUpgrade ||
+      payload.start ||
+      payload.restart ||
+      payload.externalRepair?.restart ||
+      (Array.isArray(payload.args) ? payload : null)
   );
   const doctorError = commandError(payload.doctor);
   const readinessRepair =
@@ -860,9 +896,27 @@ function createMenu() {
       await prepareAndLoadStackOS({ forceInstall: true });
     },
     onRestartService: async () => {
+      const generation = ++startupGeneration;
+      cancelLateReadinessRecovery();
       const result = await service.restartDaemon();
-      await showCommandResult("Restart Service", result);
-      if (result.ok) {
+      const restartReady = Boolean(result && result.ok && (!result.health || result.health.ok));
+      const effectiveResult = restartReady
+        ? result
+        : {
+            ...result,
+            ok: false,
+            phase: result && result.ok ? "health" : null
+          };
+      if (!restartReady && generation === startupGeneration && !lateReadinessQuitting) {
+        scheduleLateReadinessRecovery(
+          effectiveResult,
+          generation,
+          false,
+          service.readPackagedBuildInfo()
+        );
+      }
+      await showCommandResult("Restart Service", effectiveResult);
+      if (restartReady && generation === startupGeneration && !lateReadinessQuitting) {
         await prepareAndLoadStackOS();
       }
     },
@@ -914,13 +968,33 @@ function registerIpc() {
     notifications: notificationController ? notificationController.state : null
   }));
   ipcMain.handle("stackos:install-or-repair", async () => {
+    startupGeneration += 1;
+    cancelLateReadinessRecovery();
     const result = await service.installOrRepair();
     if (result.ok) {
       await prepareAndLoadStackOS({ forceInstall: true });
     }
     return result;
   });
-  ipcMain.handle("stackos:restart-service", async () => service.restartDaemon());
+  ipcMain.handle("stackos:restart-service", async () => {
+    const generation = ++startupGeneration;
+    cancelLateReadinessRecovery();
+    const result = await service.restartDaemon();
+    const restartReady = Boolean(result && result.ok && (!result.health || result.health.ok));
+    if (!restartReady && generation === startupGeneration && !lateReadinessQuitting) {
+      scheduleLateReadinessRecovery(
+        {
+          ...result,
+          ok: false,
+          phase: result && result.ok ? "health" : null
+        },
+        generation,
+        false,
+        service.readPackagedBuildInfo()
+      );
+    }
+    return result;
+  });
   ipcMain.handle("stackos:doctor", async () => service.runDoctor());
   ipcMain.handle("stackos:mcp-host-status", async (_event, options) => service.inspectMcpHosts(options));
   ipcMain.handle("stackos:updates:state", async () => updateController.state);

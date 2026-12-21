@@ -666,7 +666,17 @@ if (process.argv[2] === "restart") {
       let browserPrepCalls = 0;
       let prepareInstallResult = slowFencedRestart;
       let ensureReadyResult = { ok: true, alreadyRunning: true };
+      let restartDaemonResult = {
+        ok: false,
+        args: ["restart", "--timeout", "20"],
+        exitCode: 1,
+        stdout: "",
+        stderr: "restart: daemon did not become ready on 127.0.0.1:5180 (port 127.0.0.1:5180 not yet listening); log=/Users/private-engineer/.local/state/stackos/daemon.log"
+      };
       let recoverHandler = async () => ({ ok: false, pending: true });
+      let menuCallbacks = null;
+      const ipcHandlers = new Map();
+      const shownDialogs = [];
 
       const fakeService = {
         DAEMON_URL: "http://127.0.0.1:5180/",
@@ -676,6 +686,8 @@ if (process.argv[2] === "restart") {
         isLateReadinessRecoverable: service.isLateReadinessRecoverable,
         prepareInstalledVersion: async () => prepareInstallResult,
         ensureDaemonReady: async () => ensureReadyResult,
+        restartDaemon: async () => restartDaemonResult,
+        installOrRepair: async () => ({ ok: false, phase: "install" }),
         prepareBrowserRuntime: () => { browserPrepCalls += 1; },
         recoverLateReadiness: async (opts) => recoverHandler(opts)
       };
@@ -705,9 +717,9 @@ if (process.argv[2] === "restart") {
           async loadURL(url) { loadedUrls.push(url); }
         },
         nativeTheme: { shouldUseDarkColors: false, on() {} },
-        ipcMain: { handle() {} },
+        ipcMain: { handle(name, cb) { ipcHandlers.set(name, cb); } },
         Menu: { buildFromTemplate: (t) => t, setApplicationMenu() {} },
-        dialog: { showMessageBox: async () => {} },
+        dialog: { showMessageBox: async (_w, opts) => { shownDialogs.push(opts); } },
         shell: { openExternal() {}, openPath() {} },
         powerMonitor: { on() {} }
       };
@@ -740,7 +752,7 @@ if (process.argv[2] === "restart") {
           if (name === "node:fs") return fs;
           if (name === "./service") return fakeService;
           if (name === "./deep-links") return { resolveStackosDeepLink: () => null };
-          if (name === "./menu-template") return { buildApplicationMenuTemplate: () => [] };
+          if (name === "./menu-template") return { buildApplicationMenuTemplate: (cbs) => { menuCallbacks = cbs; return []; } };
           if (name === "./notifications") return { createNotificationController: () => ({ start: async () => ({ ok: true }), stop() {} }), registerNotificationIpc: () => () => {} };
           if (name === "./updates") return { createUpdateController: () => ({ state: {} }) };
           if (name === "./backups") return { createBackupController: () => ({}), registerBackupIpc() {} };
@@ -751,11 +763,50 @@ if (process.argv[2] === "restart") {
 
       vm.runInNewContext(mainSource, harness);
 
-      // Verify failureCopy with real service helpers mounted.
+      // Verify failureCopy with real service helpers mounted, including path/env/JSON scrubbing.
       const crashCopy = harness.failureCopy("Setup failed", crashRestart);
       assert.match(crashCopy.summary, /exited before becoming ready/);
       assert.match(crashCopy.repair, /daemon log/);
       assert.doesNotMatch(crashCopy.repair, /waiting for the local service in the background/);
+
+      const detachedCrashCopy = harness.failureCopy("Setup failed", {
+        ok: false,
+        args: ["start", "--timeout", "20"],
+        stderr:
+          "start: daemon exited with code 3; log=/Users/private-engineer/.local/state/stackos/daemon.log\nSECRET_TOKEN=super-secret-value"
+      });
+      assert.match(detachedCrashCopy.summary, /daemon exited with code 3/);
+      assert.doesNotMatch(
+        detachedCrashCopy.summary + detachedCrashCopy.repair,
+        /private-engineer|SECRET_TOKEN|super-secret-value|daemon\.log/
+      );
+
+      const healthPhaseCopy = harness.failureCopy("Setup failed", {
+        ok: false,
+        phase: "health",
+        start: {
+          ok: true,
+          exitCode: 0,
+          stdout: "restart: launchd job loaded; url=http://127.0.0.1:5180",
+          stderr: "",
+          health: { ok: false }
+        }
+      });
+      assert.match(healthPhaseCopy.summary, /taking longer than expected to become ready/);
+      assert.doesNotMatch(healthPhaseCopy.summary, /launchd job loaded/);
+
+      const doctorPhaseCopy = harness.failureCopy("Setup failed", {
+        ok: false,
+        phase: "doctor",
+        doctor: {
+          ok: false,
+          exitCode: 9,
+          stdout: '{"ok":false,"code":9,"info":{"home_dir":"/Users/private-engineer"}}',
+          stderr: ""
+        }
+      });
+      assert.equal(doctorPhaseCopy.summary, "StackOS started, but doctor found a setup issue.");
+      assert.doesNotMatch(doctorPhaseCopy.summary, /private-engineer|\{/);
 
       const slowCopy = harness.failureCopy("Setup failed", slowFencedRestart);
       assert.match(slowCopy.repair, /waiting for the local service in the background/);
@@ -820,6 +871,26 @@ if (process.argv[2] === "restart") {
       await harness.prepareAndLoadStackOS();
       assert.equal(timers.size, 0, "manual retry must cancel prior late-readiness timer");
       assert.equal(loadedUrls.at(-1), fakeService.DAEMON_URL);
+
+      prepareInstallResult = slowFencedRestart;
+      await harness.prepareAndLoadStackOS();
+      assert.equal(timers.size, 1);
+      const priorTimerId = [...timers.keys()][0];
+
+      // Service > Restart Service cancels prior timer and arms fresh background recovery on timeout.
+      harness.createMenu();
+      harness.registerIpc();
+      await menuCallbacks.onRestartService();
+      assert.equal(timers.has(priorTimerId), false, "onRestartService must cancel prior timer");
+      assert.equal(timers.size, 1, "onRestartService timeout must arm fresh late-readiness timer");
+      assert.doesNotMatch(
+        shownDialogs.at(-1).message + shownDialogs.at(-1).detail,
+        /private-engineer|daemon\.log/
+      );
+
+      // IPC stackos:install-or-repair cancels active late-readiness timer before running.
+      await ipcHandlers.get("stackos:install-or-repair")();
+      assert.equal(timers.size, 0, "IPC install-or-repair must cancel active late-readiness timer");
 
       prepareInstallResult = slowFencedRestart;
       await harness.prepareAndLoadStackOS();

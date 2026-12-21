@@ -921,9 +921,10 @@ async function repairPreparedInstall(options = 180) {
     ...lifecycle,
     timeoutSeconds: 20
   });
+  const restartReady = Boolean(restart.ok && restart.health && restart.health.ok);
   return {
-    ok: restart.ok,
-    phase: restart.ok ? "prepared-launchd-repaired" : "prepared-launchd-restart",
+    ok: restartReady,
+    phase: restartReady ? "prepared-launchd-repaired" : "prepared-launchd-restart",
     status,
     install,
     restart
