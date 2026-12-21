@@ -6573,6 +6573,10 @@ def test_verification_entry_delivers_and_reviews_children_before_verifier(
             ],
         },
     ).data
+    from stackos.db.models import RunPlan
+
+    session.get(RunPlan, plan.id).template_key = "engineering.tracked-delivery"
+    session.commit()
     started = plans.start(plan.id, project_id=project_id)
     plans.claim_step(run_plan_id=plan.id, run_id=started.run_id, step_id="review-design")
     plans.record_step(

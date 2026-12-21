@@ -1439,7 +1439,7 @@ def test_tracker_graph_allows_post_delivery_review_dependencies(
     assert snapshot.graph.warnings == []
 
 
-def _workflow_graph_fixture(session: Session, project_id: int):
+def _workflow_graph_fixture(session: Session, project_id: int, *, entry="deliver"):
     run_plans = RunPlanRepository(session)
     plan = run_plans.create(
         project_id=project_id,
@@ -1448,23 +1448,21 @@ def _workflow_graph_fixture(session: Session, project_id: int):
             "key": "tracker.structural-warnings.run",
             "title": "Structural warnings",
             "steps": [
-                {"id": "deliver", "title": "Deliver"},
-                {"id": "handoff", "title": "Handoff", "depends_on": ["deliver"]},
+                {"id": entry, "title": "Deliver"},
+                {"id": "handoff", "title": "Handoff", "depends_on": [entry]},
             ],
         },
         created_by="codex",
     ).data
     started = run_plans.start(plan.id, project_id=project_id).data
     run_plans.claim_step(
-        run_plan_id=plan.id, run_id=started.run_id, step_id="deliver", claimed_by="codex"
+        run_plan_id=plan.id, run_id=started.run_id, step_id=entry, claimed_by="codex"
     )
     step = session.exec(
-        select(RunPlanStep).where(
-            RunPlanStep.run_plan_id == plan.id, RunPlanStep.step_id == "deliver"
-        )
+        select(RunPlanStep).where(RunPlanStep.run_plan_id == plan.id, RunPlanStep.step_id == entry)
     ).one()
     tracker = TrackerRepository(session)
-    parent = workflow_step_ticket_key(plan.id, "deliver")
+    parent = workflow_step_ticket_key(plan.id, entry)
     handoff = workflow_step_ticket_key(plan.id, "handoff")
     for key in ("impl-a", "impl-b"):
         tracker.create_ticket(
@@ -3525,3 +3523,122 @@ def test_workflow_ticket_list_update_dry_run_validates_run_plan_lifecycle(
     assert preview.dry_run is True
     assert preview.valid is True
     assert preview.results[0].action == "validated"
+
+
+def test_tracked_child_review_gate(session, project_id):
+    from stackos.db.models import RunPlan
+
+    repo, plan, step, parent, _ = _workflow_graph_fixture(
+        session, project_id, entry="verify-delivery"
+    )
+    session.get(RunPlan, plan.id).template_key = "engineering.tracked-delivery"
+    session.commit()
+    with pytest.raises(ValidationError, match="Create a delivery child"):
+        repo.create_ticket(
+            project_id=project_id,
+            task_key=f"workflow-{plan.id}",
+            parent_ticket_key=parent,
+            key="preapproved",
+            title="Preapproved",
+            status="complete",
+            run_plan_id=plan.id,
+            run_plan_step_id=step.id,
+        )
+    args = dict(project_id=project_id, ticket_key="impl-a")
+    basis = {"candidate_revision": "revision-b", "contract_revision": "2", "author": "builder"}
+    criteria = [f"criterion {i}" for i in range(8)]
+    repo.update_ticket(
+        **args,
+        patch_json={
+            "status": "in-progress",
+            "definition_of_done_json": criteria,
+            "context_json": {"review_basis": basis},
+        },
+    )
+    review = {
+        "ticket_key": "impl-a",
+        "basis": basis,
+        "reviewer": "tester",
+        "decision": "approved",
+        "checks": [
+            {
+                "criterion": c,
+                "status": "passed",
+                "executed": True,
+                "environment": "test",
+                "evidence_refs": ["trace/" + c],
+            }
+            for c in criteria
+        ],
+    }
+    complete = {"status": "complete"}
+    assert not repo.verify(**args).ready
+    for receipt in [
+        None,
+        {},
+        {
+            "automatic_delivery": {
+                phase: {"validated_outcome": "success"} for phase in ["delivery", "review"]
+            }
+        },
+        *[
+            {"independent_review": value}
+            for value in [
+                dict(review, reviewer=" Builder "),
+                dict(review, decision="rejected"),
+                dict(
+                    review, checks=[dict(c, lifecycle_state="superseded") for c in review["checks"]]
+                ),
+                dict(review, basis=dict(basis, candidate_revision="old")),
+                dict(review, basis=dict(basis, contract_revision="1")),
+                dict(review, checks=review["checks"][:-1]),
+                dict(review, checks=[dict(c, executed=False) for c in review["checks"]]),
+            ]
+        ],
+    ]:
+        patch = complete if receipt is None else dict(complete, completion_evidence_json=receipt)
+        for dry in (True, False):
+            with pytest.raises(ValidationError, match="independent review"):
+                repo.update_ticket(**args, patch_json=patch, dry_run=dry)
+            result = repo.update_ticket_list(
+                project_id=project_id,
+                updates_json=[{"ticket_key": "impl-a", "patch_json": patch}],
+                dry_run=dry,
+            ).data
+            assert not result.valid
+    repo.update_ticket(
+        **args,
+        patch_json={
+            "completion_evidence_json": {"independent_review": review},
+            "blocker_reason": "pending proof",
+        },
+    )
+    assert not repo.verify(**args).ready
+    for dry in (True, False):
+        for patch in [complete, dict(complete, blocker_reason=None)]:
+            with pytest.raises(ValidationError, match="blocker"):
+                repo.update_ticket(**args, patch_json=patch, dry_run=dry)
+    assert repo.brief(**args).ticket.blocker_reason == "pending proof"
+    for first, valid in [
+        ({"blocker_reason": None}, True),
+        ({"blocker_reason": None, "completion_evidence_json": {}}, False),
+    ]:
+        preview = repo.update_ticket_list(
+            project_id=project_id,
+            dry_run=True,
+            updates_json=[
+                {"ticket_key": "impl-a", "patch_json": patch} for patch in (first, complete)
+            ],
+        ).data
+        assert preview.valid is valid
+    assert repo.brief(**args).ticket.blocker_reason == "pending proof"
+    repo.update_ticket(**args, patch_json={"blocker_reason": None})
+    assert repo.verify(**args).ready
+    assert repo.update_ticket(**args, patch_json=complete, dry_run=True).data.valid
+    assert repo.brief(**args).ticket.status.value == "in-progress"
+    assert repo.update_ticket(**args, patch_json=complete).data.ticket.status.value == "complete"
+
+    repo.update_ticket(**args, patch_json={"status": "in-progress"})
+    assert not repo.verify(**args).ready
+    with pytest.raises(ValidationError, match="independent review"):
+        repo.update_ticket(**args, patch_json=complete)
