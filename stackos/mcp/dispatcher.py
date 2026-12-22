@@ -9,7 +9,6 @@ from contextlib import suppress
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, cast
 
-from mcp.server.context import ServerRequestContext
 from pydantic import ValidationError as PydanticValidationError
 from sqlalchemy import delete
 from sqlmodel import Session
@@ -30,7 +29,7 @@ from stackos.repositories.base import ConflictError, RepositoryError
 from stackos.validation_errors import safe_validation_errors
 
 if TYPE_CHECKING:
-    pass
+    from mcp.server.context import ServerRequestContext
 
 _log = get_logger(__name__)
 

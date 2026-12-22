@@ -1,13 +1,16 @@
 """Validated, generic local backup configuration (never recovery key material)."""
 
-from pathlib import Path
-from typing import Literal
+from __future__ import annotations
 
-from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PublicKey
+from pathlib import Path
+from typing import TYPE_CHECKING, Literal
+
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from . import limits
+
+if TYPE_CHECKING:
+    from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PublicKey
 
 
 class BackupError(ValueError):
@@ -24,6 +27,9 @@ class BackupError(ValueError):
 
 
 def parse_public_key(value: str) -> X25519PublicKey:
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PublicKey
+
     try:
         key = serialization.load_pem_public_key(value.encode("ascii"))
     except (ValueError, TypeError, UnicodeError) as exc:
@@ -71,6 +77,8 @@ class BackupPolicy(BaseModel):
     @classmethod
     def public_key(cls, value: str | None) -> str | None:
         if value is not None:
+            from cryptography.hazmat.primitives import serialization
+
             key = parse_public_key(value)
             return key.public_bytes(
                 serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo

@@ -340,7 +340,10 @@ print(json.dumps({
     "boot_forbidden": sorted(
         m for m in (
             "boto3",
+            "cryptography",
             "jsonschema",
+            "mcp.server.lowlevel.server",
+            "mcp.types",
             "stackos_connectors",
             "stackos.actions.openai_images",
             "stackos.actions.repository.repository",

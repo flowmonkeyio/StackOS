@@ -4,14 +4,16 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import Any, get_origin
+from typing import TYPE_CHECKING, Any, get_origin
 
-import mcp.types as mcp_types
 from pydantic import BaseModel
 
 from stackos.mcp.context import MCPContext
 from stackos.mcp.contract import MCPInput, WriteEnvelope, verb_is_mutating
 from stackos.mcp.streaming import ProgressEmitter
+
+if TYPE_CHECKING:
+    import mcp.types as mcp_types
 
 ToolHandler = Callable[[Any, MCPContext, ProgressEmitter], Awaitable[Any]]
 
@@ -134,6 +136,8 @@ def _output_schema(model: Any) -> dict[str, Any]:
 
 
 def _to_tool(spec: ToolSpec) -> mcp_types.Tool:
+    import mcp.types as mcp_types
+
     annotations = mcp_types.ToolAnnotations(
         read_only_hint=spec.read_only,
         idempotent_hint=spec.read_only,
