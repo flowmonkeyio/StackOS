@@ -1,6 +1,8 @@
 """Explicit local operator control over project-owned task capacity."""
 
-from typing import Literal
+import sys
+from importlib import import_module
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy.exc import SQLAlchemyError
@@ -18,6 +20,26 @@ from stackos.operations.spec import (
 )
 from stackos.repositories.base import ValidationError
 from stackos.task_capacity import MAX_CAPACITY_UPDATES, save_limits
+
+_LAZY_EXPORTS: dict[str, str] = {
+    "delivery_capacity": "stackos.task_delivery",
+    "drain_delivery": "stackos.task_delivery",
+    "managed_launch_lock": "stackos.host_mcp.agent_execution",
+}
+
+
+def __getattr__(name: str) -> Any:
+    try:
+        module_name = _LAZY_EXPORTS[name]
+    except KeyError as exc:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}") from exc
+    value = getattr(import_module(module_name), name)
+    globals()[name] = value
+    return value
+
+
+def _sym(name: str) -> Any:
+    return getattr(sys.modules[__name__], name)
 
 
 class CapacityInput(MCPInput):
@@ -76,21 +98,18 @@ def _runtime(inp, ctx):
 
 
 async def read_capacity(inp: DeliveryCapacityInput, ctx: MCPContext, _emitter):
-    from stackos.task_delivery import delivery_capacity
-
     scheduler, _ = _runtime(inp, ctx)
-    value = await run_in_threadpool(delivery_capacity, ctx.session, scheduler, inp.project_id)
+    value = await run_in_threadpool(
+        _sym("delivery_capacity"), ctx.session, scheduler, inp.project_id
+    )
     return DeliveryCapacityOut.model_validate(value)
 
 
 async def set_capacity(inp: SetDeliveryCapacityInput, ctx: MCPContext, _emitter):
-    from stackos.host_mcp.agent_execution import managed_launch_lock
-    from stackos.task_delivery import delivery_capacity, drain_delivery
-
     scheduler, factory = _runtime(inp, ctx)
 
     def save():
-        with managed_launch_lock:
+        with _sym("managed_launch_lock"):
             try:
                 changed = save_limits(
                     ctx.session,
@@ -105,14 +124,14 @@ async def set_capacity(inp: SetDeliveryCapacityInput, ctx: MCPContext, _emitter)
         # affected delivery, and must not misreport a durable preference as failed.
         try:
             if changed:
-                drain_delivery(session_factory=factory, scheduler=scheduler)
+                _sym("drain_delivery")(session_factory=factory, scheduler=scheduler)
         except Exception:
             import logging
 
             logging.getLogger(__name__).exception(
                 "Queued task registration failed after capacity save"
             )
-        return DeliveryCapacityOut.model_validate(delivery_capacity(ctx.session, scheduler))
+        return DeliveryCapacityOut.model_validate(_sym("delivery_capacity")(ctx.session, scheduler))
 
     return WriteEnvelope(data=await run_in_threadpool(save))
 
