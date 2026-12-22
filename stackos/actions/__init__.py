@@ -6,12 +6,6 @@ from collections.abc import Callable
 from importlib import import_module
 from typing import TYPE_CHECKING, Any
 
-from stackos.action_availability import (
-    ActionAvailabilityOut,
-    ActionExposureOut,
-    build_action_availability,
-    build_action_exposure,
-)
 from stackos.actions.connectors import (
     DEFAULT_ACTION_CONNECTORS,
     ActionConnector,
@@ -20,11 +14,6 @@ from stackos.actions.connectors import (
     ActionConnectorRequest,
     ActionConnectorResult,
     ActionValidationIssue,
-)
-from stackos.actions.manifest import (
-    ACTION_MANIFEST_SCHEMA_VERSION,
-    ExecutableActionManifest,
-    parse_action_manifest,
 )
 from stackos.actions.repository.schema import (
     ActionCallAuditOut,
@@ -35,7 +24,32 @@ from stackos.actions.repository.schema import (
 )
 
 if TYPE_CHECKING:
+    from stackos.action_availability import (
+        ActionAvailabilityOut,
+        ActionExposureOut,
+        build_action_availability,
+        build_action_exposure,
+    )
+    from stackos.actions.manifest import (
+        ACTION_MANIFEST_SCHEMA_VERSION,
+        ExecutableActionManifest,
+        parse_action_manifest,
+    )
     from stackos.actions.repository import ActionRepository
+
+_LAZY_MODULE_EXPORTS: dict[str, tuple[str, str]] = {
+    "ACTION_MANIFEST_SCHEMA_VERSION": (
+        "stackos.actions.manifest",
+        "ACTION_MANIFEST_SCHEMA_VERSION",
+    ),
+    "ActionAvailabilityOut": ("stackos.action_availability", "ActionAvailabilityOut"),
+    "ActionExposureOut": ("stackos.action_availability", "ActionExposureOut"),
+    "ActionRepository": ("stackos.actions.repository", "ActionRepository"),
+    "ExecutableActionManifest": ("stackos.actions.manifest", "ExecutableActionManifest"),
+    "build_action_availability": ("stackos.action_availability", "build_action_availability"),
+    "build_action_exposure": ("stackos.action_availability", "build_action_exposure"),
+    "parse_action_manifest": ("stackos.actions.manifest", "parse_action_manifest"),
+}
 
 _CONNECTOR_EXPORTS: dict[str, tuple[str, str]] = {
     "AhrefsActionConnector": ("stackos.actions.ahrefs", "AhrefsActionConnector"),
@@ -216,12 +230,7 @@ DEFAULT_ACTION_CONNECTORS._initialized = False
 
 
 def __getattr__(name: str) -> Any:
-    if name == "ActionRepository":
-        from stackos.actions.repository import ActionRepository
-
-        globals()[name] = ActionRepository
-        return ActionRepository
-    spec = _CONNECTOR_EXPORTS.get(name)
+    spec = _LAZY_MODULE_EXPORTS.get(name) or _CONNECTOR_EXPORTS.get(name)
     if spec is None:
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
     module_name, attr_name = spec

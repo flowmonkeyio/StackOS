@@ -8,7 +8,7 @@ from datetime import datetime
 from importlib import import_module
 from typing import TYPE_CHECKING, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import ConfigDict, Field
 from starlette.concurrency import run_in_threadpool
 
 from stackos.auth_providers import (
@@ -22,6 +22,7 @@ from stackos.auth_providers import (
     AuthStatusOut,
     AuthTestOut,
     OAuthCallbackOut,
+    TelegramApplicationStatusOut,
 )
 from stackos.config import Settings
 from stackos.db.models import Credential
@@ -82,10 +83,6 @@ class AccountListInput(MCPInput):
 
 class TelegramApplicationStatusInput(MCPInput):
     model_config = ConfigDict(extra="forbid")
-
-
-class TelegramApplicationStatusOut(BaseModel):
-    configured: bool
 
 
 class ConnectionListInput(MCPInput):

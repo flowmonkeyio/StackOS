@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import re
+import sys
+from importlib import import_module
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
@@ -17,8 +19,27 @@ from stackos.operations.spec import (
     OperationSurface,
     OperationSurfaces,
 )
-from stackos.plugins.builtin_finance import FinanceConsole, call_helper, helpers
 from stackos.repositories.base import RepositoryError, ValidationError
+
+_LAZY_EXPORTS: dict[str, str] = {
+    "FinanceConsole": "stackos.plugins.builtin_finance",
+    "call_helper": "stackos.plugins.builtin_finance",
+    "helpers": "stackos.plugins.builtin_finance",
+}
+
+
+def __getattr__(name: str) -> Any:
+    try:
+        module_name = _LAZY_EXPORTS[name]
+    except KeyError as exc:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}") from exc
+    value = getattr(import_module(module_name), name)
+    globals()[name] = value
+    return value
+
+
+def _sym(name: str) -> Any:
+    return getattr(sys.modules[__name__], name)
 
 
 class SnapshotRef(BaseModel):
@@ -176,7 +197,9 @@ def _validate_console_query(value: Any) -> None:
         item = getattr(parsed, key)
         if item is not None and not _console_ref(item):
             raise ValidationError("Invalid filter reference")
-    call_helper(helpers().normalize_query, parsed.model_dump(mode="json", exclude_none=True))
+    _sym("call_helper")(
+        _sym("helpers")().normalize_query, parsed.model_dump(mode="json", exclude_none=True)
+    )
 
 
 class FinanceRecordGetInput(FinanceAccessInput):
@@ -398,7 +421,7 @@ def _handler(method, output, *, write=False):
         if settings is None:
             raise ToolNotGrantedError("Finance console configuration unavailable")
         try:
-            result = getattr(FinanceConsole(ctx.session, settings), method)(inp)
+            result = getattr(_sym("FinanceConsole")(ctx.session, settings), method)(inp)
         except (OSError, ValueError, KeyError, TypeError):
             raise RepositoryError(
                 "Finance operation requires repair",

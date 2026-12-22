@@ -374,7 +374,18 @@ def _build_lifespan(
         # aborts stale process-bound runs and never resumes work.
         stale_after = _sym("DEFAULT_STALE_AFTER_SECONDS")
         with Session(engine) as session:
-            reaped = _sym("RunRepository")(session).reap_stale(stale_after_seconds=stale_after)
+            has_running_runs = (
+                "RunRepository" in globals()
+                or session.connection()
+                .exec_driver_sql("SELECT 1 FROM runs WHERE status = 'running' LIMIT 1")
+                .first()
+                is not None
+            )
+            reaped = (
+                _sym("RunRepository")(session).reap_stale(stale_after_seconds=stale_after)
+                if has_running_runs
+                else 0
+            )
             if reaped:
                 log.info("daemon.recovery_sweep.reaped", count=reaped)
 

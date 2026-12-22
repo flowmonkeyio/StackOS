@@ -1,14 +1,19 @@
 """Authenticated native-main stream, independent of browser/window lifetime."""
 
+from __future__ import annotations
+
 import asyncio
+from typing import TYPE_CHECKING
 
 from fastapi import APIRouter, HTTPException, Request
 from starlette.responses import StreamingResponse
 from starlette.types import Receive, Scope, Send
 
 from stackos.api.deps import get_operation_registry
-from stackos.jobs.workflow_schedules import WorkflowScheduleRuntime
 from stackos.operations.desktop import AVAILABILITY_PATH
+
+if TYPE_CHECKING:
+    from stackos.jobs.workflow_schedules import WorkflowScheduleRuntime
 
 router = APIRouter(tags=["desktop"])
 

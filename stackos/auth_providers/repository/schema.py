@@ -236,3 +236,7 @@ class ResolvedCredential:
     @property
     def provider_key(self) -> str:
         return self.credential.provider_key
+
+
+class TelegramApplicationStatusOut(BaseModel):
+    configured: bool

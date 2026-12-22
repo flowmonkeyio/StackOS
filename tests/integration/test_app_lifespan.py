@@ -348,7 +348,9 @@ print(json.dumps({
             "stackos.auth_providers.repository.repository",
             "stackos.context.repository.repository",
             "stackos.host_mcp.service",
+            "stackos.operations.dispatcher",
             "stackos.plugins._builtin_code_manifests",
+            "stackos.plugins.builtin_finance",
             "stackos.repositories.tracker.repository",
             "stackos.task_delivery",
         )

@@ -18,9 +18,10 @@ non-streaming clients still get a normal request/response.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from mcp.server.session import ServerSession
+if TYPE_CHECKING:
+    from mcp.server.session import ServerSession
 
 
 class ProgressEmitter:

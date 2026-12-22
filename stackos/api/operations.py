@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from typing import Any
 
 from fastapi import APIRouter, Depends, Header, Request
@@ -14,11 +15,24 @@ from sqlmodel import Session
 from stackos.api.deps import get_operation_registry, get_session, get_settings
 from stackos.config import Settings
 from stackos.logging import get_logger
-from stackos.operations.dispatcher import OperationDispatcher
 from stackos.operations.registry import OperationRegistry
 from stackos.operations.spec import OperationDescribeOut, OperationListOut
 from stackos.repositories.base import ValidationError
 from stackos.validation_errors import safe_validation_errors
+
+
+def __getattr__(name: str) -> Any:
+    if name == "OperationDispatcher":
+        from stackos.operations.dispatcher import OperationDispatcher
+
+        globals()[name] = OperationDispatcher
+        return OperationDispatcher
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def _sym(name: str) -> Any:
+    return getattr(sys.modules[__name__], name)
+
 
 router = APIRouter(prefix="/api/v1/operations", tags=["operations"])
 
@@ -145,7 +159,7 @@ async def call_operation(
         )
         and spec.surfaces.rest.path == generic_operation_path
     )
-    result = await OperationDispatcher(registry).dispatch(
+    result = await _sym("OperationDispatcher")(registry).dispatch(
         operation_name,
         payload.arguments,
         session=session,

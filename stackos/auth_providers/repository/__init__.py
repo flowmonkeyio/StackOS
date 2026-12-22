@@ -20,6 +20,7 @@ from .schema import (
     AuthTestOut,
     OAuthCallbackOut,
     ResolvedCredential,
+    TelegramApplicationStatusOut,
 )
 
 if TYPE_CHECKING:
@@ -42,6 +43,7 @@ __all__ = [
     "AuthTestOut",
     "OAuthCallbackOut",
     "ResolvedCredential",
+    "TelegramApplicationStatusOut",
 ]
 
 

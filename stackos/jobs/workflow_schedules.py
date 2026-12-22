@@ -14,6 +14,7 @@ from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from importlib import import_module
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -33,10 +34,16 @@ from stackos.db.models import (
     ScheduledJob,
     TrackerTask,
 )
-from stackos.repositories.agent_requests import AgentRequestExecution, AgentRequestRepository
-from stackos.repositories.projects import ScheduleConfiguration, ScheduledJobRepository
-from stackos.repositories.run_plan_state import TERMINAL_PLAN_STATUSES
-from stackos.repositories.tracker.utils import TERMINAL_TRACKER_STATUSES
+
+_LAZY_EXPORTS: dict[str, str] = {
+    "AgentExecutionScope": "stackos.host_mcp.service",
+    "AgentRequestExecution": "stackos.repositories.agent_requests",
+    "AgentRequestRepository": "stackos.repositories.agent_requests",
+    "ScheduleConfiguration": "stackos.repositories.projects",
+    "ScheduledJobRepository": "stackos.repositories.projects",
+    "TERMINAL_PLAN_STATUSES": "stackos.repositories.run_plan_state",
+    "TERMINAL_TRACKER_STATUSES": "stackos.repositories.tracker.utils",
+}
 
 
 def __getattr__(name: str) -> Any:
@@ -45,12 +52,13 @@ def __getattr__(name: str) -> Any:
 
         globals()[name] = native_host
         return native_host
-    if name == "AgentExecutionScope":
-        from stackos.host_mcp.service import AgentExecutionScope
-
-        globals()[name] = AgentExecutionScope
-        return AgentExecutionScope
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    try:
+        module_name = _LAZY_EXPORTS[name]
+    except KeyError as exc:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}") from exc
+    value = getattr(import_module(module_name), name)
+    globals()[name] = value
+    return value
 
 
 def _sym(name: str) -> Any:
@@ -138,7 +146,7 @@ class WorkflowScheduleRuntime:
 
     @staticmethod
     def _config(row: ScheduledJob) -> dict[str, Any]:
-        return {key: getattr(row, key) for key in ScheduleConfiguration.model_fields}
+        return {key: getattr(row, key) for key in _sym("ScheduleConfiguration").model_fields}
 
     def reconcile(self, *, project_id: int, job_id: int) -> None:
         with self.session_factory() as session:
@@ -232,14 +240,14 @@ class WorkflowScheduleRuntime:
                     or self._config(current) != self._config(row)
                 ):
                     return
-                requests = AgentRequestRepository(session)
+                requests = _sym("AgentRequestRepository")(session)
                 request_key = f"schedule:{row.id}:{due.astimezone(UTC).isoformat()}"
                 if requests.find_by_key(project_id=row.project_id, request_key=request_key):
                     return
                 if self._unfinished(session, current):
                     self._result(session, current, due, "overlap")
                     return
-                settings = ScheduledJobRepository(session).validate_configuration(
+                settings = _sym("ScheduledJobRepository")(session).validate_configuration(
                     row.project_id, self._config(current)
                 )
                 assert settings is not None
@@ -312,7 +320,7 @@ class WorkflowScheduleRuntime:
                     request_id=request_id,
                     agent="project-main",
                 ),
-                request_execution=AgentRequestExecution(
+                request_execution=_sym("AgentRequestExecution")(
                     project_id=row.project_id,
                     request_id=request_id,
                     claim_token=claim_token,
@@ -323,7 +331,7 @@ class WorkflowScheduleRuntime:
                 **settings,
             )
             with self.session_factory() as session:
-                requests = AgentRequestRepository(session)
+                requests = _sym("AgentRequestRepository")(session)
                 if not result.ok:
                     raise RuntimeError(
                         result.error or f"Native launch exited with {result.exit_code}"
@@ -361,7 +369,7 @@ class WorkflowScheduleRuntime:
             # Never retry. Preserve unobserved native exit / persistence failures as unresolved.
             with self.session_factory() as session:
                 if request_id is not None:
-                    requests = AgentRequestRepository(session)
+                    requests = _sym("AgentRequestRepository")(session)
                     request = requests.get(project_id=row.project_id, request_id=request_id)
                     evidence = (request.metadata_json or {}).get("native_execution")
                     diagnostic = {"schedule_error": redact_secret_text(str(error))}
@@ -415,7 +423,7 @@ class WorkflowScheduleRuntime:
                 if (
                     plan is None
                     or plan.project_id != row.project_id
-                    or plan.status not in TERMINAL_PLAN_STATUSES
+                    or plan.status not in _sym("TERMINAL_PLAN_STATUSES")
                 ):
                     return True
                 task = session.exec(
@@ -424,7 +432,7 @@ class WorkflowScheduleRuntime:
                         TrackerTask.key == f"workflow-{plan.id}",
                     )
                 ).first()
-                if task is None or task.status not in TERMINAL_TRACKER_STATUSES:
+                if task is None or task.status not in _sym("TERMINAL_TRACKER_STATUSES"):
                     return True
         return False
 

@@ -139,6 +139,17 @@ async def restore_telegram_accounts(
 ) -> None:
     """Restore only Accounts whose last explicit command was connect."""
     with Session(engine) as session:
+        has_telegram = (
+            session.connection()
+            .exec_driver_sql(
+                "SELECT 1 FROM credentials "
+                "WHERE provider_key = 'telegram' AND status != 'revoked' LIMIT 1"
+            )
+            .first()
+            is not None
+        )
+        if not has_telegram:
+            return
         account_refs = [
             row.credential_ref
             for row in session.exec(

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import sys
 from datetime import datetime
+from importlib import import_module
 from typing import Annotated, Any, Literal
 from urllib.parse import urlencode
 
@@ -24,12 +26,30 @@ from stackos.auth_providers import (
     AuthStartOut,
     AuthStatusOut,
     AuthTestOut,
+    TelegramApplicationStatusOut,
 )
 from stackos.config import Settings
-from stackos.operations.auth_handlers import TelegramApplicationStatusOut
-from stackos.operations.dispatcher import OperationDispatcher
-from stackos.operations.registry import build_operation_registry
 from stackos.repositories.base import RepositoryError
+
+_LAZY_EXPORTS: dict[str, str] = {
+    "OperationDispatcher": "stackos.operations.dispatcher",
+    "build_operation_registry": "stackos.operations.registry",
+}
+
+
+def __getattr__(name: str) -> Any:
+    try:
+        module_name = _LAZY_EXPORTS[name]
+    except KeyError as exc:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}") from exc
+    value = getattr(import_module(module_name), name)
+    globals()[name] = value
+    return value
+
+
+def _sym(name: str) -> Any:
+    return getattr(sys.modules[__name__], name)
+
 
 router = APIRouter(prefix="/api/v1", tags=["auth-providers"])
 
@@ -54,8 +74,8 @@ async def _dispatch_auth_operation(
 
     registry = session.info.get("operation_registry")
     if registry is None:
-        registry = build_operation_registry()
-    result = await OperationDispatcher(registry).dispatch(
+        registry = _sym("build_operation_registry")()
+    result = await _sym("OperationDispatcher")(registry).dispatch(
         name,
         {**arguments, "response_mode": "raw"},
         session=session,
