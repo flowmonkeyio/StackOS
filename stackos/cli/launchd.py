@@ -7,6 +7,7 @@ import plistlib
 import re
 import shutil
 import subprocess
+import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -329,6 +330,25 @@ def _launchd_context_ownership(
         and persisted.port == port
     )
     return _LaunchdContextOwnership(plist_path, persisted, matches)
+
+
+def _running_launchd_owner(settings: Settings, *, home: Path) -> bool:
+    """A detached daemon can leave a current plist and a healthy HTTP endpoint."""
+    ownership = _launchd_context_ownership(
+        home, settings=settings, host=settings.host, port=settings.port
+    )
+    if not ownership.matches:
+        return False
+    loaded, message = _launchd_loaded()
+    if not loaded:
+        return False
+    summary = _launchd_runtime_summary(message)
+    return (
+        summary["state"] == "running"
+        and summary["pid"] is not None
+        and summary["pid"] == daemon_processes._read_pid_file(settings.pid_path)
+        and any(line.strip() == f"program = {sys.executable}" for line in message.splitlines())
+    )
 
 
 def _launchd_plist_content(

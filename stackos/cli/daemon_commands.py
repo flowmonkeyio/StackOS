@@ -246,19 +246,30 @@ def start(
         )
         raise typer.Exit(code=1)
 
-    existing_probe_timeout = min(
-        daemon_processes._MAX_PROBE_TIMEOUT_SECONDS,
-        max(daemon_processes._MIN_PROBE_TIMEOUT_SECONDS, timeout),
-    )
-    if daemon_processes._daemon_health_ok(
-        daemon_host,
-        daemon_port,
-        timeout=existing_probe_timeout,
-    ):
+    if daemon_pids:
+        # launchd can reserve the socket well before ASGI serves health. Include
+        # the first probe in the same readiness budget as the remaining polls.
+        def existing_exit() -> str | None:
+            if any(daemon_processes._pid_is_running(pid) for pid in daemon_pids):
+                return None
+            return "existing StackOS daemon exited before becoming ready"
+
+        outcome = daemon_processes._wait_for_daemon_with_diagnostics(
+            daemon_host, daemon_port, timeout=timeout, abort_check=existing_exit
+        )
+        if not outcome.ok:
+            reason = outcome.early_exit_reason or existing_exit()
+            if not reason:
+                detail = daemon_processes._describe_readiness_failure(
+                    outcome, host=daemon_host, port=daemon_port
+                )
+                reason = f"existing StackOS daemon did not become ready ({detail})"
+            typer.echo(f"start: {reason}", err=True)
+            raise typer.Exit(code=1)
         typer.echo(f"start: daemon already running; url=http://{daemon_host}:{daemon_port}")
         return
 
-    if daemon_pids or daemon_processes._tcp_can_connect(daemon_host, daemon_port, timeout=0.25):
+    if daemon_processes._tcp_can_connect(daemon_host, daemon_port, timeout=0.25):
         typer.echo(
             "error: daemon process or port is present but health is not ready; "
             "run `stackos restart`.",

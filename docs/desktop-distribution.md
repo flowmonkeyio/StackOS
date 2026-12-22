@@ -527,9 +527,17 @@ repair to the [service](../desktop/src/service.js). For a full install on
 macOS the desktop shell invokes the CLI in this order.
 
 ```bash
-stackos install --launchd --force --skip-doctor
+stackos install --launchd --no-launchd-bootstrap --force --skip-doctor
 stackos restart --timeout 20
 ```
+
+Restart owns the single bootstrap. On a warm launch with a matching plist and
+healthy service, Desktop calls `install --prepared-integrations --skip-doctor
+--require-launchd`. The CLI checks the loaded program and daemon PID against
+the selected installation before refreshing integrations. Exit 3 requests a
+full repair, including when a detached daemon is serving HTTP. If a known
+daemon is still starting, `start` waits for readiness and Desktop keeps polling
+after a timeout. An unknown listener does not qualify for recovery.
 
 The service checks daemon health after restart. Explicit repair runs
 `stackos doctor --json` separately and validates the installation result.

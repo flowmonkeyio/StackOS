@@ -1071,13 +1071,12 @@ async function repairPreparedIntegrations(options = 60) {
   const lifecycle = normalizeLifecycleOptions(options, 60);
   const timeoutSeconds = lifecycle.timeoutSeconds;
   await reportProgress(lifecycle, "Refreshing app connections...", 32);
-  const integrations = await runStackos(
-    ["install", "--prepared-integrations", "--skip-doctor"],
-    {
-      timeoutMs: timeoutSeconds * 1000,
-      onStdout: createInstallProgressReporter(lifecycle)
-    }
-  );
+  const args = ["install", "--prepared-integrations", "--skip-doctor"];
+  if (lifecycle.requireLaunchd) args.push("--require-launchd");
+  const integrations = await runStackos(args, {
+    timeoutMs: timeoutSeconds * 1000,
+    onStdout: createInstallProgressReporter(lifecycle)
+  });
   if (!integrations.ok) {
     return integrations;
   }
@@ -1099,19 +1098,19 @@ async function repairPreparedInstall(options = 180) {
   await reportProgress(lifecycle, "Checking autostart...", 20);
   const checkHealthFn =
     typeof lifecycle.checkHealthFn === "function" ? lifecycle.checkHealthFn : checkHealth;
-  if (hasPreparedLaunchdPlist()) {
-    const liveHealth = await checkHealthFn(1500);
-    if (liveHealth && liveHealth.ok) {
+  let status;
+  if (hasPreparedLaunchdPlist() && (await checkHealthFn(1500))?.ok) {
+    // Check the loaded job and PID inside the existing CLI process. Only the
+    // ownership preflight's exit 3 requests a full repair, never a host error.
+    status = await repairPreparedIntegrations({ ...lifecycle, requireLaunchd: true });
+    if (status.exitCode !== 3) {
+      return status;
+    }
+  } else {
+    status = await autostartStatus({ ...lifecycle, timeoutSeconds: 20 });
+    if (packagedLaunchdIsCurrent(status)) {
       return repairPreparedIntegrations(lifecycle);
     }
-  }
-
-  const status = await autostartStatus({
-    ...lifecycle,
-    timeoutSeconds: 20
-  });
-  if (packagedLaunchdIsCurrent(status)) {
-    return repairPreparedIntegrations(lifecycle);
   }
 
   await reportProgress(lifecycle, "Repairing autostart...", 46);

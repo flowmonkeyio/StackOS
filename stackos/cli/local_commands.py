@@ -116,6 +116,13 @@ def install(
             help="Only reconcile MCP host registrations and the global stackos.browser launcher.",
         ),
     ] = False,
+    require_launchd: Annotated[
+        bool,
+        typer.Option(
+            "--require-launchd",
+            help="With --prepared-integrations, exit 3 unless launchd owns the daemon.",
+        ),
+    ] = False,
     launchd: Annotated[
         bool,
         typer.Option("--launchd", help="Also install the launchd plist (macOS)."),
@@ -166,6 +173,11 @@ def install(
             err=True,
         )
         raise typer.Exit(code=2)
+    if require_launchd and (not prepared_integrations or launchd):
+        typer.echo(
+            "error: --require-launchd needs --prepared-integrations without --launchd.", err=True
+        )
+        raise typer.Exit(code=2)
     if force and not launchd:
         typer.echo("error: --force is only valid with --launchd.", err=True)
         raise typer.Exit(code=2)
@@ -205,6 +217,11 @@ def install(
     typer.echo(f"==> Install mode: {mode}")
 
     settings = get_settings()
+    if require_launchd and not launchd_service._running_launchd_owner(
+        settings, home=_doctor_home()
+    ):
+        typer.echo("install: packaged launchd ownership needs repair.", err=True)
+        raise typer.Exit(code=3)
     if not any(selectors) or launchd:
         from stackos.operations.maintenance import runtime_identity
 

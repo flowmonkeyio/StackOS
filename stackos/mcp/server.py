@@ -102,42 +102,37 @@ class _LazyMCPSessionRuntime:
         self._app = app
         self._registry = registry
         self._dispatcher = dispatcher
-        self._lifespan_active = False
-        self._lock: asyncio.Lock | None = None
         self._stop_event: asyncio.Event | None = None
         self._runner_task: asyncio.Task[None] | None = None
-        self._manager: StreamableHTTPSessionManager | None = None
+        self._ready: asyncio.Future[StreamableHTTPSessionManager] | None = None
 
     def open_lifespan(self) -> None:
-        self._lifespan_active = True
-        self._lock = asyncio.Lock()
-        self._stop_event = None
-        self._runner_task = None
-        self._manager = None
+        self._stop_event = asyncio.Event()
 
     async def close_lifespan(self) -> None:
-        self._lifespan_active = False
-        stop_event = self._stop_event
-        runner_task = self._runner_task
+        stop, task, ready = self._stop_event, self._runner_task, self._ready
         self._stop_event = None
         self._runner_task = None
-        self._manager = None
-        self._lock = None
-        if stop_event is not None:
-            stop_event.set()
-        if runner_task is not None:
-            await runner_task
+        self._ready = None
+        self._app.state.mcp_session_manager = None
+        if task is None or stop is None:
+            return
+        if ready is not None and not ready.done():
+            ready.cancel()
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        else:
+            stop.set()
+            await task
 
     async def ensure_manager(self) -> StreamableHTTPSessionManager:
-        if not self._lifespan_active or self._lock is None:
+        stop = self._stop_event
+        if stop is None:
             raise RuntimeError("Task group is not initialized. Make sure to use run().")
-        if self._manager is not None:
-            return self._manager
-        async with self._lock:
-            if not self._lifespan_active:
-                raise RuntimeError("Task group is not initialized. Make sure to use run().")
-            if self._manager is not None:
-                return self._manager
+        # Publish the lifespan-owned runner before the first await. Concurrent
+        # requests share its readiness future and can cancel their own wait.
+        ready = self._ready
+        if ready is None:
             from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
 
             server = getattr(self._app.state, "mcp_server", None)
@@ -149,33 +144,27 @@ class _LazyMCPSessionRuntime:
                 stateless=True,
                 json_response=True,
             )
-            self._app.state.mcp_session_manager = manager
-            ready = asyncio.Event()
-            stop = asyncio.Event()
-            startup_error: BaseException | None = None
+            ready = asyncio.get_running_loop().create_future()
+            self._ready = ready
 
             async def _runner() -> None:
-                nonlocal startup_error
                 try:
                     async with manager.run():
-                        ready.set()
+                        self._app.state.mcp_session_manager = manager
+                        ready.set_result(manager)
                         await stop.wait()
-                except BaseException as exc:  # pragma: no cover - defensive startup propagation
-                    if not ready.is_set():
-                        startup_error = exc
-                        ready.set()
-                    else:
+                except BaseException as exc:
+                    if ready.done():
                         raise
+                    self._ready = None
+                    ready.set_exception(exc)
+                    ready.exception()  # The last waiting request may already have gone away.
 
-            task = asyncio.create_task(_runner(), name="stackos-mcp-session-manager")
-            await ready.wait()
-            if startup_error is not None:  # pragma: no cover - defensive startup propagation
-                await asyncio.gather(task, return_exceptions=True)
-                raise startup_error
-            self._stop_event = stop
-            self._runner_task = task
-            self._manager = manager
-            return manager
+            self._runner_task = asyncio.create_task(_runner(), name="stackos-mcp-session-manager")
+        manager = await asyncio.shield(ready)
+        if stop is not self._stop_event:
+            raise RuntimeError("MCP session manager stopped during startup.")
+        return manager
 
 
 def register_mcp(app: FastAPI) -> None:

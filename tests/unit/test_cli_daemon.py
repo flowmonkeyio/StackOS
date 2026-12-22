@@ -1145,6 +1145,63 @@ def test_cli_restart_launchd_diagnostics_and_fenced_upgrade_guidance(
     assert "stackos finish-upgrade --upgrade-id upgrade-fenced-123" in result.stderr
 
 
+@pytest.mark.parametrize("scenario", ["ready", "timeout", "exited", "unknown", "foreign"])
+def test_start_waits_only_for_an_existing_stackos_daemon(
+    sandbox: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    scenario: str,
+) -> None:
+    """A launchd process can own the socket before it starts serving HTTP."""
+    from types import SimpleNamespace
+
+    pids = [] if scenario in {"foreign", "unknown"} else [4242]
+    blockers = [4422] if scenario == "foreign" else []
+    monkeypatch.setattr(daemon_processes, "_discover_daemon_processes", lambda *_: (pids, blockers))
+    monkeypatch.setattr(daemon_processes, "_pid_is_running", lambda _: scenario != "exited")
+    monkeypatch.setattr(daemon_processes, "_tcp_can_connect", lambda *a, **kw: True)
+    monkeypatch.setattr(
+        daemon_processes,
+        "_spawn_detached_daemon",
+        lambda *a, **kw: pytest.fail("start must not launch a competing daemon"),
+    )
+
+    now = 0.0
+    probes: list[float] = []
+
+    def advance(seconds: float) -> None:
+        nonlocal now
+        now += seconds
+
+    def probe(host: str, port: int, *, timeout: float) -> bool:
+        probes.append(timeout)
+        advance(timeout)
+        return scenario == "ready" and len(probes) == 2
+
+    clock = SimpleNamespace(monotonic=lambda: now, sleep=advance)
+    monkeypatch.setattr(daemon_processes, "time", clock)
+    monkeypatch.setattr(daemon_processes, "_daemon_health_ok", probe)
+    result = CliRunner().invoke(app, ["start", "--timeout", "3"], catch_exceptions=False)
+    assert now <= 3.0
+    assert result.exit_code == (0 if scenario == "ready" else 1)
+    if scenario in {"ready", "timeout"}:
+        assert probes == pytest.approx([2.0, 0.95])
+        if scenario == "ready":
+            assert "daemon already running" in result.stdout
+        else:
+            assert result.stderr.startswith("start: existing StackOS daemon did not become ready")
+    else:
+        assert "did not become ready" not in result.stderr
+        if scenario == "exited":
+            assert "daemon exited before becoming ready" in result.stderr
+            assert now < 3.0
+        elif scenario == "unknown":
+            assert "run `stackos restart`" in result.stderr
+            assert len(probes) <= 1
+        else:
+            assert "non-StackOS process" in result.stderr
+            assert not probes
+
+
 def test_start_and_upgrade_postflight_accept_750ms_healthy_daemon(
     sandbox: Path,
     monkeypatch: pytest.MonkeyPatch,

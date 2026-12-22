@@ -2954,3 +2954,40 @@ def test_cli_install_prepared_integrations_reconciles_mcp_and_launcher_only(
     )
     assert res.exit_code == 0, res.stdout
     assert called == ["launcher", "mcp"]
+
+
+def test_prepared_integrations_require_live_launchd_owner(
+    sandbox: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = local_cli.get_settings()
+    plist = launchd_cli._launchd_plist_path(sandbox)
+    plist.parent.mkdir(parents=True)
+    plist.write_bytes(
+        launchd_cli._launchd_plist_content(
+            settings, home=sandbox, host=settings.host, port=settings.port, log_level="INFO"
+        )
+    )
+    settings.pid_path.write_text("123\n")
+    calls: list[str] = []
+    monkeypatch.setattr(installer, "ensure_browser_launcher", lambda **kw: (True, "ready"))
+    monkeypatch.setattr(
+        installer, "repair_mcp_hosts", lambda **kw: calls.append("repair") or (True, [])
+    )
+    args = ["install", "--prepared-integrations", "--require-launchd", "--skip-doctor"]
+    for loaded, output in [
+        (False, "Could not find service"),
+        (True, f"program = {sys.executable}\nstate = running\npid = 456"),
+        (True, "program = /old/python\nstate = running\npid = 123"),
+    ]:
+        monkeypatch.setattr(launchd_cli, "_launchd_loaded", lambda pair=(loaded, output): pair)
+        result = CliRunner().invoke(app, args, catch_exceptions=False)
+        assert result.exit_code == 3, result.output
+        assert calls == []
+    monkeypatch.setattr(
+        launchd_cli,
+        "_launchd_loaded",
+        lambda: (True, f"\tprogram = {sys.executable}\n\tstate = running\n\tpid = 123"),
+    )
+    result = CliRunner().invoke(app, args, catch_exceptions=False)
+    assert result.exit_code == 0, result.output
+    assert calls == ["repair"]

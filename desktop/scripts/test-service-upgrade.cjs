@@ -560,6 +560,10 @@ if (process.argv[2] === "restart") {
         `#!${process.execPath}
 const fs = require("node:fs");
 fs.appendFileSync(${JSON.stringify(fakeCallLog)}, JSON.stringify(process.argv.slice(2)) + "\\n");
+if (fs.existsSync(${JSON.stringify(fakeCallLog + ".detached")})) {
+  // No live job. Stop the fixture at the full repair, before restart.
+  process.exitCode = process.argv.includes("--require-launchd") ? 3 : 1;
+}
 if (process.argv[2] === "autostart") {
   console.log(JSON.stringify({
     plist_present: true,
@@ -617,7 +621,21 @@ if (process.argv[2] === "autostart") {
           .trim()
           .split("\n")
           .map(JSON.parse);
-        assert.deepEqual(fastCalls, [["install", "--prepared-integrations", "--skip-doctor"]]);
+        const guarded = ["install", "--prepared-integrations", "--skip-doctor", "--require-launchd"];
+        assert.deepEqual(fastCalls, [guarded]);
+
+        // A detached service can be healthy while the matching plist is unloaded.
+        fs.writeFileSync(fakeCallLog, "");
+        fs.writeFileSync(fakeCallLog + ".detached", "");
+        const detached = await service.repairPreparedInstall({
+          checkHealthFn: async () => ({ ok: true, statusCode: 200 })
+        });
+        assert.equal(detached.phase, "prepared-launchd-repair");
+        assert.deepEqual(fs.readFileSync(fakeCallLog, "utf8").trim().split("\n").map(JSON.parse), [
+          guarded,
+          ["install", "--launchd", "--no-launchd-bootstrap", "--force", "--skip-doctor"]
+        ]);
+        fs.unlinkSync(fakeCallLog + ".detached");
 
         // Unhealthy daemon falls back to `autostart status --json`!
         fs.writeFileSync(fakeCallLog, "");
@@ -651,6 +669,18 @@ if (process.argv[2] === "autostart") {
     }
 
     // Verify classification of crash vs slow-startup vs non-readiness phases.
+    const existingStart = {
+      ok: false,
+      args: ["start", "--timeout", "20"],
+      stderr: "start: existing StackOS daemon did not become ready (port 127.0.0.1:5180 not yet listening)"
+    };
+    assert.equal(service.isLateReadinessRecoverable(existingStart), true);
+    for (const stderr of [
+      "start: existing StackOS daemon exited before becoming ready",
+      "error: daemon process or port is present but health is not ready; run `stackos restart`."
+    ]) {
+      assert.equal(service.isLateReadinessRecoverable({ ...existingStart, stderr }), false);
+    }
     const crashRestart = {
       ok: false,
       phase: "restart",
