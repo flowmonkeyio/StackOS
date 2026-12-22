@@ -20,6 +20,14 @@ In disposable homes, the signed packaged CLI passed fresh installation, repair, 
 
 The [release receipt](./receipt.json) records the hashes and public checks. All six staged files matched over HTTPS while the stable installer and feed still served 3.0.6. The stable installer changed first. After confirming its hash and the unchanged 3.0.6 feed, we switched the feed. All six live files matched the build. The four versioned 3.0.6 files remained available at their recorded sizes.
 
-A disposable Electron client reporting version 3.0.6 downloaded the verified ZIP from the local and public feeds and reached **Install update and restart**. A missing feed disabled download and preserved the disposable database and authentication files. These checks stopped before native installation and relaunch. The shared local test app remained in place.
+A disposable Electron client reporting version 3.0.6 downloaded the verified ZIP from the local and public feeds and reached **Install update and restart**. A missing feed disabled download and preserved the disposable database and authentication files. These checks stopped before native installation and relaunch. The shared local test app remained in place during publication.
 
 To withdraw the offer, verify the saved feed and installer against the [3.0.6 receipt](../stackos-3.0.6/receipt.json). Restore the previous feed first and the stable installer second, checking each over HTTPS. Machines already upgraded require separate recovery.
+
+## Local installation after publication
+
+On one Mac, we ran `prepare-upgrade --target-archive` against the verified release ZIP, manually replaced the unsigned 3.0.6 test app and opened signed build `20261222T071833Z`. The installed app passed signature, Gatekeeper and stapled ticket checks. The native updater’s installation step remains untested.
+
+Preparation took 12.09 seconds while the old app was open. After launch, the daemon reported healthy at 8.01 seconds and Desktop saved setup at 10.00 seconds. The full interval from the start of preparation to saved setup was 22.38 seconds. We confirmed the workspace displayed 3.0.7 separately from the timing measurement.
+
+The packaged daemon owned port 5180 under launchd. Both installation and strict Doctor passed. StackOS consumed all four checkpoints and their continuations settled without issues. The database retained its identity and authentication file metadata stayed unchanged.

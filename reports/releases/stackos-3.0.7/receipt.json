@@ -278,6 +278,41 @@
       "packaged_files": 762,
       "scope": "The local test exercised the upgrade changes before the 3.0.7 version change."
     },
-    "signed_install_and_relaunch_observed": false
+    "signed_install_and_relaunch_observed": true,
+    "post_install_verification": {
+      "publication_commit": "5e5c61faf5b6152d9288a1d554edffb31f74af6c",
+      "publication_receipt_sha256": "49735c0a29b35d589837697ff02ee5715d0c111dc2fdc3ca0de82ab13463374a",
+      "installed_proof_sha256": "acd23c897182c4b57a81475d308716c08d3e9d9bdaf2970cb4900ef184d32760",
+      "method": "Manual replacement from the verified release ZIP after prepare-upgrade --target-archive, followed by a Desktop launch.",
+      "native_updater_install_tested": false,
+      "version": "3.0.7",
+      "buildId": "20261222T071833Z",
+      "preparedAt": "2026-12-22T08:11:33.504Z",
+      "bundle": {
+        "archive": "stackos-3.0.7-mac-arm64.zip",
+        "archive_sha256": "2d186a78bbee98ec453fc303f078738c9dcfc1c2f09f91f7211ea3e3b082a40b",
+        "codesign_deep_strict": "passed",
+        "gatekeeper": "passed",
+        "stapler_validate": "passed"
+      },
+      "runtime": {
+        "launchd_packaged_daemon_owns_port_5180": true,
+        "health_http": 200,
+        "installation_doctor_exit": 0,
+        "strict_doctor_exit": 0,
+        "workspace_overview_loaded": true,
+        "database_identity_and_auth_metadata_preserved": true,
+        "checkpoints_consumed": 4,
+        "continuations_settled": 4,
+        "checkpoint_issues": 0
+      },
+      "timings_ms": {
+        "samples": 1,
+        "prepare_upgrade": 12090,
+        "launch_to_healthy": 8009,
+        "launch_to_setup_saved": 10000,
+        "prepare_start_to_setup_saved": 22376
+      }
+    }
   }
 }
