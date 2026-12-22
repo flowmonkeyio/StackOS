@@ -84,6 +84,126 @@ def test_finish_rejoins_queue_once_and_fences_original_callback(session, project
     assert len(new.jobs) == 1
 
 
+def test_daemon_finish_commits_before_background_registration(
+    delivery_engine, project_id, tmp_path, monkeypatch
+):
+    import asyncio
+    import sqlite3
+    from threading import get_ident
+    from types import SimpleNamespace
+
+    from stackos.api import health
+    from stackos.config import Settings
+    from stackos.jobs.scheduler import build_scheduler
+    from stackos.operations.maintenance import FinishUpgradeInput, finish_upgrade
+    from stackos.repositories.managed_upgrades import ManagedUpgradeRepository
+
+    old = QueuedScheduler()
+    with Session(delivery_engine) as session:
+        prepared_task(session, project_id)
+        submit(session, project_id, tmp_path, old)
+        prepare(session, old)
+
+    failed, entered, release, dispatched = Event(), Event(), Event(), Event()
+    workers, handoffs, probes = [], [], []
+    reserve = task_delivery._reserve_delivery
+    check_db = health._check_db
+
+    def probe(engine):
+        probes.append(get_ident())
+        return check_db(engine)
+
+    def blocked_reservation(*args):
+        workers.append(get_ident())
+        if not failed.is_set():
+            failed.set()
+            raise sqlite3.OperationalError("Transient failure before reservation")
+        entered.set()
+        assert release.wait(5)
+        return reserve(*args)
+
+    def callback(**kwargs):
+        handoffs.append(kwargs["handoff_id"])
+        dispatched.set()
+
+    def unexpected_recovery(**kwargs):
+        pytest.fail("An active upgrade owns continuation through finish")
+
+    monkeypatch.setattr(task_delivery, "continue_delivery", unexpected_recovery)
+    monkeypatch.setattr(task_delivery, "_reserve_delivery", blocked_reservation)
+    monkeypatch.setattr(task_delivery, "run_delivery", callback)
+    monkeypatch.setattr(health, "_check_db", probe)
+
+    async def run():
+        scheduler = build_scheduler(Settings(), delivery_engine, background_delivery=True)
+        scheduler.managed_upgrade_identity = IDENTITY["target_identity"]
+        generation = task_delivery._admission_id(scheduler)
+        request = FinishUpgradeInput(
+            upgrade_id=IDENTITY["upgrade_id"],
+            target_identity=IDENTITY["target_identity"],
+            expected_revision=2,
+            daemon_generation=generation,
+            doctor_exit_code=0,
+            doctor_evidence_ref="fixture:doctor:exit-0",
+        )
+
+        async def postflight():
+            with Session(delivery_engine) as session:
+                ctx = SimpleNamespace(
+                    session=session,
+                    extras={
+                        "scheduler": scheduler,
+                        "session_factory": lambda: Session(delivery_engine),
+                        "auth_scope": "daemon-admin",
+                        "trusted_local_admin": True,
+                        "surface": "rest",
+                    },
+                )
+                return (await finish_upgrade(request, ctx, None)).data
+
+        scheduler.start()
+        try:
+            await scheduler.task_delivery_startup
+            result = await postflight()
+            assert await asyncio.to_thread(failed.wait, 5)
+            assert probes and get_ident() not in probes
+            assert get_ident() not in workers
+            assert result["status"] == "continued" and not result["recovery_required"]
+            assert result["checkpoints"][0]["continuation_state"] == "pending"
+            with Session(delivery_engine) as session:
+                status = ManagedUpgradeRepository(session).status
+                durable = status(IDENTITY["upgrade_id"], daemon_generation=generation)
+                assert durable["checkpoints"] == result["checkpoints"]
+                task = (
+                    TrackerRepository(session)
+                    .get(project_id=project_id, task_key="deliver")
+                    .tasks[0]
+                )
+                handoff = task.metadata_json["delivery"]["handoff_id"]
+                assert status(IDENTITY["upgrade_id"], daemon_generation="later")[
+                    "recovery_required"
+                ]
+            # A retry and a burst of concurrent wakeups share the same handoff.
+            request.expected_revision = result["revision"]
+            request.doctor_evidence_ref = "fixture:doctor:fresh-retry"
+            assert await postflight() == result
+            assert await asyncio.to_thread(entered.wait, 5)
+            for _ in range(5):
+                scheduler.task_delivery_drain()
+            await asyncio.sleep(0)
+            assert len(workers) == 2 and not handoffs
+            release.set()
+            assert await asyncio.to_thread(dispatched.wait, 5)
+        finally:
+            release.set()
+            await scheduler.task_delivery_stop()
+            scheduler.shutdown(wait=True)
+            await asyncio.sleep(0)
+        assert handoffs == [handoff]
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize(
     "change",
     [
@@ -213,6 +333,58 @@ def test_finish_transaction_and_dispatch_gap_are_retry_safe(
     assert task_delivery._checkpoint_task is original
 
 
+def test_failed_registration_holds_exact_owner_and_wakes_other_continuations(
+    session, project_id, tmp_path
+):
+    from stackos.repositories.managed_upgrades import ManagedUpgradeRepository
+    from stackos.repositories.projects import ProjectRepository
+
+    other = (
+        ProjectRepository(session).create(slug="other", name="Other", domain="fixture.test").data.id
+    )
+    old = QueuedScheduler()
+    for project in (project_id, other):
+        root = tmp_path / str(project)
+        root.mkdir()
+        prepared_task(session, project)
+        submit(session, project, root, old)
+    prepare(session, old)
+    wakes = []
+
+    class Scheduler(QueuedScheduler):
+        def task_delivery_drain(self):
+            wakes.append(True)
+
+        def add_job(self, function, **options):
+            if options["kwargs"]["project_id"] == project_id:
+                raise RuntimeError("First registration failed")
+            return super().add_job(function, **options)
+
+    target = Scheduler()
+
+    def drain():
+        wakes.pop()
+        task_delivery.drain_delivery(
+            session_factory=lambda: Session(session.get_bind()), scheduler=target
+        )
+
+    committed = finish(session, target)
+    assert not committed["recovery_required"]
+    with pytest.raises(RuntimeError, match="First registration failed"):
+        drain()
+    drain()
+    assert [job["kwargs"]["project_id"] for _, job in target.jobs] == [other]
+    session.expire_all()
+    current = ManagedUpgradeRepository(session).status(
+        IDENTITY["upgrade_id"], daemon_generation=task_delivery._admission_id(target)
+    )
+    assert current["recovery_required"]
+    retry = finish(session, target, current["revision"])
+    assert retry["status"] == "partial" and retry["recovery_required"]
+    drain()
+    assert len(target.jobs) == 1
+
+
 def test_committed_continuation_recovers_in_new_generation(
     session, project_id, tmp_path, monkeypatch
 ):
@@ -230,6 +402,11 @@ def test_committed_continuation_recovers_in_new_generation(
     notes.write_text("operator edit before pending handoff recovery")
     recovered = QueuedScheduler()
     assert task_delivery._admission_id(recovered) != task_delivery._admission_id(target)
+    # Ordinary startup recovery must not steal this pending managed handoff.
+    task_delivery.continue_delivery(
+        session_factory=lambda: Session(session.get_bind()), scheduler=recovered
+    )
+    assert not recovered.jobs
     retried = finish(session, recovered, committed["revision"])
     assert retried["status"] == "continued", retried
     assert notes.read_text() == "operator edit before pending handoff recovery"

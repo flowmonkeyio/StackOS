@@ -962,7 +962,7 @@ preparation. It is unavailable to project MCP agents, console tokens and workflo
 grants. Supply `upgrade_id`, the declared `target_identity`, `expected_revision`,
 the target's `daemon_generation` from `maintenance.upgradeStatus.runtime`, and
 `doctor_exit_code` plus `doctor_evidence_ref` from the installer/operator's actual
-target doctor command. The daemon checks its own database and running scheduler;
+target [Doctor check](upgrade.md#what-happens-during-upgrade). The daemon checks its own database and running scheduler;
 the caller cannot assert health. A nonzero doctor exit, wrong target or stale
 generation returns structured 409 repair context without releasing the fence.
 The doctor receipt is a local-admin attestation; it is not a daemon-executed doctor.
@@ -1014,6 +1014,12 @@ unfinished continuations from a different current daemon generation. A stored
 `continued` result alone is not proof that dispatch happened. Queue reservation
 can advance the observed continuation state without changing the upgrade revision;
 pending work in the current generation still waits on the ordinary queue limits.
+
+The daemon returns the committed checkpoint state before background scheduler
+registration. A worker reserves slots and registers callbacks off the event
+loop. Requests during a pass cause another pass over the same durable queue.
+Shutdown waits for active registration. Read `maintenance.upgradeStatus` for
+later dispatch and recovery state.
 
 Repeated finish does not consume a checkpoint twice. A same-generation retry
 asks the existing queue to drain. After generation loss, explicit finish of the

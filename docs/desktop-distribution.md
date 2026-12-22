@@ -523,21 +523,29 @@ That bypass is not valid public release evidence.
 
 The macOS app ships as a DMG and ZIP from electron-builder.
 [Desktop startup](../desktop/src/main.js) delegates installation and explicit
-repair to the [service](../desktop/src/service.js). For a full install on
-macOS the desktop shell invokes the CLI in this order.
+repair to the [service](../desktop/src/service.js). For an automatic full install
+on macOS the desktop shell invokes the CLI in this order.
 
 ```bash
-stackos install --launchd --no-launchd-bootstrap --force --skip-doctor
+stackos install --launchd --no-launchd-bootstrap --force --skip-doctor --defer-optional-hosts
 stackos restart --timeout 20
 ```
 
 Restart owns the single bootstrap. On a warm launch with a matching plist and
 healthy service, Desktop calls `install --prepared-integrations --skip-doctor
---require-launchd`. The CLI checks the loaded program and daemon PID against
+--require-launchd --defer-optional-hosts`. The CLI checks the loaded program and daemon PID against
 the selected installation before refreshing integrations. Exit 3 requests a
 full repair, including when a detached daemon is serving HTTP. If a known
 daemon is still starting, `start` waits for readiness and Desktop keeps polling
 after a timeout. An unknown listener does not qualify for recovery.
+
+The installer repairs existing owned registrations before opening. When its
+final JSON line reports `optional_hosts_pending: true`, Desktop waits for
+successful workspace load, including after late readiness, then runs
+`install --optional-hosts-only --skip-doctor` in the background. This pass
+rechecks ownership and connects only unselected, unmanaged hosts eligible
+for automatic setup. A failed background connection can retry on the next
+launch. Explicit Install or Repair runs the full host pass synchronously.
 
 The service checks daemon health after restart. Explicit repair runs
 `stackos doctor --json` separately and validates the installation result.

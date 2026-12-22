@@ -350,7 +350,8 @@ def test_install_and_restart_use_maintenance_before_side_effects(tmp_path, monke
     monkeypatch.setattr(processes, "_terminate_daemon_processes", terminate)
     monkeypatch.setattr(processes, "_spawn_detached_daemon", spawn)
 
-    def finish(context, *, upgrade_id):
+    def finish(context, *, upgrade_id, doctor_process):
+        assert doctor_process is not None
         assert context.port == 29685 and upgrade_id == "fixture"
         events.append("finish")
 
@@ -429,8 +430,57 @@ def test_target_doctor_retains_actual_command_exit_and_selected_context(
     assert receipt["command"][-3:] == ["doctor", "--json", "--installation"]
     assert receipt["exit_code"] == exit_code
     assert receipts[0].stat().st_mode & 0o777 == 0o600
+    assert receipt["preloaded"] is False and json.loads(receipt["stdout"]) == envelope
+    assert seen[0][1]["env"]["STACKOS_HOST"] == settings.host
+    assert seen[0][1]["env"]["STACKOS_PORT"] == str(settings.port)
     assert seen[0][1]["env"]["STACKOS_DATA_DIR"] == str(settings.data_dir)
     assert seen[0][1]["env"]["STACKOS_STATE_DIR"] == str(settings.state_dir)
+
+
+@pytest.mark.parametrize("state", ["pending", "dispatched", "settled"])
+def test_named_finish_retries_only_current_generation_pending(settings, monkeypatch, state):
+    from stackos.cli import upgrade_commands as caller
+    from stackos.operations.maintenance import runtime_identity
+
+    events = []
+    target = runtime_identity()
+    status = {
+        "status": "continued",
+        "upgrade_id": "retry-pending",
+        "target_identity": target,
+        "revision": 2,
+        "fenced": False,
+        "recovery_required": False,
+        "runtime": {"running_identity": target, "daemon_generation": "current"},
+        "checkpoints": [
+            {
+                "status": "consumed",
+                "continuation_generation": "current",
+                "continuation_state": state,
+            }
+        ],
+    }
+
+    def call(context, name, arguments):
+        events.append(name)
+        assert arguments["upgrade_id"] == status["upgrade_id"]
+        if name == "upgradeStatus":
+            return status
+        assert arguments["daemon_generation"] == "current"
+        assert arguments["expected_revision"] == 2
+        return {"data": status}
+
+    monkeypatch.setattr(caller, "_call", call)
+    monkeypatch.setattr(caller, "_daemon_health_ok", lambda *args: events.append("health") or True)
+    monkeypatch.setattr(
+        caller, "run_target_doctor", lambda _settings: events.append("doctor") or "receipt"
+    )
+    assert caller.finish_pending_upgrade(settings, status["upgrade_id"]) == status
+    assert events == (
+        ["upgradeStatus", "health", "doctor", "finishUpgrade"]
+        if state == "pending"
+        else ["upgradeStatus"]
+    )
 
 
 def test_clone_install_prepares_before_dependency_sync(tmp_path):
@@ -574,7 +624,32 @@ def test_partial_finish_explicit_retry_preserves_safe_and_unrelated_work(
                 ).all()
             }
 
-    before = metadata()
+    def registered_snapshot(task_key):
+        from threading import Event
+
+        from apscheduler.events import EVENT_JOB_ADDED
+
+        # Finish commits the handoff before asynchronous registration. Take
+        # both snapshots at the same point in that handoff's lifecycle.
+        scheduler = api.app.state.scheduler
+        job_id = metadata()[task_key]["delivery"]["job_ref"]
+        added = Event()
+
+        def acknowledge(event):
+            if event.job_id == job_id:
+                added.set()
+
+        scheduler.add_listener(acknowledge, EVENT_JOB_ADDED)
+        try:
+            if scheduler.get_job(job_id, jobstore="memory") is None:
+                assert added.wait(5), job_id
+            snapshot = metadata()
+            assert snapshot[task_key]["delivery"]["slot_reserved"]
+            return snapshot
+        finally:
+            scheduler.remove_listener(acknowledge)
+
+    before = registered_snapshot("safe")
     moved.rename(original)
     calls.clear()
     retry = CliRunner().invoke(app, ["finish-upgrade", "--upgrade-id", partial["upgrade_id"]])
@@ -587,14 +662,7 @@ def test_partial_finish_explicit_retry_preserves_safe_and_unrelated_work(
     finish = next(call["body"]["arguments"] for call in calls if "finishUpgrade" in call["path"])
     assert finish["upgrade_id"] == partial["upgrade_id"]
     assert finish["expected_revision"] == partial["revision"]
-    from stackos import task_delivery
-
-    # The response precedes asynchronous queue draining. Complete that owner
-    # before comparing saved metadata; pending -> dispatched is observable.
-    task_delivery.drain_delivery(
-        session_factory=lambda: Session(api.app.state.engine), scheduler=api.app.state.scheduler
-    )
-    after = metadata()
+    after = registered_snapshot("deliver")
     assert after["safe"] == before["safe"]
     assert after["unrelated"] == before["unrelated"]
     assert after["deliver"]["delivery"]["upgrade_checkpoint"]["status"] == "consumed"

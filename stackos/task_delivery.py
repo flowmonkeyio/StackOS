@@ -1438,7 +1438,18 @@ def finish_managed_upgrade(
             row.updated_at = datetime.now(UTC).replace(tzinfo=None)
             session.add(row)
             session.commit()
+        # The daemon wakes a background worker. Capture the durable state
+        # under the launch lock so that registration cannot delay or change
+        # this response. A pending continuation still requires exact recovery
+        # if the target generation disappears before reservation.
+        if getattr(scheduler, "task_delivery_drain", None) is not None:
+            result = upgrades.status(upgrade_id, daemon_generation=identity)
+        else:
+            result = None
     _request_delivery_drain(session_factory, scheduler)
+    if result is not None:
+        return result
+    # Synchronous schedulers can report the completed registration.
     with session_factory() as session:
         return ManagedUpgradeRepository(session).status(upgrade_id, daemon_generation=identity)
 
@@ -4418,24 +4429,32 @@ def drain_delivery(*, session_factory, scheduler: BaseScheduler) -> None:
                         task_key=task_key,
                         handoff_id=state["handoff_id"],
                     )
-                with suppress(JobLookupError):
-                    scheduler.remove_job(state["job_ref"], jobstore="memory")
+            with suppress(JobLookupError):
+                scheduler.remove_job(state["job_ref"], jobstore="memory")
+            # This handoff is fenced. Let the daemon pick up independent
+            # queued work even if no running callback remains to wake it.
+            if getattr(scheduler, "task_delivery_drain", None) is not None:
+                _request_delivery_drain(session_factory, scheduler)
             raise
         with managed_launch_lock, session_factory() as session:
             repo = TrackerRepository(session)
             task = _task(repo, project_id, task_key)
-            if not _delivery_active(task, state["handoff_id"]):
-                try:
-                    scheduler.remove_job(state["job_ref"], jobstore="memory")
-                except JobLookupError:
-                    pass  # Dequeued callbacks retain their slot until retirement.
-                else:
-                    _release_delivery_slot(
-                        session_factory=session_factory,
-                        project_id=project_id,
-                        task_key=task_key,
-                        handoff_id=state["handoff_id"],
-                    )
+            if _delivery_active(task, state["handoff_id"]):
+                continue
+        # An exact job ID is immutable for this handoff. Do not hold the
+        # launch lock while waiting for the job store: scheduler shutdown
+        # can hold that store while joining callbacks that need to retire.
+        try:
+            scheduler.remove_job(state["job_ref"], jobstore="memory")
+        except JobLookupError:
+            pass  # Dequeued callbacks retain their slot until retirement.
+        else:
+            _release_delivery_slot(
+                session_factory=session_factory,
+                project_id=project_id,
+                task_key=task_key,
+                handoff_id=state["handoff_id"],
+            )
 
 
 def _release_delivery_slot(*, session_factory, project_id, task_key, handoff_id, confirmed=False):
@@ -4495,7 +4514,7 @@ def _request_delivery_drain(session_factory, scheduler):
     try:
         request = getattr(scheduler, "task_delivery_drain", None)
         if request is not None:
-            # Daemon callbacks return before its event loop performs registration.
+            # Daemon callbacks queue registration on an independent worker.
             # shutdown(wait=True) holds scheduler locks while waiting for workers.
             request()
         else:

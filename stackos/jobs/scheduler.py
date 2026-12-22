@@ -43,6 +43,7 @@ Timezone is ``UTC`` for the scheduler globally.
 from __future__ import annotations
 
 import asyncio
+import logging
 from typing import Any
 
 from apscheduler.events import EVENT_JOB_MISSED, EVENT_SCHEDULER_STARTED
@@ -81,8 +82,14 @@ def task_executor(scheduler: BaseScheduler, project_id: int) -> str:
     return alias
 
 
-def build_scheduler(settings: Settings, engine: Engine) -> AsyncIOScheduler:
+def build_scheduler(
+    settings: Settings, engine: Engine, *, background_delivery: bool = False
+) -> AsyncIOScheduler:
     """Return an ``AsyncIOScheduler`` wired against the daemon's engine.
+
+    The daemon opts into background delivery and joins it before shutdown.
+    Bare schedulers can use thread-local SQLite and dispose the job store
+    immediately after start, so their recovery stays on the owning thread.
 
     ``tests/integration/test_jobs/test_apscheduler_config.py`` pins the
     executor, job store and job defaults (audit MAJOR-23).
@@ -115,18 +122,20 @@ def build_scheduler(settings: Settings, engine: Engine) -> AsyncIOScheduler:
         timezone="UTC",
     )
 
-    def started(_event: Any) -> None:
-        scheduler.task_delivery_started = True
+    def recover() -> None:
         with Session(engine) as session:
             conn = session.connection()
-            has_table = (
-                conn.exec_driver_sql(
-                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='tracker_tasks'"
-                ).first()
-                is not None
-            )
+            tables = conn.exec_driver_sql(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type='table' "
+                "AND name IN ('tracker_tasks', 'managed_upgrades')"
+            ).scalar_one()
             has_delivery = (
-                has_table
+                tables == 2
+                # continue_delivery would immediately return at an active
+                # upgrade fence. Avoid scanning task JSON and importing the
+                # delivery runtime on this path. The writer rechecks the fence.
+                and conn.exec_driver_sql("SELECT 1 FROM managed_upgrades WHERE active = 1").first()
+                is None
                 and conn.exec_driver_sql(
                     "SELECT 1 FROM tracker_tasks "
                     "WHERE json_extract(metadata_json, '$.delivery') IS NOT NULL LIMIT 1"
@@ -139,19 +148,57 @@ def build_scheduler(settings: Settings, engine: Engine) -> AsyncIOScheduler:
 
         continue_delivery(session_factory=lambda: Session(engine), scheduler=scheduler)
 
-    scheduler.add_listener(started, EVENT_SCHEDULER_STARTED)
-
-    def _drain_on_loop() -> None:
+    def drain() -> None:
         from stackos.task_delivery import drain_delivery
 
         drain_delivery(session_factory=lambda: Session(engine), scheduler=scheduler)
 
-    try:
+    # Only the event loop updates these flags. A callback retiring while a
+    # drain is in progress requests another pass, even if the worker has
+    # already inspected the last slot. The database remains the only queue.
+    worker: asyncio.Task[None] | None = None
+    requested = False
+    closing = False
+
+    async def drain_requested() -> None:
+        nonlocal requested
+        while requested and not closing and scheduler.running:
+            requested = False
+            try:
+                await asyncio.to_thread(drain)
+            except Exception:
+                logging.getLogger(__name__).exception("Queued task registration failed")
+
+    def request_on_loop() -> None:
+        nonlocal worker, requested
+        if closing or not scheduler.running:
+            return
+        requested = True
+        if worker is None or worker.done():
+            worker = asyncio.create_task(drain_requested())
+
+    def started(_event: Any) -> None:
         loop = asyncio.get_running_loop()
-    except RuntimeError:
-        loop = None  # Configuration-only callers need no live callback dispatcher.
-    if loop is not None:
-        scheduler.task_delivery_drain = lambda: loop.call_soon_threadsafe(_drain_on_loop)
+        scheduler.task_delivery_started = True
+        if not background_delivery:
+            scheduler.task_delivery_drain = lambda: loop.call_soon_threadsafe(drain)
+            recover()
+            return
+        scheduler.task_delivery_drain = lambda: loop.call_soon_threadsafe(request_on_loop)
+        scheduler.task_delivery_startup = loop.run_in_executor(None, recover)
+
+    async def stop_delivery() -> None:
+        nonlocal closing
+        closing = True
+        # Avoid racing add_job with shutdown, which waits for callbacks
+        # while holding the scheduler's executor and job store locks.
+        await asyncio.gather(scheduler.task_delivery_startup, return_exceptions=True)
+        if worker is not None:
+            await asyncio.shield(worker)
+
+    if background_delivery:
+        scheduler.task_delivery_stop = stop_delivery
+    scheduler.add_listener(started, EVENT_SCHEDULER_STARTED)
 
     def _on_job_missed(event: Any) -> None:
         if not str(getattr(event, "job_id", "")).startswith("task-delivery:"):

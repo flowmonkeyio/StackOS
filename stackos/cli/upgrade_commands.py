@@ -7,6 +7,8 @@ import os
 import re
 import subprocess
 import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
 from hashlib import sha256
 from pathlib import Path
 from typing import Annotated, NoReturn
@@ -186,7 +188,12 @@ def prepare_for_upgrade(settings: Settings, target_identity: str, *, only_if_cha
     return result
 
 
-def run_target_doctor(settings: Settings) -> str:
+_DOCTOR_TIMEOUT = 90.0
+
+
+def _doctor_invocation(settings: Settings) -> tuple[list[str], dict[str, str]]:
+    from .doctor_commands import _DOCTOR_GATE_ENV
+
     command = [sys.executable, "-m", "stackos", "doctor", "--json", "--installation"]
     env = {
         **os.environ,
@@ -195,36 +202,96 @@ def run_target_doctor(settings: Settings) -> str:
         "STACKOS_DATA_DIR": str(settings.data_dir),
         "STACKOS_STATE_DIR": str(settings.state_dir),
     }
-    failure = None
+    env.pop(_DOCTOR_GATE_ENV, None)
+    return command, env
+
+
+@contextmanager
+def preload_target_doctor(settings: Settings | None) -> Iterator[subprocess.Popen[str] | None]:
+    """Own the single installation Doctor from restart through postflight."""
+    from .doctor_commands import _DOCTOR_GATE_ENV
+
+    if settings is None:
+        yield None
+        return
+    command, env = _doctor_invocation(settings)
     try:
-        result = subprocess.run(command, env=env, capture_output=True, text=True, timeout=90)
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        result = None
+        process = subprocess.Popen(
+            command,
+            env={**env, _DOCTOR_GATE_ENV: "1"},
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+    except OSError:
+        # No process started. Use the ordinary bounded invocation after health.
+        yield None
+        return
+    with process:
+        try:
+            yield process
+        finally:
+            # Readiness failure, early return, interruption or timeout must never
+            # leave a waiting Doctor or its host worker threads behind.
+            if process.poll() is None:
+                process.kill()
+
+
+def run_target_doctor(settings: Settings, process: subprocess.Popen[str] | None = None) -> str:
+    from .doctor_commands import _DOCTOR_PERMIT
+
+    command, env = _doctor_invocation(settings)
+    failure = None
+    stdout = stderr = ""
+    exit_code = None
+    try:
+        if process is None:
+            result = subprocess.run(
+                command, env=env, capture_output=True, text=True, timeout=_DOCTOR_TIMEOUT
+            )
+            exit_code, stdout, stderr = result.returncode, result.stdout, result.stderr
+        else:
+            if process.poll() is not None:
+                failure = "PrematureExit"
+            stdout, stderr = process.communicate(
+                input=None if failure else _DOCTOR_PERMIT, timeout=_DOCTOR_TIMEOUT
+            )
+            exit_code = process.returncode
+    except (OSError, UnicodeError, subprocess.TimeoutExpired) as exc:
         failure = type(exc).__name__
+        if isinstance(exc, subprocess.TimeoutExpired):
+            stdout = (exc.stdout or b"").decode(errors="replace")
+            stderr = (exc.stderr or b"").decode(errors="replace")
+            if process is not None:
+                process.kill()
+                exit_code = process.wait()
     receipt = settings.state_dir / f"managed-upgrade-doctor-{uuid4().hex}.json"
     with os.fdopen(os.open(receipt, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "w") as stream:
         json.dump(
             {
                 "command": command,
-                "exit_code": result.returncode if result else None,
-                "stdout": result.stdout if result else "",
-                "stderr": result.stderr if result else "",
+                "preloaded": process is not None,
+                "exit_code": exit_code,
+                "stdout": stdout,
+                "stderr": stderr,
                 "error_type": failure,
             },
             stream,
         )
-    if result is None:
+    if failure is not None:
         _fail(
             f"target doctor did not complete ({failure}); continuation remains incomplete. "
             f"See {receipt}; repair the target before retrying the original upgrade."
         )
     try:
-        doctor = json.loads(result.stdout)
+        doctor = json.loads(stdout)
     except ValueError:
         doctor = {}
     installation = doctor.get("installation") if isinstance(doctor, dict) else None
     if (
-        result.returncode != 0
+        type(exit_code) is not int
+        or exit_code != 0
         or not isinstance(doctor, dict)
         or not isinstance(doctor.get("checks"), dict)
         or type(doctor.get("code")) is not int
@@ -237,13 +304,18 @@ def run_target_doctor(settings: Settings) -> str:
         or installation["code"] != 0
     ):
         _fail(
-            f"target doctor failed (exit {result.returncode}); continuation remains incomplete. "
+            f"target doctor failed (exit {exit_code}); continuation remains incomplete. "
             f"See {receipt}; repair the target before retrying the original upgrade."
         )
     return str(receipt)
 
 
-def finish_pending_upgrade(settings: Settings, upgrade_id: str | None = None):
+def finish_pending_upgrade(
+    settings: Settings,
+    upgrade_id: str | None = None,
+    *,
+    doctor_process: subprocess.Popen[str] | None = None,
+):
     from stackos.operations.maintenance import runtime_identity
 
     status = _call(
@@ -251,10 +323,17 @@ def finish_pending_upgrade(settings: Settings, upgrade_id: str | None = None):
     )
     if status["status"] == "idle" and upgrade_id is None:
         return None
+    named = upgrade_id is not None
+    if named and status.get("upgrade_id") != upgrade_id:
+        _fail(f"upgrade {upgrade_id} status changed; continuation remains incomplete.")
     upgrade_id = status["upgrade_id"]
     # Consumption alone does not prove dispatch. Pending/old-generation work
     # needs the same original finish owner and current target postflight.
-    if status["status"] == "continued" and not status.get("recovery_required"):
+    pending = named and any(
+        item.get("status") == "consumed" and item.get("continuation_state") == "pending"
+        for item in status.get("checkpoints", [])
+    )
+    if status["status"] == "continued" and not status.get("recovery_required") and not pending:
         return status
     retry = f"stackos finish-upgrade --upgrade-id {upgrade_id}"
     if (
@@ -266,16 +345,36 @@ def finish_pending_upgrade(settings: Settings, upgrade_id: str | None = None):
             f"Inspect maintenance.upgradeStatus for this upgrade; after repair use `{retry}`."
         )
     runtime = status["runtime"]
-    if runtime["running_identity"] != status["target_identity"] or not _daemon_health_ok(
-        settings.host, settings.port
+    generation = runtime.get("daemon_generation")
+    if (
+        runtime["running_identity"] != status["target_identity"]
+        or not isinstance(generation, str)
+        or not generation.strip()
+        or not _daemon_health_ok(settings.host, settings.port)
     ):
         _fail(
             f"upgrade {upgrade_id} intended target is not healthy; "
             "continuation remains incomplete. "
             f"Repair/start the intended target, then use `{retry}`."
         )
+    if doctor_process is not None:
+        # The daemon can change while the health request is outstanding.
+        current = _call(settings, "upgradeStatus", {"upgrade_id": upgrade_id})
+        if (
+            current.get("upgrade_id") != upgrade_id
+            or current.get("revision") != status["revision"]
+            or current.get("status") != status["status"]
+            or current.get("target_identity") != status["target_identity"]
+            or current.get("runtime", {}).get("running_identity") != status["target_identity"]
+            or current.get("runtime", {}).get("daemon_generation") != generation
+        ):
+            _fail(f"upgrade {upgrade_id} target changed during readiness; retry with `{retry}`.")
     try:
-        evidence = run_target_doctor(settings)
+        evidence = (
+            run_target_doctor(settings, doctor_process)
+            if doctor_process is not None
+            else run_target_doctor(settings)
+        )
     except typer.Exit:
         typer.echo(f"Retry upgrade {upgrade_id} with `{retry}` after repair.", err=True)
         raise

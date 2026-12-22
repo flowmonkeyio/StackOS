@@ -529,7 +529,7 @@ function cancelLateReadinessRecovery() {
 
 async function completeWorkspaceOpen(
   generation,
-  { showProgress = true, prepareBrowser = true } = {}
+  { showProgress = true, prepareBrowser = true, optionalHostsPending = false } = {}
 ) {
   if (
     generation !== startupGeneration ||
@@ -558,6 +558,17 @@ async function completeWorkspaceOpen(
   }
   loadingPageActive = false;
   await mainWindow.loadURL(service.DAEMON_URL);
+  if (
+    generation !== startupGeneration ||
+    lateReadinessQuitting ||
+    !mainWindow ||
+    mainWindow.isDestroyed()
+  ) {
+    return false;
+  }
+  if (optionalHostsPending) {
+    void service.connectOptionalHosts();
+  }
   if (pendingDeepLink) {
     const candidate = pendingDeepLink;
     pendingDeepLink = null;
@@ -640,7 +651,10 @@ function scheduleLateReadinessRecovery(
         if (lateReadinessAbort === controller) {
           lateReadinessAbort = null;
         }
-        await completeWorkspaceOpen(generation, { showProgress: false });
+        await completeWorkspaceOpen(generation, {
+          showProgress: false,
+          optionalHostsPending: failurePayload.optionalHostsPending
+        });
         return;
       }
       if (recovered && recovered.pending) {
@@ -687,6 +701,7 @@ async function prepareAndLoadStackOS({ forceInstall = false, outcomeRef = null }
     payloadInfo,
     force: forceInstall,
     runDoctor: forceInstall,
+    deferOptionalHosts: !forceInstall,
     repairPreparedInstallBeforeReady: true,
     onProgress: showStartupProgress
   });
@@ -707,9 +722,10 @@ async function prepareAndLoadStackOS({ forceInstall = false, outcomeRef = null }
     return;
   }
 
-  const ready = await service.ensureDaemonReady({
-    onProgress: showStartupProgress
-  });
+  const ready = {
+    ...await service.ensureDaemonReady({ onProgress: showStartupProgress }),
+    optionalHostsPending: install.optionalHostsPending
+  };
   if (generation !== startupGeneration || lateReadinessQuitting) {
     if (outcomeRef) outcomeRef.result = { ok: false, cancelled: true };
     return;
@@ -729,6 +745,7 @@ async function prepareAndLoadStackOS({ forceInstall = false, outcomeRef = null }
   void service.prepareBrowserRuntime();
   const opened = await completeWorkspaceOpen(generation, {
     showProgress: true,
+    optionalHostsPending: install.optionalHostsPending,
     prepareBrowser: false
   });
   if (outcomeRef) {

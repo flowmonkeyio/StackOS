@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import stat
 import sys
 from collections import Counter
@@ -727,8 +728,30 @@ def doctor(
     _run_doctor(json_output=json_output, installation=installation)
 
 
+_DOCTOR_GATE_ENV = "_STACKOS_RESTART_DOCTOR_STDIN"
+_DOCTOR_PERMIT = "run\n"
+
+
+def _wait_for_upgrade_permit() -> None:
+    """Prepare imports only. Restart closes stdin without a permit on any failure."""
+    try:
+        from alembic.script import ScriptDirectory  # noqa: F401
+
+        import stackos.db.models  # noqa: F401
+        from stackos.plugins.manifest import get_builtin_plugin_manifest_snapshot
+
+        get_builtin_plugin_manifest_snapshot()
+    except Exception:
+        # Preloading is optional. Only the canonical checks decide readiness.
+        pass
+    if sys.stdin.readline(len(_DOCTOR_PERMIT) + 1) != _DOCTOR_PERMIT:
+        raise typer.Exit(code=1)
+
+
 def _run_doctor(*, json_output: bool = False, installation: bool = False) -> None:
     """Render the same diagnosis; installation uses its distinct host policy."""
+    if installation and json_output and os.environ.pop(_DOCTOR_GATE_ENV, None) == "1":
+        _wait_for_upgrade_permit()
     settings = get_settings()
 
     daemon_up = daemon_processes._tcp_can_connect(settings.host, settings.port)

@@ -356,7 +356,7 @@ def _build_lifespan(
         # sweep BEFORE registering recurring jobs (per audit BLOCKER-13).
         # The sweep's effects are idempotent (rows that aren't stale are
         # skipped) so re-running on every boot is fine.
-        scheduler = _sym("build_scheduler")(settings, engine)
+        scheduler = _sym("build_scheduler")(settings, engine, background_delivery=True)
         from stackos.operations.maintenance import upgrade_runtime
 
         upgrade_runtime(scheduler)  # Identify loaded target generation; never continue at startup.
@@ -420,6 +420,9 @@ def _build_lifespan(
 
         try:
             scheduler.start()
+            # Preserve the admission fence before serving traffic. Actual
+            # dispatch runs independently once recovery has committed.
+            await asyncio.shield(scheduler.task_delivery_startup)
             app.state.scheduler_running = True
 
             await _sym("restore_telegram_accounts")(engine, settings, telegram_runtime)
@@ -456,6 +459,7 @@ def _build_lifespan(
 
                     with _ctx_lib.suppress(Exception):  # pragma: no cover — defensive
                         if scheduler.running:
+                            await scheduler.task_delivery_stop()
                             stopped = asyncio.Event()
                             scheduler.add_listener(
                                 lambda _event: stopped.set(), EVENT_SCHEDULER_SHUTDOWN

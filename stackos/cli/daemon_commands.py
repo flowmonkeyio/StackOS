@@ -430,7 +430,11 @@ def restart(
 
     from stackos.operations.maintenance import runtime_identity
 
-    from .upgrade_commands import finish_pending_upgrade, prepare_for_upgrade
+    from .upgrade_commands import (
+        finish_pending_upgrade,
+        preload_target_doctor,
+        prepare_for_upgrade,
+    )
 
     requested_settings = settings.model_copy(update={"host": daemon_host, "port": daemon_port})
     maintenance = prepare_for_upgrade(requested_settings, runtime_identity(), only_if_changed=True)
@@ -509,6 +513,7 @@ def restart(
             _emit_fenced_upgrade_hint()
             raise typer.Exit(code=1)
 
+    def _wait_for_launchd(message: str) -> None:
         probe_checks = 0
         readiness_deadline = time.monotonic() + max(0.0, timeout)
         launchctl_timed_out = False
@@ -607,26 +612,30 @@ def restart(
             _emit_fenced_upgrade_hint()
             raise typer.Exit(code=1)
         typer.echo(f"restart: {message}; url=http://{daemon_host}:{daemon_port}")
-        if maintenance and maintenance.get("fenced"):
-            finish_pending_upgrade(requested_settings, upgrade_id=maintenance["upgrade_id"])
-        return
 
-    ok, message = daemon_processes._spawn_detached_daemon(
-        settings,
-        daemon_host,
-        daemon_port,
-        log_level=daemon_log_level,
-        log_path=settings.log_path,
-        cwd=Path.cwd(),
-        ready_timeout=timeout,
-    )
-    if not ok:
-        typer.echo(f"restart: {message}", err=True)
-        _emit_fenced_upgrade_hint()
-        raise typer.Exit(code=1)
-    typer.echo(f"restart: {message}")
-    if maintenance and maintenance.get("fenced"):
-        finish_pending_upgrade(requested_settings, upgrade_id=maintenance["upgrade_id"])
+    fenced = maintenance is not None and maintenance.get("fenced")
+    with preload_target_doctor(requested_settings if fenced else None) as doctor:
+        if restart_via_launchd:
+            _wait_for_launchd(message)
+        else:
+            ok, message = daemon_processes._spawn_detached_daemon(
+                settings,
+                daemon_host,
+                daemon_port,
+                log_level=daemon_log_level,
+                log_path=settings.log_path,
+                cwd=Path.cwd(),
+                ready_timeout=timeout,
+            )
+            if not ok:
+                typer.echo(f"restart: {message}", err=True)
+                _emit_fenced_upgrade_hint()
+                raise typer.Exit(code=1)
+            typer.echo(f"restart: {message}")
+        if maintenance and fenced:
+            finish_pending_upgrade(
+                requested_settings, upgrade_id=maintenance["upgrade_id"], doctor_process=doctor
+            )
 
 
 @autostart_app.command(name="install")

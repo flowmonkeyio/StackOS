@@ -92,53 +92,59 @@ async def upgrade_status(inp, ctx, _emitter):
 async def prepare_upgrade(inp, ctx, _emitter):
     from starlette.concurrency import run_in_threadpool
 
-    from stackos.task_delivery import prepare_managed_upgrade
-
     _authorize(inp, ctx)
     scheduler = ctx.extras.get("scheduler")
     factory = ctx.extras.get("session_factory")
     if scheduler is None or factory is None:
         raise ValidationError("Upgrade preparation requires the running local daemon")
-    result = await run_in_threadpool(
-        prepare_managed_upgrade,
-        session_factory=factory,
-        scheduler=scheduler,
-        upgrade_id=inp.upgrade_id,
-        source_identity=inp.source_identity,
-        target_identity=inp.target_identity,
-        expected_revision=inp.expected_revision,
-    )
+
+    def prepare():
+        from stackos.task_delivery import prepare_managed_upgrade
+
+        return prepare_managed_upgrade(
+            session_factory=factory,
+            scheduler=scheduler,
+            upgrade_id=inp.upgrade_id,
+            source_identity=inp.source_identity,
+            target_identity=inp.target_identity,
+            expected_revision=inp.expected_revision,
+        )
+
+    result = await run_in_threadpool(prepare)
     return WriteEnvelope(data=_runtime_result(result, ctx))
 
 
 async def finish_upgrade(inp, ctx, _emitter):
     from starlette.concurrency import run_in_threadpool
 
-    from stackos.task_delivery import finish_managed_upgrade
-
     _authorize(inp, ctx)
-    from stackos.api.health import _check_db
-
     scheduler = ctx.extras.get("scheduler")
     factory = ctx.extras.get("session_factory")
     if scheduler is None or factory is None:
         raise ValidationError("Upgrade continuation requires the running local daemon")
-    runtime = upgrade_runtime(scheduler)
-    result = await run_in_threadpool(
-        finish_managed_upgrade,
-        session_factory=factory,
-        scheduler=scheduler,
-        upgrade_id=inp.upgrade_id,
-        target_identity=inp.target_identity,
-        expected_revision=inp.expected_revision,
-        postflight={
-            "target_identity": runtime["running_identity"],
-            "daemon_generation": inp.daemon_generation,
-            "health_ok": bool(scheduler.running and _check_db(ctx.session.get_bind()) == "ok"),
-            "doctor_exit_code": inp.doctor_exit_code,
-            "doctor_evidence_ref": inp.doctor_evidence_ref,
-        },
-    )
+    engine = ctx.session.get_bind()
+
+    def finish():
+        from stackos.api.health import _check_db
+        from stackos.task_delivery import finish_managed_upgrade
+
+        runtime = upgrade_runtime(scheduler)
+        return finish_managed_upgrade(
+            session_factory=factory,
+            scheduler=scheduler,
+            upgrade_id=inp.upgrade_id,
+            target_identity=inp.target_identity,
+            expected_revision=inp.expected_revision,
+            postflight={
+                "target_identity": runtime["running_identity"],
+                "daemon_generation": inp.daemon_generation,
+                "health_ok": bool(scheduler.running and _check_db(engine) == "ok"),
+                "doctor_exit_code": inp.doctor_exit_code,
+                "doctor_evidence_ref": inp.doctor_evidence_ref,
+            },
+        )
+
+    result = await run_in_threadpool(finish)
     return WriteEnvelope(data=_runtime_result(result, ctx))
 
 

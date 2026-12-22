@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from functools import partial
 from typing import Any
 
 from sqlmodel import select
@@ -127,7 +128,8 @@ async def tracker_start_delivery(
     session_factory = ctx.extras.get("session_factory")
     if scheduler is None or session_factory is None:
         raise ValidationError("Task delivery requires the running StackOS daemon")
-    result = task_delivery.start_delivery(
+    start = partial(
+        task_delivery.start_delivery,
         session=ctx.session,
         session_factory=session_factory,
         scheduler=scheduler,
@@ -156,6 +158,9 @@ async def tracker_start_delivery(
         else None,
         controller_run_id=ctx.run_id,
     )
+    # Admission can drain queued work synchronously. Keep it off the daemon
+    # loop while preserving thread affinity for embedded, inline schedulers.
+    result = await run_in_threadpool(start) if hasattr(scheduler, "task_delivery_stop") else start()
     return WriteEnvelope(data=result, run_id=ctx.run_id, project_id=inp.project_id)
 
 

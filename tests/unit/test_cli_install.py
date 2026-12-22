@@ -1416,6 +1416,79 @@ def install_postflight(sandbox: Path, monkeypatch: pytest.MonkeyPatch):
         yield {"states": states, "calls": calls, "definitions": definitions}
 
 
+@pytest.mark.parametrize("prepared", [False, True])
+def test_desktop_defers_only_new_automatic_hosts(install_postflight, prepared):
+    states, calls = install_postflight["states"], install_postflight["calls"]
+    states.update(
+        {
+            "codex": "registered_stale",
+            "claude-code": "available_unregistered",
+            "claude-desktop": "available_unregistered",
+            "hermes": "available_unregistered",
+        }
+    )
+    runner = CliRunner()
+    required = ["install", "--skip-doctor", "--defer-optional-hosts"]
+    if prepared:
+        required.append("--prepared-integrations")
+    result = runner.invoke(app, required)
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout.splitlines()[-1]) == {"optional_hosts_pending": True}
+    assert calls == ["codex"]
+
+    # Ownership may change while the workspace is opening.
+    states["claude-desktop"] = "registered_unmanaged"
+    states["codex"] = "registered_stale"
+    optional = ["install", "--skip-doctor", "--optional-hosts-only"]
+    assert runner.invoke(app, optional).exit_code == 1
+    assert calls == ["codex", "claude-code"]
+    assert states["codex"] == "registered_stale"
+    assert states["claude-desktop"] == "registered_unmanaged"
+    assert states["hermes"] == "available_unregistered"
+
+    result = runner.invoke(app, required)
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout.splitlines()[-1]) == {"optional_hosts_pending": False}
+    assert calls == ["codex", "claude-code", "codex"]
+    assert runner.invoke(app, optional).exit_code == 0
+    assert calls == ["codex", "claude-code", "codex"]
+
+
+def test_deferred_install_still_blocks_failed_repairs_and_requires_existing_token(
+    sandbox, install_postflight
+):
+    states, calls = install_postflight["states"], install_postflight["calls"]
+    states.update(codex="registered_stale", registration_result="register_failed")
+    result = CliRunner().invoke(
+        app, ["install", "--skip-doctor", "--prepared-integrations", "--defer-optional-hosts"]
+    )
+    assert result.exit_code == 1
+    assert "optional_hosts_pending" not in result.stdout
+    token = sandbox / ".local/state/stackos/auth.token"
+    token.unlink()
+    states["claude-code"] = "available_unregistered"
+    result = CliRunner().invoke(app, ["install", "--skip-doctor", "--optional-hosts-only"])
+    assert result.exit_code == 1
+    assert calls == ["codex"]
+    assert not token.exists()
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["--defer-optional-hosts"],
+        ["--defer-optional-hosts", "--skip-doctor", "--mcp-only"],
+        ["--optional-hosts-only"],
+        ["--optional-hosts-only", "--skip-doctor", "--launchd"],
+        ["--optional-hosts-only", "--skip-doctor", "--defer-optional-hosts"],
+    ],
+)
+def test_optional_host_flags_validate_before_bootstrap(sandbox, args):
+    result = CliRunner().invoke(app, ["install", *args])
+    assert result.exit_code == 2
+    assert not (sandbox / ".local/state/stackos/seed.bin").exists()
+
+
 @pytest.mark.parametrize(
     "host",
     [
@@ -1603,8 +1676,31 @@ def test_managed_install_postflight_and_named_recovery(
             emitted.append((command, report.exit_code, stdout))
             return subprocess.CompletedProcess(command, report.exit_code, stdout, report.stderr)
 
+        class PreloadedDoctor:
+            returncode = None
+
+            def __init__(self, command, **kwargs):
+                assert kwargs["env"][doctor_cli._DOCTOR_GATE_ENV] == "1"
+                self.command, self.kwargs = command, kwargs
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                pass
+
+            def poll(self):
+                return self.returncode
+
+            def communicate(self, *, input, timeout):
+                assert input == doctor_cli._DOCTOR_PERMIT and timeout == 90
+                result = doctor_process(self.command, **self.kwargs)
+                self.returncode = result.returncode
+                return result.stdout, result.stderr
+
         with monkeypatch.context() as native:
             native.setattr(upgrade_cli.subprocess, "run", doctor_process)
+            native.setattr(upgrade_cli.subprocess, "Popen", PreloadedDoctor)
             command = [entry] if entry == "restart" else [entry, "--upgrade-id", upgrade_id]
             result = CliRunner().invoke(app, command)
             if damaged:
@@ -1623,6 +1719,8 @@ def test_managed_install_postflight_and_named_recovery(
             for p in settings.state_dir.glob("managed-upgrade-doctor-*.json")
         ]
         assert len(receipts) == (2 if damaged else 1)
+        assert sum(r["preloaded"] for r in receipts) == (1 if entry == "restart" else 0)
+        assert '"checks":' not in result.stdout
         assert sorted((r["command"], r["exit_code"], r["stdout"]) for r in receipts) == sorted(
             emitted
         )

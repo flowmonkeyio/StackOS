@@ -197,6 +197,7 @@ def test_scheduler_start_event_uses_the_same_queue_owner(
     delivery_engine, project_id, tmp_path, monkeypatch
 ):
     import asyncio
+    from threading import get_ident
 
     from stackos.config import Settings
     from stackos.jobs.scheduler import build_scheduler
@@ -211,18 +212,29 @@ def test_scheduler_start_event_uses_the_same_queue_owner(
         calls.append(kwargs["handoff_id"])
         invoked.set()
 
+    recover = task_delivery.continue_delivery
+    recovery_threads = []
+
+    def observe_recovery(**kwargs):
+        recovery_threads.append(get_ident())
+        recover(**kwargs)
+
+    monkeypatch.setattr(task_delivery, "continue_delivery", observe_recovery)
     monkeypatch.setattr(task_delivery, "run_delivery", callback)
 
     async def run():
-        scheduler = build_scheduler(Settings(), delivery_engine)
+        scheduler = build_scheduler(Settings(), delivery_engine, background_delivery=True)
         scheduler.start()
         try:
+            await scheduler.task_delivery_startup
+            assert recovery_threads and get_ident() not in recovery_threads
             assert await asyncio.to_thread(invoked.wait, 5)
             with Session(delivery_engine) as session:
                 assert calls == [state(session, project_id)["handoff_id"]]
                 startup(session, scheduler)
                 assert len(calls) == 1
         finally:
+            await scheduler.task_delivery_stop()
             scheduler.shutdown(wait=True)
             await asyncio.sleep(0)
 

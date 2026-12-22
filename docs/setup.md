@@ -175,9 +175,11 @@ For staged upgrades and the initial quiescent bootstrap from pre-handshake
 Registration-only repairs remain lightweight. Automatic continuation does not
 resume unrelated stopped or failed work.
 
-When the installation is current, desktop launch refreshes MCP registrations
-and the browser launcher before loading the UI. This covers late host installs
-and reset MCP configuration. A stale launchd job or a changed packaged command
+Desktop checks host ownership, repairs stale managed MCP registrations and
+refreshes the browser launcher before loading the UI. Newly available automatic
+hosts connect after the workspace opens. They may appear as available until
+the next status refresh. Explicit Install or Repair and ordinary CLI install
+complete registration before returning. A stale launchd job or a changed packaged command
 path, including after moving the app, can require a full repair and restart.
 Absent optional hosts do not block startup.
 
@@ -390,11 +392,10 @@ runtime failures still fail install/repair. Foreign same-name entries remain
 unchanged for review. CLI install retains its first-run daemon-down warning;
 desktop must observe a healthy running service before opening.
 
-Managed restart and named `finish-upgrade` recovery run
-`doctor --json --installation`. This selects the same installation policy for
-the actual process exit code while preserving strict `ok`/`code` and host
-warnings in the JSON diagnosis. The private command receipt retains that exact
-command, its real exit status and output. Continuation still requires exit 0,
+Managed restart and named `finish-upgrade` recovery use the same checks and
+result as `doctor --json --installation`. The private receipt records the
+command, installation exit code and JSON diagnosis, including
+strict `ok`/`code` and host warnings. Continuation still requires exit 0,
 a valid successful installation result, matching target identity and health.
 Ordinary `doctor --json` keeps its strict exit semantics.
 

@@ -978,6 +978,10 @@ class HostMcpAggregate:
     results: list[HostMcpResult]
 
     @property
+    def optional_hosts_pending(self) -> bool:
+        return any(_optional_registration(result) for result in self.results)
+
+    @property
     def installation_ok(self) -> bool:
         return all(host_installation_ok(result) for result in self.results)
 
@@ -1661,7 +1665,19 @@ def _inspect_definition(
     return replace(result, _execution_basis=basis[0] if basis else None)
 
 
-def repair_all(*, home: Path | None = None) -> HostMcpAggregate:
+def _optional_registration(result: HostMcpResult) -> bool:
+    return (
+        result.connection_state == "available"
+        and result.setup_policy == "automatic"
+        and not result.selected
+        and not result.managed
+    )
+
+
+def repair_all(
+    *, home: Path | None = None, scope: Literal["all", "required", "optional"] = "all"
+) -> HostMcpAggregate:
+    """Reinspect ownership on every pass, including after Desktop opens."""
     home_dir = home or default_home()
     token_error = token_preflight(home_dir)
     if token_error:
@@ -1686,9 +1702,10 @@ def repair_all(*, home: Path | None = None) -> HostMcpAggregate:
             ]
         )
     results: list[HostMcpResult] = []
-    retired = retired_gemini.remove_owned_registration(home_dir)
-    if retired is not None:
-        results.append(retired)
+    if scope != "optional":
+        retired = retired_gemini.remove_owned_registration(home_dir)
+        if retired is not None:
+            results.append(retired)
 
     def _repair_one(definition: HostMcpDefinition) -> HostMcpResult:
         current = normalize_result(
@@ -1704,6 +1721,10 @@ def repair_all(*, home: Path | None = None) -> HostMcpAggregate:
             and definition.policy.setup_policy == "automatic"
         )
         should_repair = current.connection_state == "repair_needed" and current.repairable
+        if scope == "required" and _optional_registration(current):
+            return current
+        if scope == "optional" and not _optional_registration(current):
+            return current
         if should_connect or should_repair:
             lifecycle_action: Action = "register"
             if should_repair and definition.repair is not None:
@@ -1714,7 +1735,11 @@ def repair_all(*, home: Path | None = None) -> HostMcpAggregate:
             )
         return current
 
-    definitions = _definitions()
+    definitions = tuple(
+        definition
+        for definition in _definitions()
+        if scope != "optional" or definition.policy.setup_policy == "automatic"
+    )
     if definitions:
         with ThreadPoolExecutor(
             max_workers=len(definitions),

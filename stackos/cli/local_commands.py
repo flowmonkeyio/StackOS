@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 from typing import Annotated, Literal
@@ -116,6 +117,20 @@ def install(
             help="Only reconcile MCP host registrations and the global stackos.browser launcher.",
         ),
     ] = False,
+    defer_optional_hosts: Annotated[
+        bool,
+        typer.Option(
+            "--defer-optional-hosts",
+            help="With --skip-doctor, leave new automatic MCP connections for Desktop.",
+        ),
+    ] = False,
+    optional_hosts_only: Annotated[
+        bool,
+        typer.Option(
+            "--optional-hosts-only",
+            help="Connect newly available automatic MCP hosts after Desktop opens.",
+        ),
+    ] = False,
     require_launchd: Annotated[
         bool,
         typer.Option(
@@ -165,13 +180,24 @@ def install(
         plugins_only,
         browser_launcher_only,
         prepared_integrations,
+        optional_hosts_only,
     ]
     if sum(1 for s in selectors if s) > 1:
         typer.echo(
             "error: --skills-only, --mcp-only, --plugins-only, --browser-launcher-only, "
-            "and --prepared-integrations are mutually exclusive.",
+            "--prepared-integrations, and --optional-hosts-only are mutually exclusive.",
             err=True,
         )
+        raise typer.Exit(code=2)
+    if defer_optional_hosts and (not skip_doctor or (any(selectors) and not prepared_integrations)):
+        typer.echo(
+            "error: --defer-optional-hosts requires --skip-doctor and a full install "
+            "or --prepared-integrations.",
+            err=True,
+        )
+        raise typer.Exit(code=2)
+    if optional_hosts_only and (not skip_doctor or launchd):
+        typer.echo("error: --optional-hosts-only needs --skip-doctor without --launchd.", err=True)
         raise typer.Exit(code=2)
     if require_launchd and (not prepared_integrations or launchd):
         typer.echo(
@@ -209,7 +235,7 @@ def install(
         raise typer.Exit(code=2)
     any_selector = any(selectors)
     do_skills = skills_only or not any_selector
-    do_mcp = mcp_only or prepared_integrations or not any_selector
+    do_mcp = mcp_only or prepared_integrations or optional_hosts_only or not any_selector
     do_plugins = plugins_only or not any_selector
     do_browser_launcher = browser_launcher_only or prepared_integrations or not any_selector
 
@@ -240,13 +266,14 @@ def install(
                 f"==> Managed upgrade: {maintenance['status']}; run `stackos restart` after "
                 "install, then inspect maintenance.upgradeStatus if held."
             )
-    settings.ensure_dirs()
-    from stackos.auth import ensure_token
-    from stackos.crypto.seed import ensure_seed_file
+    if not optional_hosts_only:
+        settings.ensure_dirs()
+        from stackos.auth import ensure_token
+        from stackos.crypto.seed import ensure_seed_file
 
-    ensure_seed_file(settings.seed_path)
-    ensure_token(settings.token_path)
-    typer.echo(f"==> Bootstrap state ready: {settings.state_dir}")
+        ensure_seed_file(settings.seed_path)
+        ensure_token(settings.token_path)
+        typer.echo(f"==> Bootstrap state ready: {settings.state_dir}")
 
     if not any_selector:
         from stackos.db.migrate import upgrade_to_head
@@ -280,6 +307,7 @@ def install(
         msg = installer.register_plugin_marketplace(home=home)
         typer.echo(f"==> {msg}")
 
+    optional_hosts_pending = False
     if do_mcp:
         if mcp_host is not None:
             from stackos.host_mcp import register_host
@@ -290,6 +318,14 @@ def install(
             messages = [host_result.message]
             if host_result.repair and host_result.blocking:
                 messages.append(host_result.repair)
+        elif defer_optional_hosts or optional_hosts_only:
+            from stackos.host_mcp import repair_all
+
+            aggregate = repair_all(
+                home=home, scope="optional" if optional_hosts_only else "required"
+            )
+            ok, messages = aggregate.installation_ok, aggregate.summary_lines()
+            optional_hosts_pending = aggregate.optional_hosts_pending
         else:
             ok, messages = installer.repair_mcp_hosts(home=home)
         for msg in messages:
@@ -332,6 +368,8 @@ def install(
             elif exc.exit_code not in (0, None):
                 raise
     typer.echo("==> install complete")
+    if defer_optional_hosts:
+        typer.echo(json.dumps({"optional_hosts_pending": optional_hosts_pending}))
 
 
 @app.command()

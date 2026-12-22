@@ -18,6 +18,7 @@ const AUTH_TOKEN_PATH =
   process.env.STACKOS_DESKTOP_AUTH_TOKEN_PATH || path.join(STACKOS_STATE_DIR, "auth.token");
 let packagedRuntime = false;
 let browserPreparation = null;
+let optionalHostSetup = null;
 
 function isExecutable(filePath) {
   try {
@@ -701,6 +702,8 @@ async function prepareUpdate(archivePath) {
   if (typeof archivePath !== "string" || !archivePath.endsWith(".zip")) {
     return { ok: false, reason: "The downloaded ZIP target is unavailable. Download the update again before installing." };
   }
+  // Finish any host writes from this build before the updater can replace it.
+  if (optionalHostSetup) await optionalHostSetup;
   const result = await runStackos(["prepare-upgrade", "--target-archive", archivePath], {
     timeoutMs: 120000
   });
@@ -987,19 +990,51 @@ function prepareBrowserRuntime() {
   return browserPreparation;
 }
 
+function connectOptionalHosts() {
+  if (!packagedRuntime || resolveStackosCommand().mode !== "packaged") return null;
+  if (!optionalHostSetup) {
+    optionalHostSetup = runStackos(["install", "--optional-hosts-only", "--skip-doctor"], {
+      timeoutMs: 60000
+    })
+      .catch(() => ({ ok: false }))
+      .then((result) => {
+        if (!result.ok) {
+          console.warn("Optional app connections could not finish. Retry with Install or Repair.");
+        }
+        return result;
+      })
+      .finally(() => { optionalHostSetup = null; });
+  }
+  return optionalHostSetup;
+}
+
+async function runDesktopInstall(args, lifecycle) {
+  const report = createInstallProgressReporter(lifecycle);
+  const defer = lifecycle.deferOptionalHosts === true;
+  // The human-readable output can exceed the diagnostic log limit. Retain
+  // the small final receipt independently of that truncated log.
+  let tail = "";
+  const result = await runStackos(defer ? [...args, "--defer-optional-hosts"] : args, {
+    timeoutMs: lifecycle.timeoutSeconds * 1000,
+    onStdout(chunk) {
+      if (defer) tail = (tail + chunk).slice(-256);
+      report(chunk);
+    }
+  });
+  if (!defer || !result.ok) return result;
+  const receipt = parseJsonResult({ stdout: tail.trim().split(/\r?\n/).at(-1) });
+  return { ...result, optionalHostsPending: receipt?.optional_hosts_pending === true };
+}
+
 async function installOrRepair(options = 240) {
   const lifecycle = normalizeLifecycleOptions(options, 240);
-  const timeoutSeconds = lifecycle.timeoutSeconds;
   const shouldRunDoctor = lifecycle.runDoctor !== false;
   const installArgs =
     process.platform === "darwin"
       ? ["install", "--launchd", "--no-launchd-bootstrap", "--force", "--skip-doctor"]
       : ["install", "--skip-doctor"];
   await reportProgress(lifecycle, "Preparing local files...", 30);
-  const install = await runStackos(installArgs, {
-    timeoutMs: timeoutSeconds * 1000,
-    onStdout: createInstallProgressReporter(lifecycle)
-  });
+  const install = await runDesktopInstall(installArgs, lifecycle);
   if (!install.ok) {
     return {
       ok: false,
@@ -1039,6 +1074,7 @@ async function installOrRepair(options = 240) {
   }
   return {
     ok: startReady && readiness.ok,
+    optionalHostsPending: install.optionalHostsPending,
     phase: !start.ok ? "restart" : startReady ? (readiness.ok ? "ready" : "doctor") : "health",
     install,
     start,
@@ -1069,14 +1105,10 @@ async function repairBrowserLauncher(options = 60) {
 
 async function repairPreparedIntegrations(options = 60) {
   const lifecycle = normalizeLifecycleOptions(options, 60);
-  const timeoutSeconds = lifecycle.timeoutSeconds;
   await reportProgress(lifecycle, "Refreshing app connections...", 32);
   const args = ["install", "--prepared-integrations", "--skip-doctor"];
   if (lifecycle.requireLaunchd) args.push("--require-launchd");
-  const integrations = await runStackos(args, {
-    timeoutMs: timeoutSeconds * 1000,
-    onStdout: createInstallProgressReporter(lifecycle)
-  });
+  const integrations = await runDesktopInstall(args, lifecycle);
   if (!integrations.ok) {
     return integrations;
   }
@@ -1089,7 +1121,6 @@ async function repairPreparedIntegrations(options = 60) {
 
 async function repairPreparedInstall(options = 180) {
   const lifecycle = normalizeLifecycleOptions(options, 180);
-  const timeoutSeconds = lifecycle.timeoutSeconds;
   const commandInfo = resolveStackosCommand();
   if (process.platform !== "darwin" || commandInfo.mode !== "packaged") {
     return repairPreparedIntegrations(lifecycle);
@@ -1114,12 +1145,9 @@ async function repairPreparedInstall(options = 180) {
   }
 
   await reportProgress(lifecycle, "Repairing autostart...", 46);
-  const install = await runStackos(
+  const install = await runDesktopInstall(
     ["install", "--launchd", "--no-launchd-bootstrap", "--force", "--skip-doctor"],
-    {
-      timeoutMs: timeoutSeconds * 1000,
-      onStdout: createInstallProgressReporter(lifecycle)
-    }
+    lifecycle
   );
   if (!install.ok) {
     return {
@@ -1136,6 +1164,7 @@ async function repairPreparedInstall(options = 180) {
   const restartReady = Boolean(restart.ok && restart.health && restart.health.ok);
   return {
     ok: restartReady,
+    optionalHostsPending: install.optionalHostsPending,
     phase: restartReady ? "prepared-launchd-repaired" : "prepared-launchd-restart",
     status,
     install,
@@ -1183,12 +1212,18 @@ async function prepareInstalledVersion({
   repairPreparedInstallFn = null,
   repairMcpRegistrationsFn = null,
   repairPreparedInstallBeforeReady = false,
+  deferOptionalHosts = false,
   runDoctor = force,
   onProgress = null
 }) {
+  // A manual repair must never race a background host config write.
+  if (optionalHostSetup) await optionalHostSetup;
   const progressOptions = { onProgress };
   const state = readInstallState(userDataPath);
   const commandInfo = resolveStackosCommand();
+  const hostOptions = deferOptionalHosts && !force && !runDoctor && commandInfo.mode === "packaged"
+    ? { deferOptionalHosts: true }
+    : {};
   const installKey = installKeyFor({ version, payloadInfo, commandInfo });
   const preparedCurrentInstall =
     state.prepared === true &&
@@ -1203,6 +1238,7 @@ async function prepareInstalledVersion({
           repairMcpRegistrationsFn ||
           repairPreparedInstall
         )({
+          ...hostOptions,
           onProgress
         });
       } catch (error) {
@@ -1215,6 +1251,7 @@ async function prepareInstalledVersion({
       const repairOk = externalRepair && externalRepair.ok !== false;
       return {
         ok: repairOk,
+        optionalHostsPending: externalRepair?.optionalHostsPending,
         phase: repairOk ? "prepared" : externalRepair.phase || "external-registration",
         skipped: true,
         version,
@@ -1243,6 +1280,7 @@ async function prepareInstalledVersion({
     24
   );
   const result = await installOrRepairFn({
+    ...hostOptions,
     runDoctor,
     onProgress
   });
@@ -1476,6 +1514,7 @@ module.exports = {
   openDesktopAvailability,
   authTokenPath,
   checkHealth,
+  connectOptionalHosts,
   daemonLogPath,
   daemonJsonGet,
   autostartStatus,

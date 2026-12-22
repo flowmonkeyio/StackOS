@@ -1296,6 +1296,134 @@ def test_probe_daemon_health_brackets_ipv6_and_rejects_unreachable_db(
     assert outcome.category == "http_status"
 
 
+@pytest.mark.parametrize(
+    "mode", ["ready", "ordinary", "crash", "unhealthy", "changed", "generation", "completed"]
+)
+def test_restart_gates_doctor_until_target_is_ready_and_cleans_up(
+    sandbox: Path, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    import json
+    from contextlib import contextmanager
+
+    from stackos.operations import maintenance
+
+    _write_launchd_plist(sandbox, Settings())
+    monkeypatch.setattr(maintenance, "runtime_identity", lambda: "target")
+    monkeypatch.setattr(launchd_cli, "_launchd_loaded", lambda: (False, "not loaded"))
+    monkeypatch.setattr(launchd_cli, "_launchd_bootstrap", lambda _p: (True, "loaded"))
+    monkeypatch.setattr(daemon_processes, "_discover_daemon_processes", lambda *_a: ([], []))
+    monkeypatch.setattr(daemon_processes, "_tcp_can_connect", lambda *_a, **_k: False)
+    prepared = {"status": "quiesced", "fenced": True, "upgrade_id": "upgrade-target"}
+    if mode != "ordinary":
+        monkeypatch.setattr(upgrade_cli, "prepare_for_upgrade", lambda *_a, **_k: prepared)
+
+    children = []
+    events = []
+    permit = sandbox / "received"
+    original_preload = upgrade_cli.preload_target_doctor
+
+    @contextmanager
+    def observe(settings):
+        with original_preload(settings) as child:
+            if child is not None:
+                children.append(child)
+            yield child
+
+    def wait_for_health(*args, **kwargs):
+        if mode != "ordinary":
+            assert len(children) == 1 and children[0].poll() is None
+        events.append("probe")
+        return daemon_processes._WaitReadinessOutcome(
+            ok=mode != "crash",
+            attempts=1,
+            elapsed_ms=1,
+            last_category="port_unreachable" if mode == "crash" else "ok",
+            early_exit_reason="crash" if mode == "crash" else None,
+        )
+
+    def call(_settings, name, arguments):
+        events.append(name)
+        if name == "finishUpgrade":
+            assert permit.read_text() == "run\n"
+            return {"data": {"status": "continued", "fenced": False}}
+        assert not permit.exists()
+        changed = mode == "generation" and events.count("upgradeStatus") == 2
+        return {
+            **prepared,
+            "status": "continued" if mode == "completed" else "quiesced",
+            "target_identity": "other" if mode == "changed" else "target",
+            "revision": 1,
+            "runtime": {"running_identity": "target", "daemon_generation": "b" if changed else "a"},
+        }
+
+    report = {"ok": True, "code": 0, "checks": {}, "installation": {"ok": True, "code": 0}}
+    script = (
+        "import sys, pathlib\n"
+        "line = sys.stdin.readline()\n"
+        "if line:\n"
+        f"    pathlib.Path({str(permit)!r}).write_text(line)\n"
+        f"    print({json.dumps(report)!r})\n"
+    )
+    monkeypatch.setattr(upgrade_cli, "preload_target_doctor", observe)
+    monkeypatch.setattr(
+        upgrade_cli, "_doctor_invocation", lambda _: ([sys.executable, "-c", script], {})
+    )
+    monkeypatch.setattr(daemon_processes, "_wait_for_daemon_with_diagnostics", wait_for_health)
+    monkeypatch.setattr(upgrade_cli, "_call", call)
+    monkeypatch.setattr(
+        upgrade_cli,
+        "_daemon_health_ok",
+        lambda *args: events.append("health") or mode != "unhealthy",
+    )
+    result = CliRunner().invoke(app, ["restart"], catch_exceptions=False)
+    assert result.exit_code == (0 if mode in {"ready", "ordinary", "completed"} else 1)
+    assert len(children) == (0 if mode == "ordinary" else 1)
+    assert all(child.poll() is not None for child in children)
+    if mode == "ready":
+        assert events == ["probe", "upgradeStatus", "health", "upgradeStatus", "finishUpgrade"]
+    else:
+        assert "finishUpgrade" not in events and not permit.exists()
+
+
+def test_preloaded_doctor_eof_aborts_before_probes(sandbox: Path) -> None:
+    with upgrade_cli.preload_target_doctor(Settings()) as process:
+        assert process is not None
+        stdout, stderr = process.communicate(input="", timeout=30)
+        assert process.returncode == 1 and not stdout, stderr
+
+
+def test_preloaded_doctor_deadline_reaps_hung_host_worker(
+    sandbox: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import json
+    import time
+
+    script = (
+        "from concurrent.futures import ThreadPoolExecutor\n"
+        "import sys, time\n"
+        "if sys.stdin.readline() == 'run\\n':\n"
+        "    with ThreadPoolExecutor(1) as workers:\n"
+        "        workers.submit(time.sleep, 15)\n"
+        "        print('worker blocked', file=sys.stderr, flush=True)\n"
+    )
+    settings = Settings()
+    command = [sys.executable, "-c", script]
+    monkeypatch.setattr(upgrade_cli, "_doctor_invocation", lambda _: (command, {}))
+    monkeypatch.setattr(upgrade_cli, "_DOCTOR_TIMEOUT", 1.0)
+    started = time.monotonic()
+    with upgrade_cli.preload_target_doctor(settings) as process:
+        assert process is not None
+        with pytest.raises(upgrade_cli.typer.Exit):
+            upgrade_cli.run_target_doctor(settings, process)
+    assert process.poll() is not None and time.monotonic() - started < 5
+    (path,) = settings.state_dir.glob("managed-upgrade-doctor-*.json")
+    assert path.stat().st_mode & 0o777 == 0o600
+    receipt = json.loads(path.read_text())
+    assert receipt["command"] == command and receipt["preloaded"] is True
+    assert receipt["error_type"] == "TimeoutExpired" and receipt["exit_code"] != 0
+    assert receipt["stderr"] == "worker blocked\n"
+
+
 def test_restart_omits_prior_exit_code_while_running_and_bounds_blocking_launchctl(
     sandbox: Path,
     monkeypatch: pytest.MonkeyPatch,

@@ -162,7 +162,7 @@ def test_placement_is_rechecked_after_preflight(session, project_id, tmp_path, m
 
 
 def test_concurrent_drains_skip_saturated_project_and_reserve_in_task_id_order(
-    delivery_engine, project_id, tmp_path, monkeypatch
+    delivery_engine, project_id, tmp_path, monkeypatch, antigravity_catalog
 ):
     scheduler = QueuedScheduler()
     original = task_delivery.drain_delivery

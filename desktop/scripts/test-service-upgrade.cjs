@@ -564,6 +564,17 @@ if (fs.existsSync(${JSON.stringify(fakeCallLog + ".detached")})) {
   // No live job. Stop the fixture at the full repair, before restart.
   process.exitCode = process.argv.includes("--require-launchd") ? 3 : 1;
 }
+if (process.argv.includes("--defer-optional-hosts")) {
+  console.log("verbose installer output".repeat(600));
+  console.log(JSON.stringify({ optional_hosts_pending: true }));
+}
+if (process.argv[2] === "restart") {
+  console.error("restart: daemon did not become ready");
+  process.exitCode = 1;
+}
+if (process.argv[2] === "prepare-upgrade") {
+  console.log(JSON.stringify({ status: "quiesced" }));
+}
 if (process.argv[2] === "autostart") {
   console.log(JSON.stringify({
     plist_present: true,
@@ -623,6 +634,76 @@ if (process.argv[2] === "autostart") {
           .map(JSON.parse);
         const guarded = ["install", "--prepared-integrations", "--skip-doctor", "--require-launchd"];
         assert.deepEqual(fastCalls, [guarded]);
+
+        fs.writeFileSync(fakeCallLog, "");
+        const auto = await service.prepareInstalledVersion({
+          version: "1.0.0",
+          userDataPath: plistRoot,
+          payloadInfo: payloadB,
+          deferOptionalHosts: true,
+          installOrRepairFn: async (options) => {
+            assert.equal(options.deferOptionalHosts, true);
+            return { ok: true };
+          }
+        });
+        assert.equal(auto.ok, true);
+        const warm = await service.prepareInstalledVersion({
+          version: "1.0.0",
+          userDataPath: plistRoot,
+          payloadInfo: payloadB,
+          deferOptionalHosts: true,
+          repairPreparedInstallBeforeReady: true,
+          repairPreparedInstallFn: (options) => service.repairPreparedInstall({
+            ...options, checkHealthFn: async () => ({ ok: true })
+          })
+        });
+        assert.equal(warm.optionalHostsPending, true, "preserve the receipt beyond the log limit");
+        const connecting = service.connectOptionalHosts();
+        assert.equal(service.connectOptionalHosts(), connecting);
+        await service.prepareInstalledVersion({
+          version: "1.0.0",
+          userDataPath: plistRoot,
+          payloadInfo: payloadB,
+          force: true,
+          deferOptionalHosts: true,
+          installOrRepairFn: async (options) => {
+            assert.equal(options.deferOptionalHosts, undefined);
+            assert.equal(options.runDoctor, true);
+            assert.deepEqual(fs.readFileSync(fakeCallLog, "utf8").trim().split("\n").map(JSON.parse), [
+              [...guarded, "--defer-optional-hosts"],
+              ["install", "--optional-hosts-only", "--skip-doctor"]
+            ]);
+            return { ok: true };
+          }
+        });
+        assert.equal((await connecting).ok, true);
+
+        fs.writeFileSync(fakeCallLog, "");
+        const pending = await service.prepareInstalledVersion({
+          version: "1.0.1",
+          userDataPath: plistRoot,
+          payloadInfo: payloadB,
+          deferOptionalHosts: true
+        });
+        assert.equal(pending.ok, false);
+        assert.equal(pending.phase, "restart");
+        assert.equal(pending.optionalHostsPending, true);
+        assert.equal(service.readInstallState(plistRoot).version, "1.0.0");
+        assert.deepEqual(fs.readFileSync(fakeCallLog, "utf8").trim().split("\n").map(JSON.parse), [
+          ["install", "--launchd", "--no-launchd-bootstrap", "--force", "--skip-doctor", "--defer-optional-hosts"],
+          ["restart", "--timeout", "20"]
+        ]);
+
+        fs.writeFileSync(fakeCallLog, "");
+        let connected = false;
+        service.connectOptionalHosts().then(() => { connected = true; });
+        const update = await service.prepareUpdate("next.zip");
+        assert.equal(update.ok, true);
+        assert.equal(connected, true);
+        assert.deepEqual(fs.readFileSync(fakeCallLog, "utf8").trim().split("\n").map(JSON.parse), [
+          ["install", "--optional-hosts-only", "--skip-doctor"],
+          ["prepare-upgrade", "--target-archive", "next.zip"]
+        ]);
 
         // A detached service can be healthy while the matching plist is unloaded.
         fs.writeFileSync(fakeCallLog, "");
@@ -842,7 +923,8 @@ if (process.argv[2] === "autostart") {
       const loadedUrls = [];
       let availabilityStarts = 0;
       let browserPrepCalls = 0;
-      let prepareInstallResult = slowFencedRestart;
+      let prepareInstallResult = { ...slowFencedRestart, optionalHostsPending: true };
+      let optionalConnections = 0;
       let ensureReadyResult = { ok: true, alreadyRunning: true };
       let restartDaemonResult = {
         ok: false,
@@ -870,9 +952,15 @@ if (process.argv[2] === "autostart") {
         readPackagedBuildInfo: () => payloadB,
         extractUpgradeFailureInfo: service.extractUpgradeFailureInfo,
         isLateReadinessRecoverable: service.isLateReadinessRecoverable,
-        prepareInstalledVersion: async () => {
+        prepareInstalledVersion: async ({ force, deferOptionalHosts }) => {
+          assert.equal(deferOptionalHosts, !force);
           prepareInstallCalls += 1;
           return prepareInstallResult;
+        },
+        connectOptionalHosts: () => {
+          assert.equal(loadedUrls.at(-1), fakeService.DAEMON_URL);
+          optionalConnections += 1;
+          return new Promise(() => {}); // Opening must not wait on host setup.
         },
         ensureDaemonReady: async () => ensureReadyResult,
         restartDaemon: async () => restartDaemonResult,
@@ -1019,6 +1107,7 @@ if (process.argv[2] === "autostart") {
       await harness.prepareAndLoadStackOS();
       assert.equal(availabilityStarts, 0);
       assert.equal(timers.size, 1, "recoverable restart timeout must arm one background poll timer");
+      assert.equal(optionalConnections, 0);
       assert.match(decodeURIComponent(loadedUrls.at(-1)), /waiting for the local service in the background/);
 
       // Tick 1: daemon still not ready -> stays pending and re-arms timer.
@@ -1036,6 +1125,7 @@ if (process.argv[2] === "autostart") {
       assert.equal(timers.size, 0);
       assert.equal(availabilityStarts, 1);
       assert.equal(browserPrepCalls, 1);
+      assert.equal(optionalConnections, 1);
       assert.equal(loadedUrls.at(-1), fakeService.DAEMON_URL);
 
       // Postflight hold stops background polling without opening workspace.
@@ -1052,6 +1142,7 @@ if (process.argv[2] === "autostart") {
       timers.delete(holdId);
       await holdTick();
       assert.equal(timers.size, 0, "terminal postflight failure must stop polling");
+      assert.equal(optionalConnections, 1);
       assert.equal(availabilityStarts, 0);
       assert.doesNotMatch(loadedUrls.at(-1), /^http:\/\/127\.0\.0\.1:5180\/$/);
       assert.match(decodeURIComponent(loadedUrls.at(-1)), /upgrade-partial-fixture/);
@@ -1060,8 +1151,9 @@ if (process.argv[2] === "autostart") {
       recoverHandler = async () => ({ ok: false, pending: true });
       await harness.prepareAndLoadStackOS();
       assert.equal(timers.size, 1);
-      prepareInstallResult = { ok: true, phase: "ready", skipped: false };
+      prepareInstallResult = { ok: true, phase: "ready", skipped: false, optionalHostsPending: true };
       await harness.prepareAndLoadStackOS();
+      assert.equal(optionalConnections, 2);
       assert.equal(timers.size, 0, "manual retry must cancel prior late-readiness timer");
       assert.equal(loadedUrls.at(-1), fakeService.DAEMON_URL);
 
