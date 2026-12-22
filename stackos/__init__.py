@@ -6,7 +6,7 @@ MCP (`/mcp`), or the bundled Vue UI (`/`), not via direct Python imports.
 
 from __future__ import annotations
 
-__version__ = "3.0.5"
+__version__ = "3.0.6"
 __milestone__ = "M10"
 
 __all__ = ["__milestone__", "__version__"]
