@@ -10,7 +10,6 @@ from pathlib import Path
 from typing import Any
 
 from apscheduler.jobstores.base import JobLookupError
-from pydantic import BaseModel, ConfigDict, Field
 from pydantic import ValidationError as ModelValidationError
 from sqlalchemy import func
 from sqlmodel import col, select
@@ -25,6 +24,7 @@ from stackos.db.models import (
 )
 from stackos.host_mcp.agent_execution import managed_launch_lock
 from stackos.repositories.base import ConflictError, ValidationError
+from stackos.workflows.authoring_schema import MainAgentPreferences
 
 
 def __getattr__(name: str) -> Any:
@@ -38,17 +38,6 @@ def __getattr__(name: str) -> Any:
 
 def _sym(name: str) -> Any:
     return getattr(sys.modules[__name__], name)
-
-
-class MainAgentPreferences(BaseModel):
-    """Launch choices only; instructions and specialist contracts have other owners."""
-
-    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
-    host_key: str | None = Field(default=None, min_length=1)
-    model: str | None = Field(default=None, min_length=1)
-    model_reasoning_effort: str | None = Field(default=None, min_length=1)
-    provider: str | None = Field(default=None, min_length=1)
-    profile: str | None = Field(default=None, min_length=1)
 
 
 INSTRUCTIONS = """You are the project's setup/update coordinator.

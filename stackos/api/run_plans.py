@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import sys
+from typing import Any
+
 from fastapi import APIRouter, Depends
 from sqlmodel import Session
 
@@ -13,11 +16,24 @@ from stackos.api.pagination import (
     pagination_params,
 )
 from stackos.db.models import RunPlanStatus
-from stackos.repositories.run_plans import (
+from stackos.repositories.run_plan_views import (
     RunPlanOut,
-    RunPlanRepository,
     RunPlanSummaryOut,
 )
+
+
+def __getattr__(name: str) -> Any:
+    if name == "RunPlanRepository":
+        from stackos.repositories.run_plans import RunPlanRepository
+
+        globals()[name] = RunPlanRepository
+        return RunPlanRepository
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def _sym(name: str) -> Any:
+    return getattr(sys.modules[__name__], name)
+
 
 project_router = APIRouter(prefix="/api/v1/projects", tags=["run-plans"])
 run_plan_router = APIRouter(prefix="/api/v1/run-plans", tags=["run-plans"])
@@ -37,7 +53,7 @@ async def list_run_plans(
 ) -> PageResponse[RunPlanSummaryOut]:
     """Cursor-paginated run-plan list scoped to a project."""
     return page_response(
-        RunPlanRepository(session).list(
+        _sym("RunPlanRepository")(session).list(
             project_id=project_id,
             run_id=run_id,
             status=status,
@@ -54,7 +70,7 @@ async def get_run_plan(
     session: Session = Depends(get_session),
 ) -> RunPlanOut:
     """Fetch one run plan with concrete steps and approval gates."""
-    return RunPlanRepository(session).get(run_plan_id)
+    return _sym("RunPlanRepository")(session).get(run_plan_id)
 
 
 __all__ = ["project_router", "run_plan_router"]

@@ -26,7 +26,6 @@ from stackos.db.models import (
 )
 from stackos.host_mcp.project_agents import AgentSourceRef
 from stackos.mcp.contract import MCPInput
-from stackos.project_setup_execution import MainAgentPreferences
 from stackos.repositories.tracker.inspection_schema import ResultSourceKind
 from stackos.repositories.tracker.schema import (
     AgentRole as AgentRole,
@@ -35,6 +34,7 @@ from stackos.repositories.tracker.schema import (
     TrackerCorrectionIntent,
     TrackerMetricDemand,
 )
+from stackos.workflows.authoring_schema import MainAgentPreferences
 
 TrackerResponseMode = Literal["compact", "raw", "standard", "verbose"]
 # Patch payloads remain extensible. Only the explicit correction intent reserves

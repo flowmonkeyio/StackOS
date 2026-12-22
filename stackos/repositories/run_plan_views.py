@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -16,8 +16,28 @@ from stackos.db.models import (
     RunPlanStepStatus,
 )
 from stackos.repositories.run_plan_contracts import RunPlanWorkflowContractOut
-from stackos.repositories.run_plan_lifecycle import RunPlanConsistencyIssueOut
 from stackos.repositories.runs import RunOut
+
+
+class RunPlanConsistencyIssueOut(BaseModel):
+    code: str
+    severity: Literal["warning", "error"]
+    message: str
+    run_plan_id: int
+    run_id: int | None = None
+    step_id: str | None = None
+    ticket_key: str | None = None
+    data: dict[str, Any] = Field(default_factory=dict)
+
+
+class RunPlanConsistencyOut(BaseModel):
+    run_plan_id: int
+    project_id: int
+    status: RunPlanStatus
+    issue_count: int
+    repairable: bool
+    issues: list[RunPlanConsistencyIssueOut] = Field(default_factory=list)
+    next_operations: list[str] = Field(default_factory=list)
 
 
 def jsonable(value: Any) -> Any:
@@ -296,6 +316,8 @@ def step_action_execution_guidance(
 
 __all__ = [
     "ApprovalRequestOut",
+    "RunPlanConsistencyIssueOut",
+    "RunPlanConsistencyOut",
     "RunPlanOut",
     "RunPlanReopenOut",
     "RunPlanStartOut",

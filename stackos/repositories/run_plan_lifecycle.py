@@ -4,9 +4,8 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime
-from typing import Any, Literal
+from typing import Any
 
-from pydantic import BaseModel, Field
 from sqlalchemy.orm.attributes import flag_modified
 from sqlmodel import Session, col, select
 
@@ -34,6 +33,10 @@ from stackos.repositories.run_plan_state import (
     TERMINAL_RUN_STATUSES,
     TERMINAL_STEP_STATUSES,
 )
+from stackos.repositories.run_plan_views import (
+    RunPlanConsistencyIssueOut,
+    RunPlanConsistencyOut,
+)
 from stackos.repositories.tracker.workflow import is_workflow_step_mirror_ticket
 
 STALE_RUN_ERROR = "daemon-restart-orphan"
@@ -41,27 +44,6 @@ STALE_RUN_ERROR = "daemon-restart-orphan"
 
 def _utcnow() -> datetime:
     return datetime.now(tz=UTC).replace(tzinfo=None)
-
-
-class RunPlanConsistencyIssueOut(BaseModel):
-    code: str
-    severity: Literal["warning", "error"]
-    message: str
-    run_plan_id: int
-    run_id: int | None = None
-    step_id: str | None = None
-    ticket_key: str | None = None
-    data: dict[str, Any] = Field(default_factory=dict)
-
-
-class RunPlanConsistencyOut(BaseModel):
-    run_plan_id: int
-    project_id: int
-    status: RunPlanStatus
-    issue_count: int
-    repairable: bool
-    issues: list[RunPlanConsistencyIssueOut] = Field(default_factory=list)
-    next_operations: list[str] = Field(default_factory=list)
 
 
 class RunPlanLifecycleReconciler:

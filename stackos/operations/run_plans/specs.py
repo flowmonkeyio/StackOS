@@ -26,8 +26,8 @@ from stackos.operations.spec import (
     OperationSpec,
 )
 from stackos.repositories.base import Page
-from stackos.repositories.run_plan_lifecycle import RunPlanConsistencyOut
 from stackos.repositories.run_plan_views import (
+    RunPlanConsistencyOut,
     RunPlanOut,
     RunPlanReopenOut,
     RunPlanStartOut,

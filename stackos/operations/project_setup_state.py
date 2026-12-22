@@ -26,7 +26,6 @@ from stackos.operations.spec import (
     OperationSurface,
     OperationSurfaces,
 )
-from stackos.project_setup_execution import MainAgentPreferences
 from stackos.repositories.agent_requests import AgentRequestRepository
 from stackos.repositories.base import ConflictError
 from stackos.repositories.project_setup import (
@@ -37,6 +36,7 @@ from stackos.repositories.project_setup import (
     SetupScope,
     SetupStartOut,
 )
+from stackos.workflows.authoring_schema import MainAgentPreferences
 
 SETUP_REPLAY_DIGEST_FIELD = "_project_setup_request_digest"
 

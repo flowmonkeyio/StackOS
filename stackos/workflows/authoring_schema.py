@@ -134,6 +134,17 @@ class WorkflowAuthoringGuideOut(BaseModel):
     examples: list[WorkflowAuthoringExample]
 
 
+class MainAgentPreferences(BaseModel):
+    """Launch choices only; instructions and specialist contracts have other owners."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    host_key: str | None = Field(default=None, min_length=1)
+    model: str | None = Field(default=None, min_length=1)
+    model_reasoning_effort: str | None = Field(default=None, min_length=1)
+    provider: str | None = Field(default=None, min_length=1)
+    profile: str | None = Field(default=None, min_length=1)
+
+
 __all__ = [
     "PROJECT_SETUP_NOTICES",
     "SETUP_REPORT_SCHEMA_REF",
@@ -141,6 +152,7 @@ __all__ = [
     "SETUP_ROLE_MAPPING_RULE",
     "WORKFLOW_AUTHORING_GUIDE_OPERATION",
     "WORKFLOW_AUTHORING_GUIDE_VERSION",
+    "MainAgentPreferences",
     "ProjectSetupMethod",
     "WorkflowAuthoringExample",
     "WorkflowAuthoringGuideOut",

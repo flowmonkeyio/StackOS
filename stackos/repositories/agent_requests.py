@@ -38,13 +38,18 @@ from stackos.repositories.base import (
     cursor_paginate,
     validate_transition,
 )
-from stackos.repositories.run_plans import RunPlanOut, RunPlanRepository
+from stackos.repositories.run_plan_views import RunPlanOut
 
 if TYPE_CHECKING:
     from stackos.host_mcp.service import ActiveInvocation
 
 
 def __getattr__(name: str) -> Any:
+    if name == "RunPlanRepository":
+        from stackos.repositories.run_plans import RunPlanRepository
+
+        globals()[name] = RunPlanRepository
+        return RunPlanRepository
     if name in {
         "ActiveInvocation",
         "active_request_execution",
@@ -659,7 +664,7 @@ class AgentRequestRepository:
                 "agent_request_id": request_id,
                 "agent_request_key": row.request_key,
             }
-            plan_env = RunPlanRepository(self._s).create(
+            plan_env = _sym("RunPlanRepository")(self._s).create(
                 project_id=project_id,
                 run_plan_json=(
                     _run_plan_json_with_metadata(run_plan_json, linked_metadata)
@@ -704,7 +709,7 @@ class AgentRequestRepository:
         return Envelope(
             data=AgentRequestPrepareRunPlanOut(
                 request=self._out(row),
-                run_plan=RunPlanRepository(self._s).get(plan_env.data.id),
+                run_plan=_sym("RunPlanRepository")(self._s).get(plan_env.data.id),
                 claim_token=claim_token,
             ),
             project_id=project_id,

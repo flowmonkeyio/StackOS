@@ -13,9 +13,11 @@ from stackos.auth_providers import (
     AuthStatusOut,
     AuthTestOut,
     OAuthCallbackOut,
+    TelegramApplicationStatusOut,
 )
 from stackos.mcp.contract import WriteEnvelope
-from stackos.operations.auth_handlers import (
+from stackos.operations._helpers import lazy_handler
+from stackos.operations.auth_schemas import (
     AccountAuthorizationCancelInput,
     AccountAuthorizationStatusInput,
     AccountAuthorizationSubmitInput,
@@ -31,25 +33,6 @@ from stackos.operations.auth_handlers import (
     ConnectionAccountInput,
     ConnectionListInput,
     TelegramApplicationStatusInput,
-    TelegramApplicationStatusOut,
-    account_authorization_cancel,
-    account_authorization_status,
-    account_authorization_submit,
-    account_create,
-    account_get,
-    account_list,
-    account_revoke,
-    account_session_connect,
-    account_session_disconnect,
-    account_session_status,
-    account_start,
-    account_test,
-    account_update,
-    auth_callback,
-    connection_attach,
-    connection_detach,
-    connection_list,
-    telegram_application_status,
 )
 from stackos.operations.spec import (
     OperationExample,
@@ -89,7 +72,7 @@ def operation_specs() -> list[OperationSpec]:
             summary="Check whether the shared Telegram TDLib application is configured.",
             input_model=TelegramApplicationStatusInput,
             output_model=TelegramApplicationStatusOut,
-            handler=telegram_application_status,
+            handler=lazy_handler("stackos.operations.auth_handlers", "telegram_application_status"),
             surfaces=OperationSurfaces(
                 mcp=OperationSurface(enabled=False),
                 rest=OperationSurface(
@@ -111,7 +94,7 @@ def operation_specs() -> list[OperationSpec]:
             summary="List sanitized reusable Accounts across projects.",
             input_model=AccountListInput,
             output_model=AuthStatusOut,
-            handler=account_list,
+            handler=lazy_handler("stackos.operations.auth_handlers", "account_list"),
             surfaces=_surfaces(rest_path="/api/v1/auth/accounts", cli_name="account.list"),
             purpose=(
                 "Inspect reusable Account readiness and safe provider identity without "
@@ -141,7 +124,7 @@ def operation_specs() -> list[OperationSpec]:
             summary="Create one named reusable Account through local-admin REST.",
             input_model=AccountCreateInput,
             output_model=WriteEnvelope[AuthCredentialSetOut],
-            handler=account_create,
+            handler=lazy_handler("stackos.operations.auth_handlers", "account_create"),
             surfaces=_rest_only_surfaces(rest_path="/api/v1/auth/accounts/{provider_key}"),
             purpose=(
                 "Create one global Account identity and daemon-held credential backing, "
@@ -175,7 +158,7 @@ def operation_specs() -> list[OperationSpec]:
             summary="Read safe Account edit state through local-admin REST.",
             input_model=AccountGetInput,
             output_model=AuthCredentialEditOut,
-            handler=account_get,
+            handler=lazy_handler("stackos.operations.auth_handlers", "account_get"),
             surfaces=_rest_only_surfaces(rest_path="/api/v1/auth/accounts/{credential_ref}"),
             purpose=(
                 "Populate the Account editor with non-secret fields and secret-presence flags."
@@ -199,7 +182,7 @@ def operation_specs() -> list[OperationSpec]:
             summary="Update one reusable Account through local-admin REST.",
             input_model=AccountUpdateInput,
             output_model=WriteEnvelope[AuthCredentialSetOut],
-            handler=account_update,
+            handler=lazy_handler("stackos.operations.auth_handlers", "account_update"),
             surfaces=_rest_only_surfaces(rest_path="/api/v1/auth/accounts/{credential_ref}"),
             purpose=(
                 "Rename an Account or rotate explicitly supplied credential fields without "
@@ -232,7 +215,7 @@ def operation_specs() -> list[OperationSpec]:
             summary="List Accounts explicitly attached to one project.",
             input_model=ConnectionListInput,
             output_model=AuthStatusOut,
-            handler=connection_list,
+            handler=lazy_handler("stackos.operations.auth_handlers", "connection_list"),
             surfaces=_surfaces(
                 rest_path="/api/v1/projects/{project_id}/connections/accounts",
                 cli_name="connection.list",
@@ -259,7 +242,7 @@ def operation_specs() -> list[OperationSpec]:
             summary="Read the live and requested TDLib state of one attached Telegram Account.",
             input_model=AccountSessionInput,
             output_model=AccountSessionOut,
-            handler=account_session_status,
+            handler=lazy_handler("stackos.operations.auth_handlers", "account_session_status"),
             surfaces=_surfaces(
                 rest_path=(
                     "/api/v1/projects/{project_id}/connections/accounts/{credential_ref}/session"
@@ -291,7 +274,7 @@ def operation_specs() -> list[OperationSpec]:
             summary="Explicitly connect one attached Telegram Account's shared TDLib session.",
             input_model=AccountSessionInput,
             output_model=WriteEnvelope[AccountSessionOut],
-            handler=account_session_connect,
+            handler=lazy_handler("stackos.operations.auth_handlers", "account_session_connect"),
             surfaces=_surfaces(
                 rest_path=(
                     "/api/v1/projects/{project_id}/connections/accounts/"
@@ -335,7 +318,7 @@ def operation_specs() -> list[OperationSpec]:
             summary="Explicitly disconnect one attached Telegram Account's shared TDLib session.",
             input_model=AccountSessionInput,
             output_model=WriteEnvelope[AccountSessionOut],
-            handler=account_session_disconnect,
+            handler=lazy_handler("stackos.operations.auth_handlers", "account_session_disconnect"),
             surfaces=_surfaces(
                 rest_path=(
                     "/api/v1/projects/{project_id}/connections/accounts/"
@@ -378,7 +361,7 @@ def operation_specs() -> list[OperationSpec]:
             summary="Run a sanitized health probe for one reusable Account.",
             input_model=AccountTestInput,
             output_model=WriteEnvelope[AuthTestOut],
-            handler=account_test,
+            handler=lazy_handler("stackos.operations.auth_handlers", "account_test"),
             surfaces=_surfaces(
                 rest_path="/api/v1/auth/accounts/{credential_ref}/test",
                 cli_name="account.test",
@@ -411,7 +394,7 @@ def operation_specs() -> list[OperationSpec]:
             summary="Start a daemon-owned Account authorization flow.",
             input_model=AccountStartInput,
             output_model=WriteEnvelope[AuthStartOut],
-            handler=account_start,
+            handler=lazy_handler("stackos.operations.auth_handlers", "account_start"),
             surfaces=_surfaces(
                 rest_path="/api/v1/auth/accounts/{provider_key}/start",
                 cli_name="account.start",
@@ -450,7 +433,9 @@ def operation_specs() -> list[OperationSpec]:
             summary="Read the safe current native Account authorization challenge.",
             input_model=AccountAuthorizationStatusInput,
             output_model=AccountAuthStatusOut,
-            handler=account_authorization_status,
+            handler=lazy_handler(
+                "stackos.operations.auth_handlers", "account_authorization_status"
+            ),
             surfaces=_rest_only_surfaces(
                 rest_path="/api/v1/auth/accounts/{credential_ref}/authorization"
             ),
@@ -475,7 +460,9 @@ def operation_specs() -> list[OperationSpec]:
             summary="Submit one write-only answer for a native Account authorization challenge.",
             input_model=AccountAuthorizationSubmitInput,
             output_model=WriteEnvelope[AccountAuthStatusOut],
-            handler=account_authorization_submit,
+            handler=lazy_handler(
+                "stackos.operations.auth_handlers", "account_authorization_submit"
+            ),
             surfaces=_rest_only_surfaces(
                 rest_path="/api/v1/auth/accounts/{credential_ref}/authorization"
             ),
@@ -507,7 +494,9 @@ def operation_specs() -> list[OperationSpec]:
             summary="Cancel and fence one native Account authorization generation.",
             input_model=AccountAuthorizationCancelInput,
             output_model=WriteEnvelope[AccountAuthStatusOut],
-            handler=account_authorization_cancel,
+            handler=lazy_handler(
+                "stackos.operations.auth_handlers", "account_authorization_cancel"
+            ),
             surfaces=_rest_only_surfaces(
                 rest_path="/api/v1/auth/accounts/{credential_ref}/authorization"
             ),
@@ -535,7 +524,7 @@ def operation_specs() -> list[OperationSpec]:
             summary="Attach a reusable Account to one project.",
             input_model=ConnectionAccountInput,
             output_model=WriteEnvelope[AccountOut],
-            handler=connection_attach,
+            handler=lazy_handler("stackos.operations.auth_handlers", "connection_attach"),
             surfaces=_surfaces(
                 rest_path="/api/v1/projects/{project_id}/connections/accounts/{credential_ref}",
                 cli_name="connection.attach",
@@ -558,7 +547,7 @@ def operation_specs() -> list[OperationSpec]:
             summary="Detach an Account from one project without revoking it.",
             input_model=ConnectionAccountInput,
             output_model=WriteEnvelope[AccountOut],
-            handler=connection_detach,
+            handler=lazy_handler("stackos.operations.auth_handlers", "connection_detach"),
             surfaces=_surfaces(
                 rest_path="/api/v1/projects/{project_id}/connections/accounts/{credential_ref}",
                 cli_name="connection.detach",
@@ -584,7 +573,7 @@ def operation_specs() -> list[OperationSpec]:
             summary="Revoke one detached reusable Account and wipe its encrypted backing.",
             input_model=AccountRevokeInput,
             output_model=WriteEnvelope[AuthRevokeOut],
-            handler=account_revoke,
+            handler=lazy_handler("stackos.operations.auth_handlers", "account_revoke"),
             surfaces=_surfaces(
                 rest_path="/api/v1/auth/accounts/{credential_ref}/revoke",
                 cli_name="account.revoke",
@@ -614,7 +603,7 @@ def operation_specs() -> list[OperationSpec]:
             summary="Complete one provider callback through the fixed public REST boundary.",
             input_model=AuthCallbackInput,
             output_model=OAuthCallbackOut,
-            handler=auth_callback,
+            handler=lazy_handler("stackos.operations.auth_handlers", "auth_callback"),
             surfaces=OperationSurfaces(
                 mcp=OperationSurface(
                     enabled=False,

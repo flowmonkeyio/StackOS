@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -16,13 +17,25 @@ from stackos.mcp.streaming import ProgressEmitter
 from stackos.operations._helpers import operation_spec
 from stackos.operations.spec import OperationExample
 from stackos.repositories.base import Page, ValidationError
-from stackos.repositories.execution_contexts import (
+from stackos.repositories.execution_context_schema import (
     ExecutionContextArtifactOut,
     ExecutionContextDiscoveryOut,
     ExecutionContextOut,
-    ExecutionContextRepository,
     ExecutionContextResolveOut,
 )
+
+
+def __getattr__(name: str) -> Any:
+    if name == "ExecutionContextRepository":
+        from stackos.repositories.execution_contexts import ExecutionContextRepository
+
+        globals()[name] = ExecutionContextRepository
+        return ExecutionContextRepository
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def _sym(name: str) -> Any:
+    return getattr(sys.modules[__name__], name)
 
 
 class ExecutionContextCreateInput(MCPInput):
@@ -217,7 +230,7 @@ async def execution_context_create(
     project_id = _project_id(inp.project_id, ctx)
     links = list(inp.links_json or [])
     links.extend(_convenience_links(inp))
-    env = ExecutionContextRepository(ctx.session).create(
+    env = _sym("ExecutionContextRepository")(ctx.session).create(
         project_id=project_id,
         context_ref=inp.context_ref,
         name=inp.name,
@@ -248,7 +261,7 @@ async def execution_context_get(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> ExecutionContextOut:
-    return ExecutionContextRepository(ctx.session).get(
+    return _sym("ExecutionContextRepository")(ctx.session).get(
         project_id=_project_id(inp.project_id, ctx),
         context_ref=inp.context_ref,
     )
@@ -259,7 +272,7 @@ async def execution_context_list(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> Page[ExecutionContextOut]:
-    return ExecutionContextRepository(ctx.session).list(
+    return _sym("ExecutionContextRepository")(ctx.session).list(
         project_id=_project_id(inp.project_id, ctx),
         plugin_slug=inp.plugin_slug,
         provider_key=inp.provider_key,
@@ -279,7 +292,7 @@ async def execution_context_discover(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> ExecutionContextDiscoveryOut:
-    return ExecutionContextRepository(ctx.session).discover(
+    return _sym("ExecutionContextRepository")(ctx.session).discover(
         project_id=_project_id(inp.project_id, ctx),
         plugin_slug=inp.plugin_slug,
         provider_key=inp.provider_key,
@@ -299,7 +312,7 @@ async def execution_context_resolve(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> ExecutionContextResolveOut:
-    return ExecutionContextRepository(ctx.session).resolve(
+    return _sym("ExecutionContextRepository")(ctx.session).resolve(
         project_id=_project_id(inp.project_id, ctx),
         context_ref=inp.context_ref,
         action_ref=inp.action_ref,
@@ -311,7 +324,7 @@ async def execution_context_update(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> WriteEnvelope[ExecutionContextOut]:
-    env = ExecutionContextRepository(ctx.session).update(
+    env = _sym("ExecutionContextRepository")(ctx.session).update(
         project_id=_project_id(inp.project_id, ctx),
         context_ref=inp.context_ref,
         patch_json=inp.patch_json,
@@ -329,7 +342,7 @@ async def execution_context_link(
     _emitter: ProgressEmitter,
 ) -> WriteEnvelope[ExecutionContextOut]:
     link_type, link_ref = _one_link(inp)
-    env = ExecutionContextRepository(ctx.session).link(
+    env = _sym("ExecutionContextRepository")(ctx.session).link(
         project_id=_project_id(inp.project_id, ctx),
         context_ref=inp.context_ref,
         link_type=link_type,
@@ -350,7 +363,7 @@ async def execution_context_unlink(
     _emitter: ProgressEmitter,
 ) -> WriteEnvelope[ExecutionContextOut]:
     link_type, link_ref = _one_link(inp)
-    env = ExecutionContextRepository(ctx.session).unlink(
+    env = _sym("ExecutionContextRepository")(ctx.session).unlink(
         project_id=_project_id(inp.project_id, ctx),
         context_ref=inp.context_ref,
         link_type=link_type,
@@ -369,7 +382,7 @@ async def execution_context_artifact_list(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> Page[ExecutionContextArtifactOut]:
-    return ExecutionContextRepository(ctx.session).list_artifacts(
+    return _sym("ExecutionContextRepository")(ctx.session).list_artifacts(
         project_id=_project_id(inp.project_id, ctx),
         context_ref=inp.context_ref,
         action_ref=inp.action_ref,
@@ -383,7 +396,7 @@ async def execution_context_artifact_read(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> dict[str, Any]:
-    item = ExecutionContextRepository(ctx.session).get_artifact(
+    item = _sym("ExecutionContextRepository")(ctx.session).get_artifact(
         project_id=_project_id(inp.project_id, ctx),
         context_ref=inp.context_ref,
         artifact_id=inp.artifact_id,
