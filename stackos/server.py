@@ -439,9 +439,10 @@ def _build_lifespan(
             log.info("daemon.shutdown.clean")
             if workflow_schedules.connection is not None:
                 workflow_schedules.disconnect(workflow_schedules.connection)
-            from stackos.host_mcp.service import shutdown_usage
+            if "stackos.host_mcp.service" in sys.modules:
+                from stackos.host_mcp.service import shutdown_usage
 
-            shutdown_usage()
+                shutdown_usage()
             try:
                 await delivery.stop()
             finally:

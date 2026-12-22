@@ -3,7 +3,9 @@
 import hashlib
 import hmac
 import json
-from typing import Any, Literal
+import sys
+from importlib import import_module
+from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import ConfigDict, Field, model_validator
 from pydantic import ValidationError as ModelValidationError
@@ -26,17 +28,38 @@ from stackos.operations.spec import (
     OperationSurface,
     OperationSurfaces,
 )
-from stackos.repositories.agent_requests import AgentRequestRepository
 from stackos.repositories.base import ConflictError
-from stackos.repositories.project_setup import (
+from stackos.repositories.project_setup_schema import (
     ProjectSetupOut,
-    ProjectSetupRepository,
     SetupAttempt,
     SetupReport,
     SetupScope,
     SetupStartOut,
 )
 from stackos.workflows.authoring_schema import MainAgentPreferences
+
+if TYPE_CHECKING:
+    pass
+
+_LAZY_EXPORTS: dict[str, str] = {
+    "AgentRequestRepository": "stackos.repositories.agent_requests",
+    "ProjectSetupRepository": "stackos.repositories.project_setup",
+}
+
+
+def __getattr__(name: str) -> Any:
+    try:
+        module_name = _LAZY_EXPORTS[name]
+    except KeyError as exc:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}") from exc
+    value = getattr(import_module(module_name), name)
+    globals()[name] = value
+    return value
+
+
+def _sym(name: str) -> Any:
+    return getattr(sys.modules[__name__], name)
+
 
 SETUP_REPLAY_DIGEST_FIELD = "_project_setup_request_digest"
 
@@ -156,7 +179,7 @@ async def project_setup_start(
     _require_setup_session(inp, ctx)
     return WriteEnvelope[SetupStartOut](
         project_id=inp.project_id,
-        data=ProjectSetupRepository(ctx.session).start(
+        data=_sym("ProjectSetupRepository")(ctx.session).start(
             inp.project_id,
             session_id=inp.session_id,
             mode=inp.mode,
@@ -170,13 +193,13 @@ async def project_setup_report(
     inp: ProjectSetupReportInput, ctx: MCPContext, _emit: ProgressEmitter
 ) -> WriteEnvelope[SetupAttempt]:
     _require_setup_session(inp, ctx)
-    row = AgentRequestRepository(ctx.session)._fetch(
+    row = _sym("AgentRequestRepository")(ctx.session)._fetch(
         project_id=inp.project_id, request_id=inp.request_id
     )
     attempt = SetupAttempt.model_validate((row.metadata_json or {}).get("project_setup"))
     return WriteEnvelope[SetupAttempt](
         project_id=inp.project_id,
-        data=ProjectSetupRepository(ctx.session).report(
+        data=_sym("ProjectSetupRepository")(ctx.session).report(
             inp.project_id,
             session_id=inp.session_id,
             request_id=inp.request_id,
@@ -328,7 +351,7 @@ def validate_setup_replay(
         if cached.get(SETUP_REPLAY_DIGEST_FIELD) != setup_request_digest(inp):
             raise ConflictError("setup idempotency key belongs to another cancellation intent")
         saved = SetupAttempt.model_validate(cached["data"])
-        row = AgentRequestRepository(ctx.session)._fetch(
+        row = _sym("AgentRequestRepository")(ctx.session)._fetch(
             project_id=inp.project_id, request_id=inp.request_id
         )
         cancelled_current = SetupAttempt.model_validate(
@@ -351,7 +374,7 @@ def validate_setup_replay(
         if cached.get(SETUP_REPLAY_DIGEST_FIELD) != setup_request_digest(inp):
             raise ConflictError("setup idempotency key belongs to another answer/continuation")
         continuation_saved = SetupStartOut.model_validate(cached["data"])
-        requests = AgentRequestRepository(ctx.session)
+        requests = _sym("AgentRequestRepository")(ctx.session)
         previous = requests._fetch(project_id=inp.project_id, request_id=inp.request_id)
         predecessor = SetupAttempt.model_validate(
             (previous.metadata_json or {}).get("project_setup")
@@ -388,7 +411,7 @@ def validate_setup_replay(
         if cached.get(SETUP_REPLAY_DIGEST_FIELD) != setup_request_digest(inp):
             raise ConflictError("setup idempotency key belongs to another intent")
         managed_saved = SetupStartOut.model_validate(cached["data"])
-        current = ProjectSetupRepository(ctx.session)._current_attempt(inp.project_id)
+        current = _sym("ProjectSetupRepository")(ctx.session)._current_attempt(inp.project_id)
         if current is None or current.request_id != managed_saved.attempt.request_id:
             raise ConflictError("cached setup attempt is no longer current; inspect setup")
         managed_saved.attempt = attempt_projection(ctx.session, current)[0]
@@ -414,7 +437,7 @@ def validate_setup_replay(
             else SetupAttempt.model_validate(data)
         )
         saved = result.attempt if isinstance(result, SetupStartOut) else result
-        requests = AgentRequestRepository(ctx.session)
+        requests = _sym("AgentRequestRepository")(ctx.session)
         row = requests._fetch(project_id=inp.project_id, request_id=saved.request_id)
         current = SetupAttempt.model_validate((row.metadata_json or {}).get("project_setup"))
     except ModelValidationError as exc:
@@ -431,7 +454,7 @@ def validate_setup_replay(
     ):
         raise ConflictError("cached setup attempt identity changed", data=repair)
     if isinstance(inp, ProjectSetupStartInput):
-        active = ProjectSetupRepository(ctx.session)._current_attempt(inp.project_id)
+        active = _sym("ProjectSetupRepository")(ctx.session)._current_attempt(inp.project_id)
         if (
             current.status not in {"running", "needs_input"}
             or active is None
@@ -481,7 +504,7 @@ async def project_setup_get(
     if inp.resolve_launch_preferences:
         _require_console(ctx, require_executor=False)
     state = await run_in_threadpool(
-        ProjectSetupRepository(ctx.session).get,
+        _sym("ProjectSetupRepository")(ctx.session).get,
         inp.project_id,
         workflow_key=inp.workflow_key,
         summary_only=inp.summary_only,
@@ -504,7 +527,7 @@ async def project_setup_set_reminders(
         raise ToolNotGrantedError("project reminder changes require local-admin REST authority")
     return WriteEnvelope[ProjectSetupOut](
         project_id=inp.project_id,
-        data=ProjectSetupRepository(ctx.session).set_reminders(
+        data=_sym("ProjectSetupRepository")(ctx.session).set_reminders(
             inp.project_id, dismiss_setup=inp.dismiss_setup, dismiss_updates=inp.dismiss_updates
         ),
     )

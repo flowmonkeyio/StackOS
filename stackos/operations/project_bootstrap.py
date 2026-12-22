@@ -43,7 +43,7 @@ from stackos.operations.spec import (
 )
 from stackos.repositories.base import Page
 from stackos.repositories.projects import ProjectOut, ProjectPortfolioItemOut, ProjectRepository
-from stackos.repositories.workspaces import (
+from stackos.repositories.workspace_schema import (
     AgentSessionOut,
     WorkspaceBindingOut,
     WorkspaceBootstrapOut,

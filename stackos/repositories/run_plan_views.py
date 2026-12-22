@@ -16,7 +16,7 @@ from stackos.db.models import (
     RunPlanStepStatus,
 )
 from stackos.repositories.run_plan_contracts import RunPlanWorkflowContractOut
-from stackos.repositories.runs import RunOut
+from stackos.repositories.run_schema import RunOut
 
 
 class RunPlanConsistencyIssueOut(BaseModel):

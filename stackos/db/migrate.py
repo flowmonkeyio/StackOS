@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import ast
+import re
 import sqlite3
 from contextlib import closing
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -157,6 +160,93 @@ def _has_complete_orm_schema(existing_tables: frozenset[str]) -> bool:
     return bool(expected_tables) and expected_tables.issubset(existing_tables)
 
 
+_DEFAULT_ALEMBIC_CONFIG = alembic_config
+_REVISION_HEADER_SPLIT_RE = re.compile(r"^def\s+upgrade\s*\(", re.MULTILINE)
+
+
+@lru_cache(maxsize=4)
+def _resolve_single_head_from_files(
+    versions_dir: Path,
+    snapshot: tuple[tuple[str, int, int], ...],
+) -> str | None:
+    """Resolve one unambiguous head revision from migration headers without importing Alembic."""
+    if not snapshot:
+        return None
+    revisions: set[str] = set()
+    referenced_downs: set[str] = set()
+    for filename, _mtime_ns, _size in snapshot:
+        try:
+            raw = (versions_dir / filename).read_text(encoding="utf-8")
+        except OSError:
+            return None
+        header = _REVISION_HEADER_SPLIT_RE.split(raw, maxsplit=1)[0]
+        try:
+            tree = ast.parse(header)
+        except SyntaxError:
+            try:
+                tree = ast.parse(raw)
+            except SyntaxError:
+                return None
+        rev_val: str | None = None
+        down_found = False
+        for node in tree.body:
+            target_name: str | None = None
+            value_node: ast.expr | None = None
+            if (
+                isinstance(node, ast.Assign)
+                and len(node.targets) == 1
+                and isinstance(node.targets[0], ast.Name)
+            ):
+                target_name = node.targets[0].id
+                value_node = node.value
+            elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+                target_name = node.target.id
+                value_node = node.value
+            if target_name == "revision":
+                if not (isinstance(value_node, ast.Constant) and isinstance(value_node.value, str)):
+                    return None
+                rev_val = value_node.value
+            elif target_name == "down_revision":
+                down_found = True
+                if isinstance(value_node, ast.Constant):
+                    if value_node.value is None:
+                        pass
+                    elif isinstance(value_node.value, str):
+                        referenced_downs.add(value_node.value)
+                    else:
+                        return None
+                elif isinstance(value_node, (ast.Tuple, ast.List)):
+                    for elt in value_node.elts:
+                        if not (isinstance(elt, ast.Constant) and isinstance(elt.value, str)):
+                            return None
+                        referenced_downs.add(elt.value)
+                else:
+                    return None
+        if not rev_val or not down_found:
+            return None
+        revisions.add(rev_val)
+    heads = revisions - referenced_downs
+    return next(iter(heads)) if len(heads) == 1 else None
+
+
+def _fast_default_head() -> str | None:
+    """Return the canonical package migration head when alembic_config is unpatched."""
+    if alembic_config is not _DEFAULT_ALEMBIC_CONFIG:
+        return None
+    versions_dir = Path(__file__).resolve().parent / "migrations" / "versions"
+    if not versions_dir.is_dir():
+        return None
+    try:
+        snapshot = tuple(
+            (p.name, p.stat().st_mtime_ns, p.stat().st_size)
+            for p in sorted(versions_dir.glob("*.py"))
+            if not p.name.startswith("_")
+        )
+    except OSError:
+        return None
+    return _resolve_single_head_from_files(versions_dir, snapshot)
+
+
 def upgrade_to_head(settings: Settings) -> MigrationResult:
     """Upgrade the configured database to Alembic head.
 
@@ -164,14 +254,17 @@ def upgrade_to_head(settings: Settings) -> MigrationResult:
     Alembic's normal upgrade machinery, so fresh and existing local installs
     land on a version-tracked schema.
     """
-    from alembic.script import ScriptDirectory
-
     settings.ensure_dirs()
-    cfg = alembic_config(settings)
     state = _inspect_sqlite_state(settings.db_path)
+    cfg: Config | None = None
     if state is not None:
         versions, existing_tables = state
-        head = ScriptDirectory.from_config(cfg).get_current_head()
+        head = _fast_default_head()
+        if head is None:
+            from alembic.script import ScriptDirectory
+
+            cfg = alembic_config(settings)
+            head = ScriptDirectory.from_config(cfg).get_current_head()
         if (
             head is not None
             and versions is not None
@@ -184,6 +277,8 @@ def upgrade_to_head(settings: Settings) -> MigrationResult:
                 already_at_head=True,
                 schema_complete=True,
             )
+    if cfg is None:
+        cfg = alembic_config(settings)
     from alembic import command
 
     stamped = _stamp_create_all_schema_if_needed(settings, cfg)

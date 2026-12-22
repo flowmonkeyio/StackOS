@@ -23,7 +23,6 @@ from stackos.workflows import (
     WorkflowTemplateExtensionUpsertOut,
     WorkflowTemplateExtensionValidationOut,
     WorkflowTemplateListOut,
-    WorkflowTemplateLoader,
     WorkflowTemplateValidationOut,
     validate_workflow_template_obj,
     validate_workflow_template_yaml,
@@ -37,6 +36,11 @@ def __getattr__(name: str) -> Any:
 
         globals()[name] = workflow_authoring_guide
         return workflow_authoring_guide
+    if name == "WorkflowTemplateLoader":
+        from stackos.workflows.template_loader import WorkflowTemplateLoader
+
+        globals()[name] = WorkflowTemplateLoader
+        return WorkflowTemplateLoader
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
@@ -273,7 +277,7 @@ async def _template_list(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> WorkflowTemplateListOut:
-    return WorkflowTemplateLoader(ctx.session).list_templates(
+    return _sym("WorkflowTemplateLoader")(ctx.session).list_templates(
         project_id=inp.project_id,
         repo_root=inp.repo_root,
         plugin_slug=inp.plugin_slug,
@@ -286,7 +290,7 @@ async def _template_describe(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> LoadedWorkflowTemplate:
-    return WorkflowTemplateLoader(ctx.session).describe_template(
+    return _sym("WorkflowTemplateLoader")(ctx.session).describe_template(
         key=inp.key,
         project_id=inp.project_id,
         repo_root=inp.repo_root,
@@ -312,7 +316,7 @@ async def _template_validate(
             ],
         )
     key = inp.key or inp.workflow_key
-    return WorkflowTemplateLoader(ctx.session).validate_template(
+    return _sym("WorkflowTemplateLoader")(ctx.session).validate_template(
         template_json=inp.template_json,
         template_yaml=inp.template_yaml,
         key=key,
@@ -328,7 +332,7 @@ async def _extension_list(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> WorkflowTemplateExtensionListOut:
-    return WorkflowTemplateLoader(ctx.session).list_extensions(project_id=inp.project_id)
+    return _sym("WorkflowTemplateLoader")(ctx.session).list_extensions(project_id=inp.project_id)
 
 
 async def _extension_get(
@@ -337,7 +341,7 @@ async def _extension_get(
     _emitter: ProgressEmitter,
 ) -> WorkflowTemplateExtensionGetOut:
     return WorkflowTemplateExtensionGetOut(
-        extension=WorkflowTemplateLoader(ctx.session).get_extension(
+        extension=_sym("WorkflowTemplateLoader")(ctx.session).get_extension(
             project_id=inp.project_id,
             workflow_key=inp.workflow_key,
             include_disabled=inp.include_disabled,
@@ -350,7 +354,7 @@ async def _extension_delete(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> WriteEnvelope[WorkflowTemplateExtensionDeleteOut]:
-    env = WorkflowTemplateLoader(ctx.session).delete_extension(
+    env = _sym("WorkflowTemplateLoader")(ctx.session).delete_extension(
         project_id=inp.project_id,
         workflow_key=inp.workflow_key,
     )
@@ -367,7 +371,7 @@ async def _extension_validate(
     _emitter: ProgressEmitter,
 ) -> WorkflowTemplateExtensionValidationOut:
     provided = inp.model_fields_set
-    return WorkflowTemplateLoader(ctx.session).validate_extension(
+    return _sym("WorkflowTemplateLoader")(ctx.session).validate_extension(
         project_id=inp.project_id,
         workflow_key=inp.workflow_key,
         enabled=inp.enabled if "enabled" in provided else None,
@@ -402,7 +406,7 @@ async def _extension_upsert(
     _emitter: ProgressEmitter,
 ) -> WriteEnvelope[WorkflowTemplateExtensionUpsertOut]:
     provided = inp.model_fields_set
-    env = WorkflowTemplateLoader(ctx.session).upsert_extension(
+    env = _sym("WorkflowTemplateLoader")(ctx.session).upsert_extension(
         project_id=inp.project_id,
         workflow_key=inp.workflow_key,
         enabled=inp.enabled if "enabled" in provided else None,
@@ -466,7 +470,7 @@ async def _template_save(
     _emitter: ProgressEmitter,
 ) -> WriteEnvelope[LoadedWorkflowTemplate]:
     spec = _parse_input_template(template_json=inp.template_json, template_yaml=inp.template_yaml)
-    env = WorkflowTemplateLoader(ctx.session).save_project_template(
+    env = _sym("WorkflowTemplateLoader")(ctx.session).save_project_template(
         project_id=inp.project_id,
         spec=spec,
         source=inp.source,
@@ -486,7 +490,7 @@ async def _template_fork(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> WriteEnvelope[LoadedWorkflowTemplate]:
-    env = WorkflowTemplateLoader(ctx.session).fork_template(
+    env = _sym("WorkflowTemplateLoader")(ctx.session).fork_template(
         project_id=inp.project_id,
         key=inp.key,
         new_key=inp.new_key,

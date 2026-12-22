@@ -1,10 +1,26 @@
 """Reverse discovery of presets referenced by one effective workflow."""
 
-from typing import Literal
+import sys
+from typing import TYPE_CHECKING, Any, Literal
 
 from stackos.mcp.context import MCPContext
 from stackos.repositories.base import NotFoundError
-from stackos.workflows.template_loader import WorkflowTemplateLoader
+
+if TYPE_CHECKING:
+    pass
+
+
+def __getattr__(name: str) -> Any:
+    if name == "WorkflowTemplateLoader":
+        from stackos.workflows.template_loader import WorkflowTemplateLoader
+
+        globals()[name] = WorkflowTemplateLoader
+        return WorkflowTemplateLoader
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def _sym(name: str) -> Any:
+    return getattr(sys.modules[__name__], name)
 
 
 def workflow_preset_refs(
@@ -20,7 +36,9 @@ def workflow_preset_refs(
     # The list's plugin_slug filters the preset owner. A workflow may refer to
     # a different plugin's preset, or be a project/repo override itself.
     try:
-        workflow = WorkflowTemplateLoader(ctx.session, sync_plugins=False).describe_template(
+        workflow = _sym("WorkflowTemplateLoader")(
+            ctx.session, sync_plugins=False
+        ).describe_template(
             key=workflow_key,
             project_id=project_id if project_id is not None else ctx.project_id,
             repo_root=repo_root,

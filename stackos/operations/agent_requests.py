@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from typing import Any
+import sys
+from typing import TYPE_CHECKING, Any
 
 from pydantic import ConfigDict
 
@@ -16,13 +17,28 @@ from stackos.operations.spec import (
     OperationSurface,
     OperationSurfaces,
 )
-from stackos.repositories.agent_requests import (
+from stackos.repositories.agent_request_schema import (
     AgentRequestClaimOut,
     AgentRequestOut,
     AgentRequestPrepareRunPlanOut,
-    AgentRequestRepository,
 )
 from stackos.repositories.base import Page, ValidationError
+
+if TYPE_CHECKING:
+    pass
+
+
+def __getattr__(name: str) -> Any:
+    if name == "AgentRequestRepository":
+        from stackos.repositories.agent_requests import AgentRequestRepository
+
+        globals()[name] = AgentRequestRepository
+        return AgentRequestRepository
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def _sym(name: str) -> Any:
+    return getattr(sys.modules[__name__], name)
 
 
 class AgentRequestListInput(MCPInput):
@@ -210,7 +226,7 @@ async def agent_request_list(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> Page[AgentRequestOut]:
-    repo = AgentRequestRepository(ctx.session)
+    repo = _sym("AgentRequestRepository")(ctx.session)
     if inp.claimable:
         if inp.statuses:
             raise ValidationError("statuses cannot be combined with claimable=true")
@@ -237,7 +253,7 @@ async def agent_request_get(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> AgentRequestOut:
-    return AgentRequestRepository(ctx.session).get(
+    return _sym("AgentRequestRepository")(ctx.session).get(
         project_id=inp.project_id,
         request_id=inp.request_id,
     )
@@ -248,7 +264,7 @@ async def agent_request_create(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> WriteEnvelope[AgentRequestOut]:
-    env = AgentRequestRepository(ctx.session).create(
+    env = _sym("AgentRequestRepository")(ctx.session).create(
         project_id=inp.project_id,
         request_key=inp.request_key,
         title=inp.title,
@@ -275,7 +291,7 @@ async def agent_request_claim(
 ) -> WriteEnvelope[AgentRequestClaimOut]:
     if not inp.idempotency_key:
         raise ValidationError("idempotency_key is required for agentRequest.claim")
-    env = AgentRequestRepository(ctx.session).claim(
+    env = _sym("AgentRequestRepository")(ctx.session).claim(
         project_id=inp.project_id,
         request_id=inp.request_id,
         claimed_by=inp.claimed_by,
@@ -293,7 +309,7 @@ async def agent_request_release(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> WriteEnvelope[AgentRequestOut]:
-    env = AgentRequestRepository(ctx.session).release(
+    env = _sym("AgentRequestRepository")(ctx.session).release(
         project_id=inp.project_id,
         request_id=inp.request_id,
         claim_token=inp.claim_token,
@@ -308,7 +324,7 @@ async def agent_request_link_run_plan(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> WriteEnvelope[AgentRequestOut]:
-    env = AgentRequestRepository(ctx.session).link_run_plan(
+    env = _sym("AgentRequestRepository")(ctx.session).link_run_plan(
         project_id=inp.project_id,
         request_id=inp.request_id,
         run_plan_id=inp.run_plan_id,
@@ -326,7 +342,7 @@ async def agent_request_prepare_run_plan(
 ) -> WriteEnvelope[AgentRequestPrepareRunPlanOut]:
     if not inp.idempotency_key:
         raise ValidationError("idempotency_key is required for agentRequest.prepareRunPlan")
-    env = AgentRequestRepository(ctx.session).prepare_run_plan(
+    env = _sym("AgentRequestRepository")(ctx.session).prepare_run_plan(
         project_id=inp.project_id,
         request_id=inp.request_id,
         claimed_by=inp.claimed_by,
@@ -356,7 +372,7 @@ async def agent_request_complete(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> WriteEnvelope[AgentRequestOut]:
-    env = AgentRequestRepository(ctx.session).complete(
+    env = _sym("AgentRequestRepository")(ctx.session).complete(
         project_id=inp.project_id,
         request_id=inp.request_id,
         claim_token=inp.claim_token,
@@ -373,7 +389,7 @@ async def agent_request_ignore(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> WriteEnvelope[AgentRequestOut]:
-    env = AgentRequestRepository(ctx.session).ignore(
+    env = _sym("AgentRequestRepository")(ctx.session).ignore(
         project_id=inp.project_id,
         request_id=inp.request_id,
         ignored_by=inp.ignored_by,

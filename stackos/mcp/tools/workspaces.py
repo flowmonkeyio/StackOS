@@ -7,7 +7,8 @@ the binding and session metadata in the singleton DB.
 
 from __future__ import annotations
 
-from typing import Any, cast
+import sys
+from typing import TYPE_CHECKING, Any, cast
 
 from pydantic import ConfigDict, Field
 
@@ -18,14 +19,29 @@ from stackos.mcp.server import ToolRegistry
 from stackos.mcp.streaming import ProgressEmitter
 from stackos.repositories.base import ValidationError
 from stackos.repositories.projects import ProjectRepository
-from stackos.repositories.workspaces import (
+from stackos.repositories.workspace_schema import (
     AgentSessionOut,
     WorkspaceBindingOut,
     WorkspaceBootstrapOut,
     WorkspaceProjectCandidateOut,
-    WorkspaceRepository,
     WorkspaceResolutionOut,
 )
+
+if TYPE_CHECKING:
+    pass
+
+
+def __getattr__(name: str) -> Any:
+    if name == "WorkspaceRepository":
+        from stackos.repositories.workspaces import WorkspaceRepository
+
+        globals()[name] = WorkspaceRepository
+        return WorkspaceRepository
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def _sym(name: str) -> Any:
+    return getattr(sys.modules[__name__], name)
 
 
 def _loopback_base_url() -> str:
@@ -226,7 +242,7 @@ class WorkspaceStartSessionInput(MCPInput):
 async def _workspace_resolve(
     inp: WorkspaceResolveInput, ctx: MCPContext, _emit: ProgressEmitter
 ) -> WorkspaceResolutionOut:
-    resolved = WorkspaceRepository(ctx.session).resolve(
+    resolved = _sym("WorkspaceRepository")(ctx.session).resolve(
         repo_fingerprint=inp.repo_fingerprint,
         git_remote_url=inp.git_remote_url,
         cwd=inp.cwd,
@@ -238,7 +254,7 @@ async def _workspace_resolve(
 async def _workspace_connect(
     inp: WorkspaceConnectInput, ctx: MCPContext, _emit: ProgressEmitter
 ) -> WriteEnvelope[WorkspaceBindingOut]:
-    repo = WorkspaceRepository(ctx.session)
+    repo = _sym("WorkspaceRepository")(ctx.session)
     project_identifier_present = any(
         (inp.project_id is not None, inp.project_slug, inp.project_name)
     )
@@ -280,7 +296,7 @@ async def _workspace_connect(
 async def _workspace_bootstrap(
     inp: WorkspaceBootstrapInput, ctx: MCPContext, _emit: ProgressEmitter
 ) -> WriteEnvelope[WorkspaceBootstrapOut]:
-    env = WorkspaceRepository(ctx.session).bootstrap(
+    env = _sym("WorkspaceRepository")(ctx.session).bootstrap(
         repo_fingerprint=inp.repo_fingerprint,
         workspace_alias=inp.workspace_alias,
         git_remote_url=inp.git_remote_url,
@@ -307,13 +323,13 @@ async def _workspace_bootstrap(
 async def _workspace_list_bindings(
     inp: WorkspaceListBindingsInput, ctx: MCPContext, _emit: ProgressEmitter
 ) -> list[WorkspaceBindingOut]:
-    return WorkspaceRepository(ctx.session).list_bindings(project_id=inp.project_id)
+    return _sym("WorkspaceRepository")(ctx.session).list_bindings(project_id=inp.project_id)
 
 
 async def _workspace_update_profile(
     inp: WorkspaceUpdateProfileInput, ctx: MCPContext, _emit: ProgressEmitter
 ) -> WriteEnvelope[WorkspaceBindingOut]:
-    env = WorkspaceRepository(ctx.session).update_profile(
+    env = _sym("WorkspaceRepository")(ctx.session).update_profile(
         inp.binding_id,
         project_id=inp.project_id,
         framework=inp.framework,
@@ -327,7 +343,7 @@ async def _workspace_update_profile(
 async def _workspace_start_session(
     inp: WorkspaceStartSessionInput, ctx: MCPContext, _emit: ProgressEmitter
 ) -> WriteEnvelope[AgentSessionOut]:
-    env = WorkspaceRepository(ctx.session).start_session(
+    env = _sym("WorkspaceRepository")(ctx.session).start_session(
         runtime=inp.runtime,
         cwd=inp.cwd,
         repo_fingerprint=inp.repo_fingerprint,

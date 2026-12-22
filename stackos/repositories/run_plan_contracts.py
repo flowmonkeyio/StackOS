@@ -4,16 +4,32 @@ from __future__ import annotations
 
 import hashlib
 import json
+import sys
 from pathlib import Path
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, Field
 from sqlmodel import Session
 
 from stackos.db.models import RunPlan
 from stackos.repositories.base import RepositoryError
-from stackos.workflows.template_loader import WorkflowTemplateLoader
 from stackos.workflows.template_schema import WorkflowTemplateSpec
+
+if TYPE_CHECKING:
+    pass
+
+
+def __getattr__(name: str) -> Any:
+    if name == "WorkflowTemplateLoader":
+        from stackos.workflows.template_loader import WorkflowTemplateLoader
+
+        globals()[name] = WorkflowTemplateLoader
+        return WorkflowTemplateLoader
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def _sym(name: str) -> Any:
+    return getattr(sys.modules[__name__], name)
 
 
 class RunPlanWorkflowContractOut(BaseModel):
@@ -88,7 +104,7 @@ def inspect_workflow_contract(session: Session, plan: RunPlan) -> RunPlanWorkflo
             if repo_root is None:
                 report.message = "The saved repository workflow origin cannot be resolved."
                 return report
-        installed = WorkflowTemplateLoader(session, sync_plugins=False).describe_template(
+        installed = _sym("WorkflowTemplateLoader")(session, sync_plugins=False).describe_template(
             key=plan.template_key,
             project_id=plan.project_id,
             repo_root=repo_root,

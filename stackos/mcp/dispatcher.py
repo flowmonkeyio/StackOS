@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import sys
 import time
 from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from mcp.server.context import ServerRequestContext
 from pydantic import ValidationError as PydanticValidationError
@@ -26,10 +27,25 @@ from stackos.mcp.permissions import check_call_grant
 from stackos.mcp.streaming import ProgressEmitter
 from stackos.mcp.tool_registry import ToolRegistry, ToolSpec, _result_to_json
 from stackos.repositories.base import ConflictError, RepositoryError
-from stackos.repositories.runs import IdempotencyKeyRepository
 from stackos.validation_errors import safe_validation_errors
 
+if TYPE_CHECKING:
+    pass
+
 _log = get_logger(__name__)
+
+
+def __getattr__(name: str) -> Any:
+    if name == "IdempotencyKeyRepository":
+        from stackos.repositories.runs import IdempotencyKeyRepository
+
+        globals()[name] = IdempotencyKeyRepository
+        return IdempotencyKeyRepository
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def _sym(name: str) -> Any:
+    return getattr(sys.modules[__name__], name)
 
 
 def _find_mismatched_project_id(value: Any, expected: int) -> int | None:
@@ -308,7 +324,7 @@ class MCPDispatcher:
         spec: ToolSpec,
         ctx: MCPContext,
     ) -> _CallResult | None:
-        repo = IdempotencyKeyRepository(ctx.session)
+        repo = _sym("IdempotencyKeyRepository")(ctx.session)
         assert ctx.project_id is not None
         assert ctx.idempotency_key is not None
         try:
@@ -362,7 +378,7 @@ class MCPDispatcher:
         ctx: MCPContext,
         response_json: dict[str, Any],
     ) -> None:
-        repo = IdempotencyKeyRepository(ctx.session)
+        repo = _sym("IdempotencyKeyRepository")(ctx.session)
         assert ctx.project_id is not None
         assert ctx.idempotency_key is not None
         try:

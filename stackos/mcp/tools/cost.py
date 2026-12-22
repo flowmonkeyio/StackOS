@@ -7,7 +7,8 @@ when no step costs have been recorded.
 
 from __future__ import annotations
 
-from typing import Any
+import sys
+from typing import TYPE_CHECKING, Any
 
 from pydantic import ConfigDict
 from sqlmodel import select
@@ -17,7 +18,23 @@ from stackos.mcp.context import MCPContext
 from stackos.mcp.contract import MCPInput
 from stackos.mcp.server import ToolRegistry
 from stackos.mcp.streaming import ProgressEmitter
-from stackos.repositories.runs import RunRepository
+
+if TYPE_CHECKING:
+    pass
+
+
+def __getattr__(name: str) -> Any:
+    if name == "RunRepository":
+        from stackos.repositories.runs import RunRepository
+
+        globals()[name] = RunRepository
+        return RunRepository
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def _sym(name: str) -> Any:
+    return getattr(sys.modules[__name__], name)
+
 
 # ---------------------------------------------------------------------------
 # Inputs.
@@ -51,7 +68,7 @@ class CostQueryAllInput(MCPInput):
 async def _cost_query_project(
     inp: CostQueryProjectInput, ctx: MCPContext, _emit: ProgressEmitter
 ) -> dict[str, Any]:
-    return RunRepository(ctx.session).cost(inp.project_id, month=inp.month)
+    return _sym("RunRepository")(ctx.session).cost(inp.project_id, month=inp.month)
 
 
 async def _cost_query_all(
@@ -62,7 +79,7 @@ async def _cost_query_all(
     The local-admin operation ``cost.queryAll`` combines the project totals
     returned by ``RunRepository.cost`` and groups step costs by run kind.
     """
-    repo = RunRepository(ctx.session)
+    repo = _sym("RunRepository")(ctx.session)
     projects = ctx.session.exec(select(Project)).all()
     by_project: dict[int, dict[str, Any]] = {}
     grand_total_cents = 0

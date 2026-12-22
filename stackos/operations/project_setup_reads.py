@@ -13,7 +13,7 @@ from stackos.repositories.detail_reads import json_detail_page
 
 if TYPE_CHECKING:
     from stackos.operations.project_setup_state import ProjectSetupGetInput
-    from stackos.repositories.project_setup import ProjectSetupOut
+    from stackos.repositories.project_setup_schema import ProjectSetupOut
 
 SetupDetailField = Literal["available_sources", "successful", "latest_result"]
 

@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-import tomlkit
 from pydantic import BaseModel, ConfigDict, Field, StrictStr
-from tomlkit.toml_document import TOMLDocument
+
+if TYPE_CHECKING:
+    from tomlkit.toml_document import TOMLDocument
 
 
 class AgentFields(BaseModel):
@@ -97,6 +98,8 @@ def unsupported_settings(fields: AgentFields, raw: dict[str, Any]) -> list[str]:
 def parse_definition(
     content: bytes, *, legacy_name: str | None = None, legacy_description: str | None = None
 ) -> tuple[TOMLDocument, AgentFields, list[str]]:
+    import tomlkit
+
     document = tomlkit.parse(content.decode("utf-8"))
     values = document.unwrap()
     editable = {k: v for k, v in values.items() if k in AgentFields.model_fields}
@@ -111,6 +114,8 @@ def parse_definition(
 
 
 def patch_definition(document: TOMLDocument, patch: dict[str, Any]) -> bytes:
+    import tomlkit
+
     for key, value in patch.items():
         if value is None:
             if key in document:

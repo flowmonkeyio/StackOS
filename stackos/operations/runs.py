@@ -5,8 +5,9 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import sys
 from datetime import UTC, datetime
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, Field, StrictInt, model_validator
 
@@ -50,14 +51,29 @@ from stackos.operations.spec import (
     OperationSpec,
 )
 from stackos.repositories.base import ConflictError, NotFoundError, Page
-from stackos.repositories.runs import (
+from stackos.repositories.run_schema import (
     RunOut,
-    RunRepository,
     RunStepCallOut,
     RunStepOut,
     WorkItemOwnershipOut,
 )
 from stackos.repositories.tracker.schema import TrackerOwnerItemOut
+
+if TYPE_CHECKING:
+    from stackos.repositories.runs import RunRepository
+
+
+def __getattr__(name: str) -> Any:
+    if name == "RunRepository":
+        from stackos.repositories.runs import RunRepository
+
+        globals()[name] = RunRepository
+        return RunRepository
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def _sym(name: str) -> Any:
+    return getattr(sys.modules[__name__], name)
 
 
 class OwnerResolveInput(MCPInput):
@@ -149,7 +165,7 @@ async def _owner_get(
     ctx: MCPContext,
     _emit: ProgressEmitter,
 ) -> OwnerInspectionOut:
-    repo = RunRepository(ctx.session)
+    repo = _sym("RunRepository")(ctx.session)
     ownership = repo.owner_get(project_id=inp.project_id, canonical_item_id=inp.canonical_item_id)
     issues = []
     try:
@@ -225,7 +241,7 @@ def _owner_preflight(name: str, inp: OwnerAcquireInput, ctx: MCPContext) -> RunR
         current_repo = _owner_preflight(name, inp, ctx)
         _validate_owner_counter_floor(name, inp, current_repo)
 
-    repo = RunRepository(
+    repo = _sym("RunRepository")(
         ctx.session, audit_run_id=ctx.run_id, owner_commit_guard=current_commit_authority
     )
     try:

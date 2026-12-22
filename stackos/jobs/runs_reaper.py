@@ -13,17 +13,34 @@ transition and the exceptions for durable run plans.
 
 from __future__ import annotations
 
+import sys
 from collections.abc import Callable
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy.engine import Engine
 from sqlmodel import Session
 
 from stackos.logging import get_logger
-from stackos.repositories.runs import RunRepository
+
+if TYPE_CHECKING:
+    pass
 
 DEFAULT_STALE_AFTER_SECONDS = 300
 
 _log = get_logger(__name__)
+
+
+def __getattr__(name: str) -> Any:
+    if name == "RunRepository":
+        from stackos.repositories.runs import RunRepository
+
+        globals()[name] = RunRepository
+        return RunRepository
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def _sym(name: str) -> Any:
+    return getattr(sys.modules[__name__], name)
 
 
 async def reap_orphaned_runs(
@@ -38,7 +55,7 @@ async def reap_orphaned_runs(
     each job firing has its own transaction boundary.
     """
     with session_factory() as session:
-        repo = RunRepository(session)
+        repo = _sym("RunRepository")(session)
         reaped = repo.reap_stale(stale_after_seconds=stale_after_seconds)
     if reaped:
         _log.info("jobs.reaper.reaped_orphans", count=reaped)

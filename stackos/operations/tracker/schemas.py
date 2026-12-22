@@ -24,7 +24,7 @@ from stackos.db.models import (
     TrackerSourceKind,
     TrackerTicketKind,
 )
-from stackos.host_mcp.project_agents import AgentSourceRef
+from stackos.host_mcp.project_agent_schema import AgentSourceRef
 from stackos.mcp.contract import MCPInput
 from stackos.repositories.tracker.inspection_schema import ResultSourceKind
 from stackos.repositories.tracker.schema import (

@@ -7,7 +7,8 @@ run plans.
 
 from __future__ import annotations
 
-from typing import Any
+import sys
+from typing import TYPE_CHECKING, Any
 
 from fastapi import APIRouter, Depends, Query, Request, status
 from pydantic import BaseModel
@@ -22,7 +23,24 @@ from stackos.api.pagination import (
     pagination_params,
 )
 from stackos.db.models import RunKind, RunStatus
-from stackos.repositories.runs import RunOut, RunRepository
+from stackos.repositories.run_schema import RunOut
+
+if TYPE_CHECKING:
+    pass
+
+
+def __getattr__(name: str) -> Any:
+    if name == "RunRepository":
+        from stackos.repositories.runs import RunRepository
+
+        globals()[name] = RunRepository
+        return RunRepository
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def _sym(name: str) -> Any:
+    return getattr(sys.modules[__name__], name)
+
 
 project_router = APIRouter(prefix="/api/v1/projects", tags=["runs"])
 run_router = APIRouter(prefix="/api/v1/runs", tags=["runs"])
@@ -50,7 +68,7 @@ async def list_runs(
 ) -> PageResponse[RunOut]:
     """Cursor-paginated runs list, scoped to a project."""
     return page_response(
-        RunRepository(session).list(
+        _sym("RunRepository")(session).list(
             project_id=project_id,
             kind=kind,
             status=status,
@@ -64,7 +82,7 @@ async def list_runs(
 @run_router.get("/{run_id}", response_model=RunOut)
 async def get_run(run_id: int, session: Session = Depends(get_session)) -> RunOut:
     """Fetch one run by id."""
-    return RunRepository(session).get(run_id)
+    return _sym("RunRepository")(session).get(run_id)
 
 
 @run_router.get("/{run_id}/children", response_model=list[RunOut])
@@ -73,7 +91,7 @@ async def get_run_children(
     session: Session = Depends(get_session),
 ) -> list[RunOut]:
     """Direct children of a parent run."""
-    return RunRepository(session).children(run_id)
+    return _sym("RunRepository")(session).children(run_id)
 
 
 @run_router.post(
@@ -114,7 +132,7 @@ async def heartbeat(
     reaped between the load and this call. We propagate that None so the
     M9 daemon's heartbeat loop can keep polling without crashing.
     """
-    env = RunRepository(session).heartbeat(run_id)
+    env = _sym("RunRepository")(session).heartbeat(run_id)
     return HeartbeatResponse(data=env.data, run_id=env.run_id, project_id=env.project_id)
 
 

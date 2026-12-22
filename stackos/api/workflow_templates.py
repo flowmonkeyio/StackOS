@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from typing import Any
+import sys
+from typing import TYPE_CHECKING, Any
 
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, ConfigDict
@@ -10,7 +11,7 @@ from sqlmodel import Session
 
 from stackos.api.deps import get_session
 from stackos.mcp.contract import WriteEnvelope
-from stackos.workflows.template_loader import (
+from stackos.workflows.template_loader_schema import (
     LoadedWorkflowTemplate,
     WorkflowTemplateExtensionDeleteOut,
     WorkflowTemplateExtensionListOut,
@@ -18,8 +19,24 @@ from stackos.workflows.template_loader import (
     WorkflowTemplateExtensionUpsertOut,
     WorkflowTemplateExtensionValidationOut,
     WorkflowTemplateListOut,
-    WorkflowTemplateLoader,
 )
+
+if TYPE_CHECKING:
+    pass
+
+
+def __getattr__(name: str) -> Any:
+    if name == "WorkflowTemplateLoader":
+        from stackos.workflows.template_loader import WorkflowTemplateLoader
+
+        globals()[name] = WorkflowTemplateLoader
+        return WorkflowTemplateLoader
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def _sym(name: str) -> Any:
+    return getattr(sys.modules[__name__], name)
+
 
 router = APIRouter(prefix="/api/v1/projects/{project_id}", tags=["workflow-templates"])
 
@@ -50,7 +67,7 @@ async def list_workflow_templates(
     session: Session = Depends(get_session),
 ) -> WorkflowTemplateListOut:
     """List effective reusable workflow templates for a project."""
-    return WorkflowTemplateLoader(session).list_templates(
+    return _sym("WorkflowTemplateLoader")(session).list_templates(
         project_id=project_id,
         plugin_slug=plugin_slug,
         include_shadowed=include_shadowed,
@@ -66,7 +83,7 @@ async def describe_workflow_template(
     session: Session = Depends(get_session),
 ) -> LoadedWorkflowTemplate:
     """Describe one reusable workflow template without creating a run."""
-    return WorkflowTemplateLoader(session).describe_template(
+    return _sym("WorkflowTemplateLoader")(session).describe_template(
         key=template_key,
         project_id=project_id,
         plugin_slug=plugin_slug,
@@ -83,7 +100,7 @@ async def list_workflow_template_extensions(
     session: Session = Depends(get_session),
 ) -> WorkflowTemplateExtensionListOut:
     """List project workflow configuration extensions."""
-    return WorkflowTemplateLoader(session).list_extensions(project_id=project_id)
+    return _sym("WorkflowTemplateLoader")(session).list_extensions(project_id=project_id)
 
 
 @router.get(
@@ -97,7 +114,7 @@ async def get_workflow_template_extension(
     session: Session = Depends(get_session),
 ) -> WorkflowTemplateExtensionOut | None:
     """Get the project workflow extension for one template."""
-    return WorkflowTemplateLoader(session).get_extension(
+    return _sym("WorkflowTemplateLoader")(session).get_extension(
         project_id=project_id,
         workflow_key=template_key,
         include_disabled=include_disabled,
@@ -116,7 +133,7 @@ async def validate_workflow_template_extension(
 ) -> WorkflowTemplateExtensionValidationOut:
     """Validate a project workflow extension without saving it."""
     provided = body.model_fields_set
-    return WorkflowTemplateLoader(session).validate_extension(
+    return _sym("WorkflowTemplateLoader")(session).validate_extension(
         project_id=project_id,
         workflow_key=template_key,
         enabled=body.enabled if "enabled" in provided else None,
@@ -156,7 +173,7 @@ async def upsert_workflow_template_extension(
 ) -> WriteEnvelope[WorkflowTemplateExtensionUpsertOut]:
     """Save project workflow configuration for one template."""
     provided = body.model_fields_set
-    env = WorkflowTemplateLoader(session).upsert_extension(
+    env = _sym("WorkflowTemplateLoader")(session).upsert_extension(
         project_id=project_id,
         workflow_key=template_key,
         enabled=body.enabled if "enabled" in provided else None,
@@ -199,7 +216,7 @@ async def delete_workflow_template_extension(
     session: Session = Depends(get_session),
 ) -> WriteEnvelope[WorkflowTemplateExtensionDeleteOut]:
     """Delete project workflow configuration for one template."""
-    env = WorkflowTemplateLoader(session).delete_extension(
+    env = _sym("WorkflowTemplateLoader")(session).delete_extension(
         project_id=project_id,
         workflow_key=template_key,
     )

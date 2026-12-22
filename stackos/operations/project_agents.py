@@ -2,20 +2,21 @@
 
 from __future__ import annotations
 
+import sys
+from importlib import import_module
 from pathlib import Path
-from typing import Any, Literal, NoReturn
+from typing import TYPE_CHECKING, Any, Literal, NoReturn
 
 from pydantic import ConfigDict, Field
 from sqlmodel import Session, select
 
 from stackos.db.models import TaskTracker
 from stackos.host_mcp.adapters.codex_definition import AgentFields, AgentPatch
-from stackos.host_mcp.project_agents import (
+from stackos.host_mcp.project_agent_schema import (
     AgentDefinition,
     AgentList,
     AgentSourceRef,
     ProjectAgentError,
-    ProjectAgentService,
 )
 from stackos.mcp.context import MCPContext
 from stackos.mcp.contract import MCPInput, WriteEnvelope
@@ -29,7 +30,28 @@ from stackos.operations.spec import (
     OperationSurfaces,
 )
 from stackos.repositories.base import ConflictError, ValidationError
-from stackos.repositories.workspaces import WorkspaceRepository
+
+if TYPE_CHECKING:
+    from stackos.host_mcp.project_agents import ProjectAgentService
+
+_LAZY_EXPORTS: dict[str, str] = {
+    "ProjectAgentService": "stackos.host_mcp.project_agents",
+    "WorkspaceRepository": "stackos.repositories.workspaces",
+}
+
+
+def __getattr__(name: str) -> Any:
+    try:
+        module_name = _LAZY_EXPORTS[name]
+    except KeyError as exc:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}") from exc
+    value = getattr(import_module(module_name), name)
+    globals()[name] = value
+    return value
+
+
+def _sym(name: str) -> Any:
+    return getattr(sys.modules[__name__], name)
 
 
 class ProjectAgentScope(MCPInput):
@@ -100,9 +122,9 @@ def _service(inp: ProjectAgentScope, ctx: MCPContext) -> ProjectAgentService:
         raise ToolNotGrantedError(
             "Project agent files require an explicit local-admin REST session."
         )
-    service = ProjectAgentService(inp.project_dir)
+    service = _sym("ProjectAgentService")(inp.project_dir)
     # Exact known workspace only; binding is association, local-admin is file authority.
-    bindings = WorkspaceRepository(ctx.session).list_bindings()
+    bindings = _sym("WorkspaceRepository")(ctx.session).list_bindings()
     matching = []
     for binding in bindings:
         try:

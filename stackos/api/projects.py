@@ -24,7 +24,6 @@ from stackos.repositories.projects import (
     ScheduledJobRepository,
     ScheduleRemovalOut,
 )
-from stackos.repositories.runs import RunRepository
 
 router = APIRouter(prefix="/api/v1/projects", tags=["projects"])
 
@@ -35,6 +34,11 @@ def __getattr__(name: str) -> Any:
 
         globals()[name] = fetch_sitemap_entries
         return fetch_sitemap_entries
+    if name == "RunRepository":
+        from stackos.repositories.runs import RunRepository
+
+        globals()[name] = RunRepository
+        return RunRepository
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
@@ -213,7 +217,7 @@ async def get_project_cost(
     month: str | None = Query(default=None),
     session: Session = Depends(get_session),
 ) -> CostResponse:
-    raw = RunRepository(session).cost(project_id, month=month)
+    raw = _sym("RunRepository")(session).cost(project_id, month=month)
     by_kind_cents = raw["by_kind_cents"]
     return CostResponse(
         project_id=project_id,

@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from typing import Literal
+import sys
+from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -19,8 +20,25 @@ from stackos.operations.spec import (
 from stackos.repositories.base import NotFoundError
 from stackos.skill_presets import LoadedSkillPreset, SkillPresetListOut, SkillPresetLoader
 from stackos.skill_presets.schema import SkillPresetSpec, SkillProjectAdaptationSpec
-from stackos.workflows.template_loader import WorkflowTemplateLoader, WorkflowTemplateSummaryOut
+from stackos.workflows.template_loader_schema import WorkflowTemplateSummaryOut
 from stackos.workflows.template_schema import WorkflowSkillPresetRequirementSpec
+
+if TYPE_CHECKING:
+    pass
+
+
+def __getattr__(name: str) -> Any:
+    if name == "WorkflowTemplateLoader":
+        from stackos.workflows.template_loader import WorkflowTemplateLoader
+
+        globals()[name] = WorkflowTemplateLoader
+        return WorkflowTemplateLoader
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def _sym(name: str) -> Any:
+    return getattr(sys.modules[__name__], name)
+
 
 SkillPresetRequirementKind = Literal["required", "recommended", "optional"]
 
@@ -258,7 +276,7 @@ async def skill_preset_resolve_for_workflow(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> SkillPresetWorkflowResolutionOut:
-    workflow = WorkflowTemplateLoader(ctx.session).describe_template(
+    workflow = _sym("WorkflowTemplateLoader")(ctx.session).describe_template(
         key=inp.workflow_key,
         project_id=inp.project_id,
         repo_root=inp.repo_root,

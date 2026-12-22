@@ -7,7 +7,8 @@ Exposes the audit-trail layer (``RunRepository`` + ``RunStepRepository``
 from __future__ import annotations
 
 import secrets
-from typing import Any
+import sys
+from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, ConfigDict
 
@@ -18,14 +19,31 @@ from stackos.mcp.permissions import INVALID_SKILL, SYSTEM_SKILL, TEST_SKILL
 from stackos.mcp.server import ToolRegistry
 from stackos.mcp.streaming import ProgressEmitter
 from stackos.repositories.base import Page, ValidationError
-from stackos.repositories.runs import (
+from stackos.repositories.run_schema import (
     RunOut,
-    RunRepository,
     RunStepCallOut,
-    RunStepCallRepository,
     RunStepOut,
-    RunStepRepository,
 )
+
+if TYPE_CHECKING:
+    pass
+
+_LAZY_EXPORTS = {"RunRepository", "RunStepCallRepository", "RunStepRepository"}
+
+
+def __getattr__(name: str) -> Any:
+    if name in _LAZY_EXPORTS:
+        from stackos.repositories import runs as _runs_mod
+
+        value = getattr(_runs_mod, name)
+        globals()[name] = value
+        return value
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def _sym(name: str) -> Any:
+    return getattr(sys.modules[__name__], name)
+
 
 # ---------------------------------------------------------------------------
 # run.* inputs.
@@ -175,7 +193,7 @@ async def _run_start(
                 data={"skill_name": inp.skill_name},
             )
         metadata["skill_name"] = inp.skill_name
-    env = RunRepository(ctx.session).start(
+    env = _sym("RunRepository")(ctx.session).start(
         project_id=inp.project_id,
         kind=inp.kind,
         parent_run_id=inp.parent_run_id,
@@ -192,7 +210,7 @@ async def _run_start(
 async def _run_finish(
     inp: RunFinishInput, ctx: MCPContext, _emit: ProgressEmitter
 ) -> WriteEnvelope[RunOut]:
-    env = RunRepository(ctx.session).finish(
+    env = _sym("RunRepository")(ctx.session).finish(
         inp.run_id,
         status=inp.status,
         error=inp.error,
@@ -205,7 +223,7 @@ async def _run_finish(
 async def _run_heartbeat(
     inp: RunHeartbeatInput, ctx: MCPContext, _emit: ProgressEmitter
 ) -> WriteEnvelope[RunOut | None]:
-    env = RunRepository(ctx.session).heartbeat(inp.run_id, project_id=inp.project_id)
+    env = _sym("RunRepository")(ctx.session).heartbeat(inp.run_id, project_id=inp.project_id)
     return WriteEnvelope[RunOut | None](data=env.data, run_id=env.run_id, project_id=env.project_id)
 
 
@@ -225,7 +243,7 @@ async def _run_abort(
 
 
 async def _run_list(inp: RunListInput, ctx: MCPContext, _emit: ProgressEmitter) -> Page[RunOut]:
-    return RunRepository(ctx.session).list(
+    return _sym("RunRepository")(ctx.session).list(
         project_id=inp.project_id,
         kind=inp.kind,
         status=inp.status,
@@ -236,17 +254,17 @@ async def _run_list(inp: RunListInput, ctx: MCPContext, _emit: ProgressEmitter) 
 
 
 async def _run_get(inp: RunGetInput, ctx: MCPContext, _emit: ProgressEmitter) -> RunOut:
-    return RunRepository(ctx.session).get(inp.run_id, project_id=inp.project_id)
+    return _sym("RunRepository")(ctx.session).get(inp.run_id, project_id=inp.project_id)
 
 
 async def _run_children(
     inp: RunChildrenInput, ctx: MCPContext, _emit: ProgressEmitter
 ) -> list[RunOut]:
-    return RunRepository(ctx.session).children(inp.parent_run_id, project_id=inp.project_id)
+    return _sym("RunRepository")(ctx.session).children(inp.parent_run_id, project_id=inp.project_id)
 
 
 async def _run_cost(inp: RunCostInput, ctx: MCPContext, _emit: ProgressEmitter) -> dict[str, Any]:
-    return RunRepository(ctx.session).cost(inp.project_id, month=inp.month)
+    return _sym("RunRepository")(ctx.session).cost(inp.project_id, month=inp.month)
 
 
 # ---------------------------------------------------------------------------
@@ -308,7 +326,7 @@ class RunStepCallListInput(MCPInput):
 async def _run_step_insert(
     inp: RunStepInsertInput, ctx: MCPContext, _emit: ProgressEmitter
 ) -> WriteEnvelope[RunStepOut]:
-    env = RunStepRepository(ctx.session).insert_step(
+    env = _sym("RunStepRepository")(ctx.session).insert_step(
         run_id=inp.run_id,
         project_id=inp.project_id,
         step_index=inp.step_index,
@@ -321,13 +339,13 @@ async def _run_step_insert(
 async def _run_step_list(
     inp: RunStepListInput, ctx: MCPContext, _emit: ProgressEmitter
 ) -> list[RunStepOut]:
-    return RunStepRepository(ctx.session).list_steps(inp.run_id, project_id=inp.project_id)
+    return _sym("RunStepRepository")(ctx.session).list_steps(inp.run_id, project_id=inp.project_id)
 
 
 async def _run_step_call_record(
     inp: RunStepCallRecordInput, ctx: MCPContext, _emit: ProgressEmitter
 ) -> WriteEnvelope[RunStepCallOut]:
-    env = RunStepCallRepository(ctx.session).record_call(
+    env = _sym("RunStepCallRepository")(ctx.session).record_call(
         run_step_id=inp.run_step_id,
         project_id=inp.project_id,
         mcp_tool=inp.mcp_tool,
@@ -345,7 +363,9 @@ async def _run_step_call_record(
 async def _run_step_call_list(
     inp: RunStepCallListInput, ctx: MCPContext, _emit: ProgressEmitter
 ) -> list[RunStepCallOut]:
-    return RunStepCallRepository(ctx.session).list(inp.run_step_id, project_id=inp.project_id)
+    return _sym("RunStepCallRepository")(ctx.session).list(
+        inp.run_step_id, project_id=inp.project_id
+    )
 
 
 # ---------------------------------------------------------------------------

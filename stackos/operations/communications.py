@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import re
-from typing import Any, Literal
+import sys
+from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 from sqlmodel import Session
@@ -24,10 +25,26 @@ from stackos.operations.spec import (
     OperationSurface,
     OperationSurfaces,
 )
-from stackos.repositories.agent_requests import AgentRequestOut, AgentRequestRepository
+from stackos.repositories.agent_request_schema import AgentRequestOut
 from stackos.repositories.base import ValidationError
 from stackos.repositories.projects import ProjectRepository
 from stackos.repositories.resources import ResourceRepository
+
+if TYPE_CHECKING:
+    pass
+
+
+def __getattr__(name: str) -> Any:
+    if name == "AgentRequestRepository":
+        from stackos.repositories.agent_requests import AgentRequestRepository
+
+        globals()[name] = AgentRequestRepository
+        return AgentRequestRepository
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def _sym(name: str) -> Any:
+    return getattr(sys.modules[__name__], name)
 
 
 class LocalAgentChatCreateMessageInput(MCPInput):
@@ -125,7 +142,7 @@ async def local_agent_chat_create_message(
     agent_request = None
     if inp.direction == "inbound" and inp.create_request:
         agent_request = (
-            AgentRequestRepository(ctx.session)
+            _sym("AgentRequestRepository")(ctx.session)
             .create(
                 project_id=inp.project_id,
                 request_key=f"local-agent-chat:{inp.thread_key.strip()}:{inp.message_key.strip()}",
