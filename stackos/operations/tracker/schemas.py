@@ -27,7 +27,6 @@ from stackos.db.models import (
 from stackos.host_mcp.project_agents import AgentSourceRef
 from stackos.mcp.contract import MCPInput
 from stackos.project_setup_execution import MainAgentPreferences
-from stackos.repositories.tracker.agent_stats import stats_timezone
 from stackos.repositories.tracker.inspection_schema import ResultSourceKind
 from stackos.repositories.tracker.schema import (
     AgentRole as AgentRole,
@@ -365,6 +364,8 @@ class AgentStatsFilters(BaseModel):
 
     @model_validator(mode="after")
     def validate_dates(self) -> AgentStatsFilters:
+        from stackos.repositories.tracker.agent_stats import stats_timezone
+
         stats_timezone(self.start_date, self.end_date, self.timezone)
         return self
 

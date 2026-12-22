@@ -14,10 +14,9 @@ import sys
 from contextlib import ExitStack
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any
 from uuid import uuid4
 
-from pydantic import BaseModel
 from sqlalchemy import delete, update
 from sqlmodel import Session, col, select
 
@@ -54,7 +53,7 @@ from stackos.db.models import (
 )
 from stackos.host_mcp.agent_execution import managed_launch_lock
 from stackos.repositories.base import ConflictError, ValidationError
-from stackos.repositories.projects import ScheduledJobRepository
+from stackos.repositories.projects import ProjectCleanupResult, ScheduledJobRepository
 
 
 class ProjectFileOwnershipRequired(ValueError):
@@ -81,16 +80,6 @@ def __getattr__(name: str) -> Any:
 
 def _sym(name: str) -> Any:
     return getattr(sys.modules[__name__], name)
-
-
-class ProjectCleanupResult(BaseModel):
-    project_id: int
-    status: Literal["blocked", "incomplete", "deleted", "missing"]
-    operation_id: str | None = None
-    blockers: list[str] = []
-    retryable: bool = False
-    error_code: str | None = None
-    ownership_required_artifact_ids: list[int] = []
 
 
 class ProjectCleanupService:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from stackos.mcp.contract import WriteEnvelope
+from stackos.operations._helpers import lazy_handler
 from stackos.operations.spec import (
     OperationExample,
     OperationSpec,
@@ -11,34 +12,6 @@ from stackos.operations.spec import (
 )
 from stackos.repositories.base import Page
 
-from .context import communication_context_query
-from .ingress import (
-    ingress_endpoint_configure,
-    ingress_endpoint_confirm_manual_update,
-    ingress_endpoint_refresh,
-    ingress_endpoint_routes,
-    ingress_endpoint_status,
-    ingress_endpoint_sync,
-)
-from .profiles import (
-    communication_profile_account_usage,
-    communication_profile_get,
-    communication_profile_list,
-    communication_profile_upsert,
-)
-from .records import (
-    communication_contact_list,
-    communication_contact_upsert,
-    communication_membership_list,
-    communication_membership_upsert,
-    communication_route_list,
-    communication_route_upsert,
-    communication_surface_list,
-    communication_surface_upsert,
-    communication_target_list,
-    communication_target_resolve,
-    communication_target_upsert,
-)
 from .schemas import (
     CommunicationContactListInput,
     CommunicationContactOut,
@@ -97,7 +70,9 @@ def operation_specs() -> list[OperationSpec]:
             summary="Configure one project-level public ingress endpoint.",
             input_model=IngressEndpointConfigureInput,
             output_model=WriteEnvelope[IngressEndpointOut],
-            handler=ingress_endpoint_configure,
+            handler=lazy_handler(
+                "stackos.operations.communication_platform.ingress", "ingress_endpoint_configure"
+            ),
             surfaces=_surfaces(
                 "ingressEndpoint.configure",
                 "ops call ingressEndpoint.configure",
@@ -148,7 +123,9 @@ def operation_specs() -> list[OperationSpec]:
             summary="Refresh the endpoint public URL from explicit input or driver discovery.",
             input_model=IngressEndpointRefreshInput,
             output_model=WriteEnvelope[IngressEndpointSyncOut],
-            handler=ingress_endpoint_refresh,
+            handler=lazy_handler(
+                "stackos.operations.communication_platform.ingress", "ingress_endpoint_refresh"
+            ),
             surfaces=_surfaces(
                 "ingressEndpoint.refresh",
                 "ops call ingressEndpoint.refresh",
@@ -179,7 +156,9 @@ def operation_specs() -> list[OperationSpec]:
             summary="List provider webhook URLs derived from the current public ingress endpoint.",
             input_model=IngressEndpointRoutesInput,
             output_model=IngressEndpointRoutesOut,
-            handler=ingress_endpoint_routes,
+            handler=lazy_handler(
+                "stackos.operations.communication_platform.ingress", "ingress_endpoint_routes"
+            ),
             surfaces=_surfaces("ingressEndpoint.routes", "ops call ingressEndpoint.routes"),
             purpose="Use this to get exact provider webhook URLs without guessing.",
             when_to_use=(
@@ -199,7 +178,9 @@ def operation_specs() -> list[OperationSpec]:
             summary="Sync the current ingress endpoint into provider profile route metadata.",
             input_model=IngressEndpointSyncInput,
             output_model=WriteEnvelope[IngressEndpointSyncOut],
-            handler=ingress_endpoint_sync,
+            handler=lazy_handler(
+                "stackos.operations.communication_platform.ingress", "ingress_endpoint_sync"
+            ),
             surfaces=_surfaces(
                 "ingressEndpoint.sync",
                 "ops call ingressEndpoint.sync",
@@ -225,7 +206,10 @@ def operation_specs() -> list[OperationSpec]:
             summary="Confirm one exact current Slack route was updated by the local operator.",
             input_model=IngressEndpointConfirmManualUpdateInput,
             output_model=WriteEnvelope[IngressEndpointStatusOut],
-            handler=ingress_endpoint_confirm_manual_update,
+            handler=lazy_handler(
+                "stackos.operations.communication_platform.ingress",
+                "ingress_endpoint_confirm_manual_update",
+            ),
             surfaces=OperationSurfaces(
                 mcp=OperationSurface(enabled=False),
                 rest=OperationSurface(
@@ -271,7 +255,9 @@ def operation_specs() -> list[OperationSpec]:
             summary="Inspect ingress endpoint readiness and provider route state.",
             input_model=IngressEndpointStatusInput,
             output_model=IngressEndpointStatusOut,
-            handler=ingress_endpoint_status,
+            handler=lazy_handler(
+                "stackos.operations.communication_platform.ingress", "ingress_endpoint_status"
+            ),
             surfaces=_surfaces("ingressEndpoint.status", "ops call ingressEndpoint.status"),
             purpose="Use this before telling an operator to ping Slack or Telegram.",
             when_to_use=(
@@ -291,7 +277,10 @@ def operation_specs() -> list[OperationSpec]:
             summary="Create or update a provider-neutral communication profile.",
             input_model=CommunicationProfileUpsertInput,
             output_model=WriteEnvelope[CommunicationProfileOut],
-            handler=communication_profile_upsert,
+            handler=lazy_handler(
+                "stackos.operations.communication_platform.profiles",
+                "communication_profile_upsert",
+            ),
             surfaces=_surfaces(
                 "communicationProfile.upsert",
                 "ops call communicationProfile.upsert",
@@ -356,7 +345,9 @@ def operation_specs() -> list[OperationSpec]:
             summary="Get one provider-neutral communication profile.",
             input_model=CommunicationProfileGetInput,
             output_model=CommunicationProfileOut,
-            handler=communication_profile_get,
+            handler=lazy_handler(
+                "stackos.operations.communication_platform.profiles", "communication_profile_get"
+            ),
             surfaces=_surfaces("communicationProfile.get", "ops call communicationProfile.get"),
             purpose="Use this to inspect safe profile identity, guidance, facets, and policy.",
             when_to_use=(
@@ -379,7 +370,9 @@ def operation_specs() -> list[OperationSpec]:
             summary="List provider-neutral communication profiles.",
             input_model=CommunicationProfileListInput,
             output_model=Page[CommunicationProfileOut],
-            handler=communication_profile_list,
+            handler=lazy_handler(
+                "stackos.operations.communication_platform.profiles", "communication_profile_list"
+            ),
             surfaces=_surfaces("communicationProfile.list", "ops call communicationProfile.list"),
             purpose=(
                 "Use this during setup or routing diagnostics to discover communication profiles."
@@ -399,7 +392,10 @@ def operation_specs() -> list[OperationSpec]:
             summary="List safe Account usage derived from communication profiles.",
             input_model=CommunicationProfileAccountUsageInput,
             output_model=CommunicationProfileAccountUsageOut,
-            handler=communication_profile_account_usage,
+            handler=lazy_handler(
+                "stackos.operations.communication_platform.profiles",
+                "communication_profile_account_usage",
+            ),
             surfaces=_surfaces(
                 "communicationProfile.accountUsage",
                 "ops call communicationProfile.accountUsage",
@@ -431,7 +427,10 @@ def operation_specs() -> list[OperationSpec]:
             summary="Create or update safe communication surface metadata.",
             input_model=CommunicationSurfaceUpsertInput,
             output_model=WriteEnvelope[CommunicationSurfaceOut],
-            handler=communication_surface_upsert,
+            handler=lazy_handler(
+                "stackos.operations.communication_platform.records",
+                "communication_surface_upsert",
+            ),
             surfaces=_surfaces(
                 "communicationSurface.upsert",
                 "ops call communicationSurface.upsert",
@@ -470,7 +469,9 @@ def operation_specs() -> list[OperationSpec]:
             summary="List safe communication surfaces.",
             input_model=CommunicationSurfaceListInput,
             output_model=Page[CommunicationSurfaceOut],
-            handler=communication_surface_list,
+            handler=lazy_handler(
+                "stackos.operations.communication_platform.records", "communication_surface_list"
+            ),
             surfaces=_surfaces("communicationSurface.list", "ops call communicationSurface.list"),
             purpose="Use this to inspect known channels, DMs, mailboxes, and local chat surfaces.",
             when_to_use=(
@@ -494,7 +495,10 @@ def operation_specs() -> list[OperationSpec]:
             summary="Create or update a safe communication contact.",
             input_model=CommunicationContactUpsertInput,
             output_model=WriteEnvelope[CommunicationContactOut],
-            handler=communication_contact_upsert,
+            handler=lazy_handler(
+                "stackos.operations.communication_platform.records",
+                "communication_contact_upsert",
+            ),
             surfaces=_surfaces(
                 "communicationContact.upsert",
                 "ops call communicationContact.upsert",
@@ -528,7 +532,9 @@ def operation_specs() -> list[OperationSpec]:
             summary="List safe communication contacts.",
             input_model=CommunicationContactListInput,
             output_model=Page[CommunicationContactOut],
-            handler=communication_contact_list,
+            handler=lazy_handler(
+                "stackos.operations.communication_platform.records", "communication_contact_list"
+            ),
             surfaces=_surfaces("communicationContact.list", "ops call communicationContact.list"),
             purpose="Use this to discover safe cross-provider person/customer/team refs.",
             when_to_use=(
@@ -547,7 +553,10 @@ def operation_specs() -> list[OperationSpec]:
             summary="Create or update communication membership and permission state.",
             input_model=CommunicationMembershipUpsertInput,
             output_model=WriteEnvelope[CommunicationMembershipOut],
-            handler=communication_membership_upsert,
+            handler=lazy_handler(
+                "stackos.operations.communication_platform.records",
+                "communication_membership_upsert",
+            ),
             surfaces=_surfaces(
                 "communicationMembership.upsert",
                 "ops call communicationMembership.upsert",
@@ -582,7 +591,10 @@ def operation_specs() -> list[OperationSpec]:
             summary="List communication memberships and permission state.",
             input_model=CommunicationMembershipListInput,
             output_model=Page[CommunicationMembershipOut],
-            handler=communication_membership_list,
+            handler=lazy_handler(
+                "stackos.operations.communication_platform.records",
+                "communication_membership_list",
+            ),
             surfaces=_surfaces(
                 "communicationMembership.list",
                 "ops call communicationMembership.list",
@@ -603,7 +615,10 @@ def operation_specs() -> list[OperationSpec]:
             summary="Create or update a named communication target.",
             input_model=CommunicationTargetUpsertInput,
             output_model=WriteEnvelope[CommunicationTargetOut],
-            handler=communication_target_upsert,
+            handler=lazy_handler(
+                "stackos.operations.communication_platform.records",
+                "communication_target_upsert",
+            ),
             surfaces=_surfaces("communicationTarget.upsert", "ops call communicationTarget.upsert"),
             purpose=(
                 "Use this setup operation to create named destinations such as internal-support "
@@ -634,7 +649,9 @@ def operation_specs() -> list[OperationSpec]:
             summary="List named communication targets.",
             input_model=CommunicationTargetListInput,
             output_model=Page[CommunicationTargetOut],
-            handler=communication_target_list,
+            handler=lazy_handler(
+                "stackos.operations.communication_platform.records", "communication_target_list"
+            ),
             surfaces=_surfaces("communicationTarget.list", "ops call communicationTarget.list"),
             purpose="Use this to discover configured safe send destinations.",
             when_to_use=(
@@ -655,7 +672,10 @@ def operation_specs() -> list[OperationSpec]:
             ),
             input_model=CommunicationTargetResolveInput,
             output_model=CommunicationTargetResolveOut,
-            handler=communication_target_resolve,
+            handler=lazy_handler(
+                "stackos.operations.communication_platform.records",
+                "communication_target_resolve",
+            ),
             surfaces=_surfaces(
                 "communicationTarget.resolve",
                 "ops call communicationTarget.resolve",
@@ -688,7 +708,9 @@ def operation_specs() -> list[OperationSpec]:
             summary="Create or update a static communication handoff route.",
             input_model=CommunicationRouteUpsertInput,
             output_model=WriteEnvelope[CommunicationRouteOut],
-            handler=communication_route_upsert,
+            handler=lazy_handler(
+                "stackos.operations.communication_platform.records", "communication_route_upsert"
+            ),
             surfaces=_surfaces("communicationRoute.upsert", "ops call communicationRoute.upsert"),
             purpose=(
                 "Use this to declare allowed cross-surface handoffs such as a customer "
@@ -718,7 +740,9 @@ def operation_specs() -> list[OperationSpec]:
             summary="List static communication handoff routes.",
             input_model=CommunicationRouteListInput,
             output_model=Page[CommunicationRouteOut],
-            handler=communication_route_list,
+            handler=lazy_handler(
+                "stackos.operations.communication_platform.records", "communication_route_list"
+            ),
             surfaces=_surfaces("communicationRoute.list", "ops call communicationRoute.list"),
             purpose="Use this to inspect configured cross-surface handoff routes.",
             when_to_use=(
@@ -740,7 +764,10 @@ def operation_specs() -> list[OperationSpec]:
             ),
             input_model=CommunicationContextQueryInput,
             output_model=CommunicationContextQueryOut,
-            handler=communication_context_query,
+            handler=lazy_handler(
+                "stackos.operations.communication_platform.context",
+                "communication_context_query",
+            ),
             surfaces=_surfaces("communicationContext.query", "ops call communicationContext.query"),
             purpose=(
                 "Use this when an agent needs recent stored conversation context before "

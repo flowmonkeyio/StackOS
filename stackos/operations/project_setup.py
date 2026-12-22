@@ -45,10 +45,10 @@ from stackos.operations.spec import (
     OperationSurface,
     OperationSurfaces,
 )
-from stackos.project_cleanup import ProjectCleanupResult
 from stackos.repositories.base import Page, RepositoryError, ValidationError
 from stackos.repositories.projects import (
     IntegrationBudgetOut,
+    ProjectCleanupResult,
     ProjectOut,
     ProjectRepository,
     ScheduledJobOut,

@@ -348,11 +348,16 @@ print(json.dumps({
             "stackos.auth_providers.repository.repository",
             "stackos.context.repository.repository",
             "stackos.host_mcp.service",
+            "stackos.install",
+            "stackos.operations.communication_platform.ingress",
             "stackos.operations.dispatcher",
             "stackos.plugins._builtin_code_manifests",
             "stackos.plugins.builtin_finance",
+            "stackos.project_cleanup",
+            "stackos.repositories.tracker.agent_stats",
             "stackos.repositories.tracker.repository",
             "stackos.task_delivery",
+            "stackos.workflows.authoring_guide",
         )
         if m in after_boot
     ),

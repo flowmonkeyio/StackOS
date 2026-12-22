@@ -2,7 +2,11 @@
 
 import hashlib
 import json
+import sys
 from datetime import datetime
+from importlib import resources
+from importlib.resources.abc import Traversable
+from pathlib import Path
 from typing import Literal, cast
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -458,3 +462,29 @@ class PatternRepository:
                 "next_action": "Call pattern.get and reconcile the draft before retrying.",
             },
         )
+
+
+def bundled_patterns_source() -> Path | Traversable:
+    """Trusted package asset only; no mutable data-dir or caller selector."""
+    install_mod = sys.modules.get("stackos.install")
+    if install_mod is not None and hasattr(install_mod, "bundled_patterns_source"):
+        return install_mod.bundled_patterns_source()  # type: ignore[no-any-return]
+    import stackos
+
+    pkg_path = Path(stackos.__file__).resolve().parent
+    parent = pkg_path.parent
+    pyproj = parent / "pyproject.toml"
+    plugin_manifest = parent / "plugins" / "stackos" / ".codex-plugin" / "plugin.json"
+    if pyproj.exists() and plugin_manifest.is_file():
+        try:
+            if 'name = "stackos"' in pyproj.read_text(encoding="utf-8"):
+                return parent / "stackos" / "db" / "bundled_patterns.json"
+        except OSError:
+            pass
+    root = resources.files("stackos").joinpath("_assets")
+    if not root.is_dir():
+        raise FileNotFoundError(
+            "stackos/_assets/ not found in the installed package. "
+            "In clone-mode, run `make build-ui` then re-run."
+        )
+    return root.joinpath("patterns", "bundle.json")

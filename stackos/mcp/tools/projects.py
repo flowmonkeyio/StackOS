@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -12,11 +13,11 @@ from stackos.mcp.contract import MCPInput, WriteEnvelope
 from stackos.mcp.errors import ToolNotGrantedError
 from stackos.mcp.server import ToolRegistry
 from stackos.mcp.streaming import ProgressEmitter
-from stackos.project_cleanup import ProjectCleanupResult, ProjectCleanupService
 from stackos.repositories.base import Page, RepositoryError, ValidationError
 from stackos.repositories.projects import (
     IntegrationBudgetOut,
     IntegrationBudgetRepository,
+    ProjectCleanupResult,
     ProjectName,
     ProjectOut,
     ProjectRepository,
@@ -26,6 +27,19 @@ from stackos.repositories.projects import (
     ScheduledRunOut,
     ScheduleRemovalOut,
 )
+
+
+def __getattr__(name: str) -> Any:
+    if name == "ProjectCleanupService":
+        from stackos.project_cleanup import ProjectCleanupService
+
+        globals()[name] = ProjectCleanupService
+        return ProjectCleanupService
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def _sym(name: str) -> Any:
+    return getattr(sys.modules[__name__], name)
 
 
 class ProjectListInput(MCPInput):
@@ -290,7 +304,7 @@ async def _project_delete(
     if not isinstance(settings, Settings):
         raise ValidationError("project cleanup settings are unavailable")
     try:
-        result = await ProjectCleanupService(ctx.session, settings).delete(
+        result = await _sym("ProjectCleanupService")(ctx.session, settings).delete(
             inp.project_id, confirmation=inp.confirmation.model_dump()
         )
     except RepositoryError:

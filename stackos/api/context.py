@@ -37,7 +37,6 @@ from stackos.context.repository.schema import (
 )
 from stackos.context.repository.utils import MAX_CONTEXT_LIMIT
 from stackos.repositories.base import Page
-from stackos.repositories.tracker.agent_stats import usage_read_token, usage_refresh
 from stackos.repositories.tracker.schema import TrackerMetricDemand, TrackerUsageDemand
 
 
@@ -52,6 +51,12 @@ def __getattr__(name: str) -> Any:
 
         globals()[name] = usage_executions
         return usage_executions
+    if name in {"usage_read_token", "usage_refresh"}:
+        from stackos.repositories.tracker import agent_stats
+
+        value = getattr(agent_stats, name)
+        globals()[name] = value
+        return value
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
@@ -316,7 +321,9 @@ def _timeline_stream(
         # Construct, use and close each Session in its worker. Only detached
         # event models and a serialized transient snapshot cross the await.
         with Session(engine) as session:
-            read_token = usage_read_token(session, project_id) if demand is not None else None
+            read_token = (
+                _sym("usage_read_token")(session, project_id) if demand is not None else None
+            )
             repository = _sym("ContextRepository")(session)
             latest = repository.event_position(project_id=project_id)
             watermark = latest[0] if latest is not None else 0
@@ -382,7 +389,7 @@ def _timeline_stream(
                         # A changing source during this poll cannot acknowledge
                         # a concurrent Home read. Null keeps normal invalidation.
                         "read_token": read_token
-                        if read_token == usage_read_token(session, project_id)
+                        if read_token == _sym("usage_read_token")(session, project_id)
                         else None,
                         "projection": "ui",
                         "scope_complete": True,
@@ -409,7 +416,7 @@ def _timeline_stream(
                         and isinstance(item.metadata_json.get("task_key"), str)
                         and isinstance(item.metadata_json.get("ticket_key"), str)
                     ]
-                    updates = usage_refresh(
+                    updates = _sym("usage_refresh")(
                         session,
                         project_id,
                         None if previous_usage is None else [*usage, *previous_usage, *affected],
@@ -577,7 +584,7 @@ def _ui_usage_updates(
     projection = ReceiptProjection(session)
     projection.load(task_ids=task_ids, ticket_ids=ticket_ids)
     return [
-        usage_refresh(
+        _sym("usage_refresh")(
             session,
             pid,
             None,

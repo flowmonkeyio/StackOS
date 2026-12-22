@@ -1172,11 +1172,22 @@ class ScheduledJobRepository:
         )
 
 
+class ProjectCleanupResult(BaseModel):
+    project_id: int
+    status: Literal["blocked", "incomplete", "deleted", "missing"]
+    operation_id: str | None = None
+    blockers: list[str] = []
+    retryable: bool = False
+    error_code: str | None = None
+    ownership_required_artifact_ids: list[int] = []
+
+
 __all__ = [
     "IntegrationBudgetOut",
     "IntegrationBudgetRepository",
     "IntegrationCredentialOut",
     "IntegrationCredentialRepository",
+    "ProjectCleanupResult",
     "ProjectOut",
     "ProjectRepository",
     "ScheduledJobOut",

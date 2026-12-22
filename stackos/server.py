@@ -54,7 +54,7 @@ _LAZY_EXPORTS: dict[str, str] = {
     "WorkflowScheduleRuntime": "stackos.jobs.workflow_schedules",
     "build_scheduler": "stackos.jobs.scheduler",
     "build_telegram_runtime": "stackos.integrations.telegram_tdlib.daemon",
-    "bundled_patterns_source": "stackos.install",
+    "bundled_patterns_source": "stackos.repositories.patterns",
     "reap_orphaned_runs": "stackos.jobs.runs_reaper",
     "restore_telegram_accounts": "stackos.integrations.telegram_tdlib.daemon",
     "run_due_backup": "stackos.backups",

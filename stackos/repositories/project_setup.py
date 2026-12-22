@@ -42,7 +42,7 @@ from stackos.repositories.base import ConflictError, RepositoryError, Validation
 from stackos.repositories.projects import ProjectRepository
 from stackos.repositories.tracker.schema import DeliveryStatus
 from stackos.skill_presets.loader import SkillPresetLoader
-from stackos.workflows.authoring_guide import (
+from stackos.workflows.authoring_schema import (
     PROJECT_SETUP_NOTICES,
     SETUP_ROLE_DIGEST_RULE,
     SETUP_ROLE_MAPPING_RULE,

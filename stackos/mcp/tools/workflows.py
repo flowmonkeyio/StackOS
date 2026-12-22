@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from typing import Any
 
 from pydantic import ConfigDict, Field
@@ -26,9 +27,22 @@ from stackos.workflows import (
     WorkflowTemplateValidationOut,
     validate_workflow_template_obj,
     validate_workflow_template_yaml,
-    workflow_authoring_guide,
 )
 from stackos.workflows.template_schema import WorkflowTemplateIssue
+
+
+def __getattr__(name: str) -> Any:
+    if name == "workflow_authoring_guide":
+        from stackos.workflows.authoring_guide import workflow_authoring_guide
+
+        globals()[name] = workflow_authoring_guide
+        return workflow_authoring_guide
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def _sym(name: str) -> Any:
+    return getattr(sys.modules[__name__], name)
+
 
 _TEMPLATE_SOURCE_PATTERN = "^(plugin|project|user|repo)$"
 _TEMPLATE_SOURCE_DESCRIPTION = (
@@ -251,7 +265,7 @@ async def _template_authoring_guide(
     _ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> WorkflowAuthoringGuideOut:
-    return workflow_authoring_guide()
+    return _sym("workflow_authoring_guide")()
 
 
 async def _template_list(
