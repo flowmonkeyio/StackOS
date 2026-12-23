@@ -244,7 +244,7 @@ project defaults supply them:
     "name": "project-delivery",
     "instructions": "The project's adapted delivery instructions.",
     "host_key": "claude-code",
-    "model": "claude-sonnet-5-5"
+    "model": "claude-sonnet-5-6"
   },
   "review_agent": {
     "source_ref": {"host_key": "codex", "native_name": "project-review", "source_path": ".codex/agents/project-review.toml"},

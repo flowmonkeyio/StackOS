@@ -581,7 +581,19 @@ def test_task_resolution_omits_invalid_role_values(api, project_id, tmp_path):
     assert "Private role content" not in str(error.value)
 
 
-def test_console_main_role_patch_uses_main_preferences_resolver(api, project_id, tmp_path):
+@pytest.mark.parametrize(
+    "host,model",
+    [
+        ("codex", "gpt-6.1-sol"),
+        ("claude-code", "claude-opus-5-6"),
+        ("claude-code", "claude-sonnet-5-6"),
+        ("claude-code", "opusplan"),
+        ("claude-code", "sonnet[1m]"),
+    ],
+)
+def test_console_main_role_patch_uses_main_preferences_resolver(
+    api, project_id, tmp_path, host, model
+):
     from stackos.project_setup_execution import resolve_preferences
     from tests.integration.test_routes.test_project_agent_operations import bind
 
@@ -606,8 +618,8 @@ def test_console_main_role_patch_uses_main_preferences_resolver(api, project_id,
                 "role_patch": {
                     "role": "main_agent",
                     "settings": {
-                        "host_key": "codex",
-                        "model": "gpt-6.1-sol",
+                        "host_key": host,
+                        "model": model,
                         "model_reasoning_effort": "high",
                     },
                 },
@@ -616,6 +628,9 @@ def test_console_main_role_patch_uses_main_preferences_resolver(api, project_id,
     )
     assert response.status_code == 200, response.text
     choices = response.json()["data"]["config_json"]["delivery"]["main_agent"]
+    assert choices["host_key"] == host
+    assert choices["model"] == model
+    assert choices["model_reasoning_effort"] == "high"
     assert choices["provider"] is None
     effective = {key: value for key, value in choices.items() if value is not None}
     with Session(api.app.state.engine) as session:

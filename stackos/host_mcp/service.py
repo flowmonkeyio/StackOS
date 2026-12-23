@@ -1906,13 +1906,25 @@ def _definitions() -> tuple[HostMcpDefinition, ...]:
         "gpt-6.1-terra": ("none", *codex_efforts),
         "gpt-6-luna": ("none", *codex_efforts),
     }
-    claude_reasoning: dict[str, tuple[str, ...]] = {
-        model: ("low", "medium", "high", "xhigh", "max")
-        for model in (
-            "claude-opus-5-5",
-            "claude-sonnet-5-5",
-            "claude-haiku-5-5",
-        )
+    # Keep aliases literal. Claude Code resolves them for the account at launch.
+    # Explicit "default" resets the native model, while an omitted flag inherits settings.
+    claude_efforts = ("low", "medium", "high", "xhigh", "max")
+    claude_models: dict[str, tuple[str, ...]] = {
+        "claude-opus-5-6": claude_efforts,
+        "claude-sonnet-5-6": claude_efforts,
+        "claude-haiku-5-5": claude_efforts,
+        "claude-fable-5-2": claude_efforts,
+        "claude-opus-5-5": claude_efforts,
+        "claude-sonnet-5-5": claude_efforts,
+        "opus": claude_efforts,
+        "sonnet": claude_efforts,
+        "haiku": claude_efforts,
+        "fable": claude_efforts,
+        "best": claude_efforts,
+        "opus[1m]": claude_efforts,
+        "sonnet[1m]": claude_efforts,
+        "opusplan": claude_efforts,
+        "default": (),
     }
     grok_reasoning: dict[str, tuple[str, ...]] = {
         model: ("low", "medium", "high", "xhigh") for model in ("grok-4.6", "grok-4.5")
@@ -1959,9 +1971,9 @@ def _definitions() -> tuple[HostMcpDefinition, ...]:
                     managed_execution=True,
                     mcp_routing="per-call",
                     review_sandbox="workspace-write",
-                    models=(*claude_reasoning, "claude-fable-5-2"),
-                    reasoning_efforts=claude_reasoning,
-                    checked_on="2026-11-22",
+                    models=tuple(claude_models),
+                    reasoning_efforts=claude_models,
+                    checked_on="2026-12-21",
                     auth_status_command=("claude", "auth", "status"),
                     notes=(
                         "Review uses normal auto permissions with shell available; "
@@ -1971,6 +1983,7 @@ def _definitions() -> tuple[HostMcpDefinition, ...]:
                         "https://code.claude.com/docs/en/cli-reference",
                         "https://code.claude.com/docs/en/headless",
                         "https://platform.claude.com/docs/en/models/overview",
+                        "https://code.claude.com/docs/en/model-config#model-aliases",
                         "https://code.claude.com/docs/en/model-config#adjust-effort-level",
                     ),
                 ),

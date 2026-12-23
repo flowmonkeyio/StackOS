@@ -628,7 +628,7 @@ def operation_specs() -> list[OperationSpec]:
                             "name": "builder",
                             "instructions": "Implement and verify the ticket acceptance criteria.",
                             "host_key": "claude-code",
-                            "model": "claude-sonnet-5-5",
+                            "model": "claude-sonnet-5-6",
                         },
                         "review_agent": {
                             "source_ref": {

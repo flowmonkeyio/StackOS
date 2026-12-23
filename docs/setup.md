@@ -310,6 +310,16 @@ variants. Grok uses `grok models`. `catalog_source=native` and
 a model invocation will succeed. Packaged suggestions remain unverified when
 native listing is unavailable. They include Codex `gpt-6.3-astra` alongside `gpt-6.2-astra`,
 and include Claude `claude-fable-5-2` and Grok `grok-4.7`/`grok-4.7-build-fast`.
+
+Claude Code 2.1.354 or later supports [Opus and Sonnet 5.6](https://www.anthropic.com/claude-opus-5-6-and-sonnet-5-6).
+Select `claude-opus-5-6` or `claude-sonnet-5-6` to pin the version. Existing
+5.5 pins remain available. Setup and role settings use the same host catalog
+as launch validation. StackOS passes [native aliases](https://code.claude.com/docs/en/model-config#model-aliases)
+such as `opus`, `sonnet` and `opusplan` unchanged, so their targets can vary
+with the provider and local settings. **Agent default** omits the model flag.
+The literal `default` alias passes `--model default` to use the account's
+runtime default with native reasoning.
+
 Fresh launches use the same list and validation; exact resumes retain frozen
 choices. Refresh changes no saved pins, drafts, defaults, or active sessions.
 Late account/host results are marked stale, and sibling failures are isolated.

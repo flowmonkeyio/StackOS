@@ -61,6 +61,43 @@ def test_current_native_ids_are_shared_selection_choices():
     )
 
 
+def test_claude_code_picker_and_fresh_validation_share_pins_and_aliases(tmp_path):
+    definition = replace(service._definition_by_key("claude-code"), cli=lambda _home: None)
+    catalog = service.execution_catalog(definition, home=tmp_path)
+    # A packaged choice is available for configuration without proving account access.
+    assert catalog["model_access"] == "not_checked"
+    models = catalog["models"]
+    assert len(models) == len(set(models))
+    pins = (
+        "claude-opus-5-6",
+        "claude-sonnet-5-6",
+        "claude-opus-5-5",
+        "claude-sonnet-5-5",
+        "claude-haiku-5-5",
+        "claude-fable-5-2",
+    )
+    aliases = (
+        "opus",
+        "sonnet",
+        "haiku",
+        "fable",
+        "best",
+        "opus[1m]",
+        "sonnet[1m]",
+        "opusplan",
+        "default",
+    )
+    assert models[:2] == pins[:2]
+    for selection in (*pins, *aliases):
+        assert selection in models
+        assert (
+            service.agent_selection_error("claude-code", sandbox="workspace-write", model=selection)
+            is None
+        )
+        expected = () if selection == "default" else ("low", "medium", "high", "xhigh", "max")
+        assert catalog["reasoning_efforts"][selection] == expected
+
+
 def test_connected_broken_shim_is_not_runnable(tmp_path, monkeypatch):
     from dataclasses import replace
 

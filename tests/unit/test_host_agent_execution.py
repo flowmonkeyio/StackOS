@@ -23,6 +23,12 @@ from tests.helpers.native_messages import messages_output
         ("codex", "gpt-6.2-sol", "high", "-c"),
         ("codex", "gpt-6.2-astra", "ultra", "-c"),
         ("codex", "gpt-6.3-astra", "persistent", "-c"),
+        ("claude-code", "claude-opus-5-6", "max", "--effort"),
+        ("claude-code", "claude-sonnet-5-6", "xhigh", "--effort"),
+        ("claude-code", "opus[1m]", "high", "--effort"),
+        ("claude-code", "sonnet", "medium", "--effort"),
+        ("claude-code", "default", None, "--effort"),
+        ("claude-code", None, None, "--effort"),
         ("claude-code", "claude-haiku-5-5", "xhigh", "--effort"),
         ("grok", "grok-4.6", "high", "--reasoning-effort"),
     ],
@@ -39,7 +45,7 @@ def test_setup_reasoning_reaches_native_command(
     def execute(command, **kwargs):
         calls.append(command)
         if command[-1] == "--version":
-            return subprocess.CompletedProcess(command, 0, "2.1.300", "")
+            return subprocess.CompletedProcess(command, 0, "2.1.354", "")
         if host == "codex":
             Path(command[command.index("-o") + 1]).write_text('{"summary":"checked"}')
             output = '{"type":"thread.started","thread_id":"exact-thread"}'
@@ -72,13 +78,19 @@ def test_setup_reasoning_reaches_native_command(
     )
     assert result.ok, result.error
     command = next(command for command in calls if "--version" not in command)
-    assert command[command.index("--model") + 1] == model
+    if model is None:
+        assert "--model" not in command
+    else:
+        assert command[command.index("--model") + 1] == model
     if host == "codex":
         assert f'model_reasoning_effort="{effort}"' in command
         assert "--approve-for-me" in command
         assert ("resume" in command) == (resume is not None)
     else:
-        assert command[command.index(flag) + 1] == effort
+        if effort is None:
+            assert flag not in command
+        else:
+            assert command[command.index(flag) + 1] == effort
         assert command[command.index("--permission-mode") + 1] == "auto"
         assert ("--resume" in command) == (resume is not None)
     if resume:
@@ -93,6 +105,8 @@ def test_setup_reasoning_reaches_native_command(
         ("codex", "gpt-6.2-astra", "persistent"),
         ("codex", None, "high"),
         ("claude-code", "claude-opus-5-5", "ultra"),
+        ("claude-code", "claude-sonnet-5-6", "ultra"),
+        ("claude-code", "default", "max"),
         ("antigravity", "gemini-3.8-flash-low", "high"),
         ("grok", "custom-alias", "high"),
     ],
@@ -1606,7 +1620,7 @@ def test_discovery_and_execution_use_same_capability_catalog():
         assert capability["credential_status"] == capability["model_access"] == "not_checked"
         expected_dates = {
             "codex": "2026-12-11",
-            "claude-code": "2026-11-22",
+            "claude-code": "2026-12-21",
             "grok": "2026-11-22",
             "antigravity": "2026-11-22",
         }
