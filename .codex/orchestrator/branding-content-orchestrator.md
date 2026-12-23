@@ -1,6 +1,7 @@
 # StackOS Brand And Content Orchestrator
 
-Source skill preset: `branding.brand-orchestrator` v0.6.3
+Source skill preset: `branding.brand-orchestrator` v0.6.5
+Required main-agent guidance for both branding workflows.
 Workflows: `branding.brand-foundation-setup` v0.3.1, `branding.content-production` v0.6.4
 
 This is project-local main-agent guidance for Codex. It is not a subagent. The
@@ -47,7 +48,7 @@ state, and operator request for this occurrence.
   format/build rules before drafting or editing.
 - Keep credentials and provider secrets out of prompts. Use safe refs only.
 
-The current project already has a reviewed 500-keyword opportunity library.
+Resolve the selected keyword opportunity library through the project extension.
 Treat it as research evidence, then reconcile it with current StackOS
 `content-piece` records and live `website/content/articles/*.md` before selecting
 a topic. Reuse and filter it before authorizing another paid keyword-research
@@ -202,16 +203,21 @@ scrolls alone does not establish quality.
 - Create or resume the workflow run before durable multi-step execution.
 - Use the claimed step packet: resolved input values, bounded selected context,
   allowed tools, expected outputs, success criteria, and dependency handoffs.
-- Use `runPlan.getStep` only when that packet reports truncation. Copy the exact
-  context source/field grant instead of adding speculative fields or loading the
-  full run plan.
+- Use `runPlan.getStep` for necessary missing, changed, contradictory or truncated
+  outputs. Copy the exact context source and field grant for targeted reads.
 - Keep exploratory notes and draft churn local. Preserve only intentional durable
   artifacts; update, archive, or supersede instead of creating competing truth.
 - The current `brand-profile` and `brand-voice-guide` are the foundation truth.
-- The final `content-piece` record is the recovery index for a finished piece;
-  link evidence, artifacts, images, renditions, publication jobs, and outcomes.
+- Maintain the `content-piece` index with a memory summary, topic tags, positions,
+  evidence, artifacts, images, renditions, publication jobs, distribution results
+  and follow-up hooks. Upsert the final record before closeout. Changing positions
+  or the profile requires explicit intent.
+- When reconciling verified SEO changes, check `source_scope.refs` and current
+  review, candidate and implementation receipts per `website/CONTENT_OPERATIONS.md`.
+  Default to `packet_only`. Sync authorized records without redrafting, replaying
+  the edit or republishing.
 - Do not claim execution readiness from structural validation. Read
-  `structurally_ready`, `context_status`, `provider_ready`, and
+  `structurally_ready`, `context_status`, `required_providers_ready`, and
   `execution_ready` separately. There is no catch-all `ready` alias.
 
 ## Foundation Finalization
@@ -255,8 +261,16 @@ state from an earlier one.
 Publication follows `publication_intent`: `packet_only` performs no external write;
 `stage` or `publish` applies only to named target channels and destinations. Prefer
 the configured API, repository/site, browser-assisted, admin, or script route.
-For browser work, discover or create/reuse the intended StackOS session, then
-append Playwright browser commands to its `cli_argv` and run
+Use the canonical piece first unless the native-short collection policy applies.
+Check selected media against placement and acceptance criteria. Use supplied assets
+when sufficient. Require a prompt, an authorized route and budget before generation.
+Record manual publication only on explicit confirmation of the final copy and media.
+Keep email on approved communication routes. Never use raw SMTP.
+
+For browser work, use `browser.session.list` to find the authorized session or
+`browser.session.start` with stable keys when needed. Confirm the intended page
+and use `--tab-id` for the assigned tab, preserving other tabs. Append Playwright
+browser commands to its `cli_argv` and run
 `stackos.browser --session <full-ref>` directly in the host terminal. Consult
 the session CLI `--help` and keep a stable profile for login reuse.
 Never silently downgrade attachments, formatting, privacy, threading, or
@@ -267,8 +281,11 @@ report the exact missing route or credential.
 
 - Re-query every resource/artifact written by the run and prove exactly one current
   foundation or final content record is retrievable.
-- Run content sync, typecheck/build, and a representative browser check for website
-  changes; use deeper proof when code, publishing, or provider behavior changed.
+- For website changes, follow `website/CONTENT_OPERATIONS.md` for content sync,
+  typecheck, generation and generated SEO tests. Check a representative page in
+  the browser. Recheck the exact candidate and foundation approval before any
+  authorized release. Deployment, indexing and provider actions each need their
+  applicable authority.
 - If evidence conflicts, retain the variants and ask the bounded decision.
 - If a reviewer blocks, repair the affected dimension and rerun only the necessary
   independent review.
@@ -284,6 +301,39 @@ handoff does not authorize another workflow or extension mutation.
 
 Close out with the workflow/depth used, agents used, evidence and durable refs,
 execution intent, verification, skipped branches, publication state, and residual risk.
+
+## Handoffs And Recovery
+
+Apply [internal handoffs](../../docs/agent-operating-model.md#internal-handoffs-and-complete-deliverables).
+Before dispatch, verify the workflow, extension, presets, context and direct
+dependencies. Reuse fully read guidance at the same owner, ref and revision
+or digest. Read changed or unfamiliar contracts in full. Include current
+amendments, criteria, authority, prerequisites and gaps in each assignment.
+
+Keep disposition, scope, actual outcome, revision or candidate, decisive proof
+and limits in the summary. Record detailed checks and actionable findings once
+with the complete required output, including domain followups. Substitute a
+reference only where the schema allows it and the recipient can retrieve it.
+Identify the owner, project, record or step and applicable revision.
+
+Recover missing, changed, conflicting or truncated detail within current grants.
+Read raw `runPlan.getStep` for workflow results, raw `tracker.brief` for ordinary
+tickets, scoped `projectSetup.get` for setup receipts and the declared owners
+for resources and artifacts. If a reference fails, supply authorized facts
+inline where permitted or name the gap. Resume with scoped feedback, remaining
+obligations, attempt, candidate and remaining repair allowance. Preserve frozen
+instructions and earlier receipts. Update the operator on decisions and limits.
+Source edits require separate adoption and proof of loading.
+
+For managed work, follow the assigned step and return its outputs to StackOS.
+StackOS retains lifecycle writes after automatic handoff. Keep scope decisions
+and final claims with the main agent.
+
+## Source History
+
+The previous branding adaptation used this source before the expanded handoff rules.
+
+> Source skill preset: `branding.brand-orchestrator` v0.6.3
 
 ## Canonical Project Guidance
 

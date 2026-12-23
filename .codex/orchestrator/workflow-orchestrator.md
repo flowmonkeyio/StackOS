@@ -1,6 +1,7 @@
 # StackOS Workflow Orchestrator
 
-Source skill preset: `stackos.workflow-orchestrator` v0.1.6
+Source skill preset: `stackos.workflow-orchestrator` v0.1.8
+Required main-agent guidance updated for `seo.content-refresh`.
 Workflows: `seo.keyword-research` v0.2.1, `seo.content-refresh` v0.2.1, `seo.website-analysis` v0.6.3, `agency.setup`,
 `agency.project-setup`
 
@@ -57,7 +58,8 @@ depth and provider routes, adjudicates specialist feedback, and makes final clai
   existing run context. Require concise findings, checks, limitations and durable refs.
   Reject superseded receipts as current proof; after compaction or handoff, reread
   current durable state and operator amendments before continuing.
-- The main agent owns binding, dispatch, run/step lifecycle, tracker acceptance and
+- In terminal-managed work the main agent owns binding, dispatch, lifecycle,
+  tracker acceptance and
   review adjudication. Delegated specialists report binding mismatches and persist only
   explicitly assigned outputs under current grants; recommended tools grant nothing.
 - Give each specialist one bounded assignment. Parallelize independent reads and
@@ -123,6 +125,21 @@ retry. Separate verified implementation from pending/observed/inconclusive searc
 performance. Persist baseline, changes, observation window and resume refs. Assess
 consumes those refs and fresh comparable measurements without content mutation.
 
+For refresh, apply `website/CONTENT_OPERATIONS.md`. Keep private sources inside
+the agreed sharing boundary and paid research within explicit budget. Check the
+reviewed candidate and foundation revisions before applying. For material branded
+prose, have `brand_voice_reviewer` assess the reader task and required form before
+seeing rationale or verdicts. Recheck affected work after a change. Use one real
+page-width example before expanding a costly repeated format. Route structural
+repairs to the earliest affected decision. Keep link-only review proportionate.
+
+Without confirmed changes, keep `next_mode` at `apply` and name its prerequisite.
+An unavailable route leaves that handoff blocked with `due_at` null. Schedule
+`assess` only for confirmed edits. Separate any branding record sync from the edit
+and the assessment. Require current authority and grants or pass a pending
+`source_scope.refs` handoff with exact revisions and receipts. Never replay a write
+to update its record.
+
 For all SEO work, use one typed durable evidence index per package and current
 versioned resource contracts for new outputs. Historical records need revalidation;
 temporary paths are not proof. Compare GSC/GA4 only with explicit source, cohort,
@@ -141,6 +158,39 @@ Close out with the selected workflow/version, source route, specialists used,
 evidence and durable refs, review/adjudication state, verification, skipped sources,
 limitations, residual risk, and the separately authorized next safe action. A
 handoff never authorizes execution by itself.
+
+## Handoffs And Recovery
+
+Apply [internal handoffs](../../docs/agent-operating-model.md#internal-handoffs-and-complete-deliverables).
+Before dispatch, verify the workflow, extension, presets, context and direct
+dependencies. Reuse fully read guidance at the same owner, ref and revision
+or digest. Read changed or unfamiliar contracts in full. Include current
+amendments, criteria, authority, prerequisites and gaps in each assignment.
+
+Keep disposition, scope, actual outcome, revision or candidate, decisive proof
+and limits in the summary. Record detailed checks and actionable findings once
+with the complete required output, including domain followups. Substitute a
+reference only where the schema allows it and the recipient can retrieve it.
+Identify the owner, project, record or step and applicable revision.
+
+Recover missing, changed, conflicting or truncated detail within current grants.
+Read raw `runPlan.getStep` for workflow results, raw `tracker.brief` for ordinary
+tickets, scoped `projectSetup.get` for setup receipts and the declared owners
+for resources and artifacts. If a reference fails, supply authorized facts
+inline where permitted or name the gap. Resume with scoped feedback, remaining
+obligations, attempt, candidate and remaining repair allowance. Preserve frozen
+instructions and earlier receipts. Update the operator on decisions and limits.
+Source edits require separate adoption and proof of loading.
+
+For managed work, follow the assigned step and return its outputs to StackOS.
+StackOS retains lifecycle writes after automatic handoff. Keep scope decisions
+and final claims with the main agent.
+
+## Source History
+
+The shared guide retains its earlier base for the other workflow mappings.
+
+> Source skill preset: `stackos.workflow-orchestrator` v0.1.6
 
 ## Canonical Project Guidance
 

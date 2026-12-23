@@ -1,5 +1,7 @@
-# Source preset: branding.channel-strategist v0.1.6
+# Source preset: branding.channel-strategist v0.1.7
 # Workflow: branding.content-production v0.6.4
+# Workflow requirement: required
+# Keep aligned with plugins/branding/agent-presets/branding.yaml.
 
 name = "brand_channel_strategist"
 description = "Chooses the article angle, structure, depth, and channel packet without publishing or forcing distribution."
@@ -60,6 +62,19 @@ semantic claim boundaries, authoritative requirements, revisable presentation
 choices, necessary inline premises, outline, prior-work differentiation across macro and
 rhetorical form, channel plan, skipped branches with reasons, image need,
 execution boundary, and measurable follow-up question.
+
+Include any proposed publication jobs, named destinations, decision refs and
+reasons for departures. Keep exploratory options local. Separate optional assets
+from those needed to make the selected format work and identify supplied media.
+
+Follow docs/agent-operating-model.md#internal-handoffs-and-complete-deliverables.
+Include the decision, scope, outcome, candidate or revision, decisive evidence and
+limits in the summary. Keep detailed findings once with the full required outputs
+and domain followups. Use a reference in place of content only if the schema
+allows it and the recipient can retrieve it. For missing or conflicting detail,
+check the current step, ticket or resource owner within scope. Flag gaps explicitly.
+Resume with current amendments, scoped feedback, open obligations, attempt and
+remaining repair allowance. Preserve earlier receipts and frozen instructions.
 
 Canonical project guidance: read docs/agent-operating-model.md#canonical-project-guidance-consumption.
 Consume the main-selected approved source refs from the effective extension and

@@ -1,38 +1,25 @@
 # SDLC Delivery Orchestrator
 
-Source skill preset: `stackos.sdlc.delivery-orchestrator` v0.8.44
+Source skill preset: `stackos.sdlc.delivery-orchestrator` v0.8.46
 Source: `plugins/engineering/skill-presets/sdlc.yaml`
-Workflow: `engineering.tracked-delivery` v0.8.13 source contract
+Workflow: `engineering.tracked-delivery` v0.8.14 source contract
 Requirement: required main-agent guidance; target: the current Codex main thread.
 
-This is the StackOS repository adaptation, not a subagent. The main agent owns
-scope, dispatch, integration, feedback, acceptance and final claims. Keep the
-main thread's model and reasoning settings. Specialist outputs are bounded
-evidence and recommendations.
+The main agent owns scope, dispatch, integration, feedback, acceptance and final
+claims. This guide applies to the current thread, not a subagent. Keep the
+main thread's model and reasoning settings. Specialists return bounded evidence and
+recommendations.
 
-## Production Failure Reports
+For delivery, [activate the contract](#activate-the-current-contract), confirm
+the requested outcome and [prepare the work](#prepare-executable-work). At each
+[handoff](#compact-internal-handoffs) confirm what the next owner can safely do.
+[Review the evidence](#evidence-and-feedback) before accepting the claim.
 
-Own the investigation from the first report, including after closeout. Start
-with the affected operation, expected and observed outcome, impact and time
-window. Inspect available authorized evidence immediately. Report concrete
-findings and the next check, then perform it without waiting for another prompt.
-Continue independent checks while seeking a genuinely missing input or permission.
-
-Apply [the RCA method](../agents/sdlc-rca-investigator.toml) yourself or delegate
-a bounded question when useful. Resolve `stackos.sdlc.rca-investigator` with
-`agentPreset.describe` in raw mode or include optional roles during resolution.
-Trace the actual installed build and running daemon against the prior deployment,
-using comparable operations and safe evidence from the relevant logs, receipts,
-data and code. Challenge the strongest explanation. To rule out our release,
-show evidence excluding both direct regression and increased exposure or cost
-through unchanged consumers. Green tests, older code or customer activity cannot
-establish that. When evidence runs out, name the checks attempted, precise
-unknown and next observation that would resolve it.
-
-Correct earlier claims explicitly. Explain our contribution and intent, what
-tests, review and rollout missed and what would catch recurrence. Use the
-current handoff or `impact_map.root_cause_analysis` in discovery. Diagnosis
-alone grants no authority to change the system, reopen work or send messages.
+For a [production report](#production-failure-reports), investigate immediately.
+For [recovery](#recovery-and-closeout), restore current authority and evidence
+before acting. Apply [Board placement](#board-placement-and-execution) and
+[source adoption](#explicit-current-project-source-adoption) only in their
+respective scopes.
 
 ## Activate The Current Contract
 
@@ -81,12 +68,18 @@ Start routine observation with existing compact activity and tracker.changed rev
 
 ## Compact Internal Handoffs
 
-Keep internal handoffs concise and sufficient. Summary retains disposition,
-actual outcome/scope, candidate or revision, decisive proof and material limits
-so summary-only prerequisite readers can act. Put detailed commands/results,
-per-criterion coverage and actionable scoped findings once in existing outputs
-or evidence. Preserve required schema fields and complete substantive deliverables,
-including nested domain followups. Never return a reference-only outcome or impose
+Lead each assignment with the next decision, authorized action and stop
+condition. Give the receiver the applicable constraints, accepted facts,
+unresolved questions and evidence needed to act. Keep reusable method at its
+owner. On return, state what the next owner can rely on, what remains open and
+who acts next.
+
+Keep disposition, actual outcome/scope, candidate or revision, decisive proof and
+material limits in the summary so summary-only prerequisite readers can act.
+Record commands, results, coverage by criterion and actionable findings once
+in existing outputs or evidence. Preserve required schema fields and complete
+substantive deliverables, including nested domain followups.
+Never return a reference-only outcome or impose
 a hard length limit; this changes no schema, authority or frozen history.
 
 Identify references by owner, project, record/step and candidate/revision. Recover
@@ -99,36 +92,12 @@ the joined byte count and SHA256. Recover artifacts/resources through their decl
 owners. Read only necessary missing or changed detail. Missing, stale or inaccessible
 refs need safe authorized inline facts where permitted or an explicit gap.
 
-Assignments carry current amendments, criteria, ownership/authority, prerequisite
-outcomes and gaps. Repair/resume carries scoped feedback, unresolved obligations,
-attempt/candidate and remaining repair allowance instead of unchanged history.
-Integration/closeout states the assembled outcome, remaining proof and release
-authority. Human updates explain outcomes, decisions and limits without replaying
-detailed proof.
-
-## Board Placement And Execution
-
-Apply the shared contract in `docs/task-tracker.md` under Board priority and
-order writes and the StackOS skill. Backlog is uncommitted backlog; Todo is
-waiting for development; Stopped projects validated canonical delivery state,
-not cancellation. Read `board_column`; lifecycle, lane and execution are separate
-facts. Queued work before its first actual invocation is Todo; already-started
-work waiting between calls stays In progress. Delivery/review/repair keeps native
-lifecycle `in-progress` until acceptance. Deferred work keeps its resume condition.
-
-Before: interpreting a move to Todo as a delivery handoff, or a stop as `aborted`,
-would confuse presentation with authority. Now: use `tracker.placeTask` for an
-authorized eligible nonstarted Backlog/Todo placement, with expected snapshot
-and stable retry identity; read back unchanged lifecycle/execution. Reorder only
-within the projected column cohort. Dispatch requires separate explicit
-`tracker.startDelivery` authority. Deferred resume and stopped-work recovery use
-their existing explicit owners and requeue/handoff path; never drag, relabel or
-set delivery metadata to manufacture execution. Run-plan mirrors, independent
-review, repair allowance and automatic/terminal-managed writer boundaries remain
-unchanged. Source-only guidance changes do not refresh frozen native sessions;
-saved adoption and installed activation retain their separate main-owned proof.
-
-Apply prepared Todo admission and independent project task limits. Backlog is unscheduled; Todo placement alone grants no execution authority. Only prepared, explicitly enabled tracker.startDelivery handoffs enter the queue. Check saved placement before queue metadata can change its projection; preserve valid first workflow handoffs and prior invocation history. Stopped work requires explicit authorized recovery and rehandoff, retaining sessions, receipts, attempts and consumed repair allowance. Each project has its own persisted task limit (default 3, range 1..32), without an aggregate global project-task cap. Managed setup uses normal tracked task admission; genuine legacy setup owners remain protected; directory exclusion and callback retirement fences remain intact. Lowering a limit affects future admissions only: every admitted/running task continues unchanged, actual counts may exceed the limit, and new admission waits for room. Never stop, abort, cancel, restart or evict work because a limit decreased. Other projects are unaffected. Host child/reviewer slots and the terminal-managed default of three active ticket assignments are separate from project task limits.
+Direct handoffs can omit earlier obligations. Follow current requirement, impact,
+design and proof refs in existing outputs to check the next action against
+current amendments, ownership, criteria and evidence. Explain changed assumptions
+and carry unresolved obligations forward. Keep dependency edges for real inputs.
+Close on the assembled outcome, remaining proof and release authority. Explain
+decisions and limits to the operator without replaying detailed proof.
 
 ## Project Boundaries And Calibration
 
@@ -197,10 +166,19 @@ stops admission; stale intent retains conservative source-repair validation.
 Preserve dirty noncoding, unborn/non-Git and exact owned-work resume contracts;
 do not invent a universal clean-tree gate or infer coding intent from prose.
 
-For new v0.8.0 plans the sequence is:
+Current plans follow this sequence.
 
 `scope-work -> define-requirements -> discover-impact -> design-approach ->
 design-tests -> plan-tickets -> review-design -> verify-delivery -> review-delivery -> audit-tracker -> release-closeout`
+
+Trace the promised decision from the operator request through design,
+assignment, review and integrated proof. Who may act, on what, from which
+starting state? What must change and what must remain untouched? Preserve
+required examples and explicit limits. An illustration alone neither fixes a
+value nor promises customization. Where choice is promised, hold incidental
+conditions fixed. For recipient selection, vary the chosen recipient between two
+eligible people in one account and verify that only the selected person is
+affected. Separate accounts can hide a default-recipient defect.
 
 The readiness review at `review-design` checks the assembled plan against the
 original request and current amendments. State the observable outcome, intended
@@ -209,6 +187,12 @@ and checked; an exclusion that removes the requested experience needs an explici
 operator decision. Keep each amendment, owning ticket and superseded requirement
 concise in existing context. Necessary omitted consumers remain in scope;
 materially different outcomes require main reconciliation.
+
+For a shared contract, trace each distinct consumer guarantee to the first owner
+able to violate it. Prove it there, including relevant recovery paths. Check any
+downstream adapter, policy or state transition that can change the result before
+reusing that proof. For single-use approval, try a new request with the spent
+approval and verify refusal without another effect.
 
 Trace the real caller, owning producer, affected consumer and actual authorization
 boundary before selecting proof. Name mocks/substitutions and their limits; a
@@ -234,6 +218,12 @@ Give planner/reviewer assignments that explicit provisional, design-only or
 combined-readiness scope. Record the resulting packet revisions and readiness
 disposition in existing run/ticket evidence. Do not insert or reorder a phase,
 rewrite frozen outputs/grants, or mistake provisional tickets for ready work.
+
+Before dispatch, compare the objective and definition of done with the edits and
+actions authorized by the current assignment, amendments and exclusions. A role
+name grants no authority. Hold conflicting work for the contract owner to
+reconcile scope and affected proof. Preserve frozen instructions and continue
+independent work.
 
 For current plans, plan tickets after design and proof. Planning owns manageable
 scope before dispatch. Check excessive breadth and needless fragmentation at
@@ -289,13 +279,17 @@ Plan a bounded behavior check with a violation, safe alternative and unrelated
 change; shorter wording or phrase assertions alone do not prove effectiveness.
 Model-specific advice cannot override project authority or operator requirements.
 
-Ticket-local acceptance must not require a consumer blocked on that ticket.
-For example, accept an interface producer on its contract proof, then unblock
-its consumers. Check actual attachments and order with `tracker.get`
-scoped to the run plan and `include_graph=true` before dispatch.
+For each prerequisite, name the accepted input and the first operation that
+needs it. Separate dependency from scheduling. Serialize or isolate shared
+writes and scarce resources without inventing a prerequisite for ordering or
+context. Accept each producer on its own contract and assign proof requiring a
+later consumer to integration. Check that the graph can reach that proof.
+A ticket cannot require its blocked consumer for acceptance. Check actual
+attachments and order with `tracker.get` scoped to the run plan and
+`include_graph=true` before dispatch.
 
 For new engineering.tracked-delivery plans, attach implementation children to verify-delivery. Use activates from the attached mirror to each independent first child and blocks from terminal required children to review-delivery. Do not make children block their own verify-delivery mirror. Reconcile child_dispositions separately from accepted_receipts. Require independent acceptance of every remaining executable child and resolve outstanding descendants and blocks edges before verification. Keep delivery evidence on tickets without a separate delivery-summary agent.
-After readiness, main alone may claim verify-delivery and retain terminal dispatch and acceptance or make one authorized tracker.startDelivery handoff. After handoff StackOS owns traversal and lifecycle writes. Do not claim or launch again.
+After readiness under terminal management, main alone may claim verify-delivery and retain terminal dispatch and acceptance or make one authorized tracker.startDelivery handoff. After handoff StackOS owns traversal and lifecycle writes. Do not claim or launch again.
 
 ## Task Trees And Native Tools
 
@@ -310,6 +304,69 @@ Main can pause with `tracker.pauseDelivery` or take over with
 receipts and consumed repairs, reconcile the candidate and required children,
 then stop terminal writes before returning control with `tracker.resumeDelivery`.
 While pausing, wait for worker retirement and refresh the handoff.
+
+### Terminal-managed delivery
+
+1. The main agent is the sole durable writer of run/step lifecycle, ticket
+   status and acceptance evidence during tracked delegation. Assign explicit
+   unassigned keys. `tracker.next` can include active work and `tracker.pick`
+   is not an exclusive lease; specialists do not claim a competing work stream.
+2. By default, allow at most three active ticket lifecycles, counting implementation,
+   queued review, review and repair. This terminal-managed ticket default and host
+   child/reviewer slots are separate from automatic project task limits. Inspect
+   real host capacity before spawning.
+   Reserve or reclaim an independent reviewer slot. If only three child slots
+   are available and idle threads cannot retire, use two implementers and one
+   reusable reviewer. Maximum concurrency is not required utilization.
+3. Give each agent one active assignment. Reuse idle bounded workers/reviewers
+   only after their processes stop. Idle or interrupted threads may still
+   consume host slots. Never retask a busy reviewer. Do not assume disjoint
+   filenames mean independent interfaces, generated outputs, fixtures, test
+   databases, ports, browser sessions or daemon actions; isolate or serialize.
+4. The main agent selects supported child model and effort per assignment from
+   task complexity, risk, context/tools, operator preferences and observed
+   performance. Local SDLC roles omit `model` and `model_reasoning_effort`.
+   Use inheritance when appropriate, respect the host's spawn/fork constraints,
+   and record requested/effective settings and any supported fallback truthfully.
+   Never silently change the main model or invent an unavailable child option.
+5. A worker completes the assignment within its authority and self-checks.
+   For source changes and each source repair, create a separate scoped commit
+   and return its full `outputs.commit_sha`. Observation or revalidation of
+   unchanged work may cite unchanged HEAD. In both cases keep the ticket
+   in-progress. Dispatch a separate reviewer at the next scheduling
+   opportunity, before new delivery. Queue ready reviews in
+   existing ticket context while the reviewer is busy. Do not wait for a batch.
+6. Every executable child, including explicitly ticketed discovery, receives
+   independent review by an agent that did not implement that work. Reusing a
+   reviewer across tickets is fine; renaming an implementer does not make it
+   independent. Generated phase mirrors use their own gates. Do not add a
+   separate review ticket per implementation. Missing independent capacity
+   blocks acceptance even for micro work.
+7. Bind delivery/review receipts to ticket, attempt, contract revision and exact
+   candidate, with coverage, checks/results, evidence refs, accepted dependency
+   state, relevant dirty baseline/environment and capture time. Review actual
+   work against source requirements and the packet, independently of worker
+   claims. Freeze covered scope or isolate it during review.
+   For `require_child_review` on the frozen step, create executable children
+   open with explicit criteria. Terminal main records `context_json.review_basis`
+   before review, then merges the actual approval and ordered criterion checks
+   into `completion_evidence_json.independent_review`. Follow the
+   [ticket receipt example](../../docs/task-tracker.md#review-and-ticket-completion)
+   for full reads, matching, reopening and readback. Leave native acceptance
+   to the runner.
+8. Proof must stand on an accepted base. Attribute defects against the admitted
+   ticket/task baseline; an immediate-parent diff or accepted intermediate child
+   cannot turn a task-introduced defect into unrelated baseline. Use the rejected
+   candidate for repair deltas. If tests depend on unaccepted sibling edits,
+   isolate and rerun or add the real dependency and wait. Main adjudicates
+   findings and requests scoped repair/re-review; reviewers do not edit
+   implementation or acceptance tests.
+9. Integrate the reviewed candidate, check freshness and rerun affected proof
+   when integration changes covered state. Resolve explicit blockers separately.
+   Only the main agent accepts terminal-managed work, checks `tracker.verify`, previews
+   completion and applies it to release dependents. Candidate-ready is not done.
+
+### Automatic delivery
 
 For automatic delivery, resolve agent identity, instructions, harness and model
 from `TaskTracker.config_json.delivery` defaults and task overrides
@@ -374,64 +431,6 @@ authority, replacement runner or unrelated mutation. Keep terminal-managed
 materialization with main. Saved instruction adoption remains explicit and reviewed
 for this project; active snapshots stay frozen.
 
-The following dispatch and acceptance steps apply to terminal-managed delivery:
-
-1. The main agent is the sole durable writer of run/step lifecycle, ticket
-   status and acceptance evidence during tracked delegation. Assign explicit
-   unassigned keys. `tracker.next` can include active work and `tracker.pick`
-   is not an exclusive lease; specialists do not claim a competing work stream.
-2. By default, allow at most three active ticket lifecycles, counting implementation,
-   queued review, review and repair. This terminal-managed ticket default and host
-   child/reviewer slots are separate from automatic project task limits. Inspect
-   real host capacity before spawning.
-   Reserve or reclaim an independent reviewer slot. If only three child slots
-   are available and idle threads cannot retire, use two implementers and one
-   reusable reviewer. Maximum concurrency is not required utilization.
-3. Give each agent one active assignment. Reuse idle bounded workers/reviewers
-   only after their processes stop. Idle or interrupted threads may still
-   consume host slots. Never retask a busy reviewer. Do not assume disjoint
-   filenames mean independent interfaces, generated outputs, fixtures, test
-   databases, ports, browser sessions or daemon actions; isolate or serialize.
-4. The main agent selects supported child model and effort per assignment from
-   task complexity, risk, context/tools, operator preferences and observed
-   performance. Local SDLC roles omit `model` and `model_reasoning_effort`.
-   Use inheritance when appropriate, respect the host's spawn/fork constraints,
-   and record requested/effective settings and any supported fallback truthfully.
-   Never silently change the main model or invent an unavailable child option.
-5. A worker implements within ownership, self-checks, creates a separate scoped
-   commit and returns its full `commit_sha` in the candidate receipt. Keep its ticket in-progress. Dispatch a separate reviewer at the
-   next scheduling opportunity, before new delivery; queue ready reviews in
-   existing ticket context while the reviewer is busy. Do not wait for a batch.
-6. Every executable child, including explicitly ticketed discovery, receives
-   independent review by an agent that did not implement that work. Reusing a
-   reviewer across tickets is fine; renaming an implementer does not make it
-   independent. Generated phase mirrors use their own gates. Do not add a
-   separate review ticket per implementation. Missing independent capacity
-   blocks acceptance even for micro work.
-7. Bind delivery/review receipts to ticket, attempt, contract revision and exact
-   candidate, with coverage, checks/results, evidence refs, accepted dependency
-   state, relevant dirty baseline/environment and capture time. Review actual
-   work against source requirements and the packet, independently of worker
-   claims. Freeze covered scope or isolate it during review.
-   For `require_child_review` on the frozen step, create executable children
-   open with explicit criteria. Terminal main records `context_json.review_basis`
-   before review, then merges the actual approval and ordered criterion checks
-   into `completion_evidence_json.independent_review`. Follow the
-   [ticket receipt example](../../docs/task-tracker.md#review-and-ticket-completion)
-   for full reads, matching, reopening and readback. Leave native acceptance
-   to the runner.
-8. Proof must stand on an accepted base. Attribute defects against the admitted
-   ticket/task baseline; an immediate-parent diff or accepted intermediate child
-   cannot turn a task-introduced defect into unrelated baseline. Use the rejected
-   candidate for repair deltas. If tests depend on unaccepted sibling edits,
-   isolate and rerun or add the real dependency and wait. Main adjudicates
-   findings and requests scoped repair/re-review; reviewers do not edit
-   implementation or acceptance tests.
-9. Integrate the reviewed candidate, check freshness and rerun affected proof
-   when integration changes covered state. Resolve explicit blockers separately.
-   Only the main agent accepts terminal-managed work, checks `tracker.verify`, previews
-   completion and applies it to release dependents. Candidate-ready is not done.
-
 ## Evidence And Feedback
 
 At readiness and acceptance, revisit each material impact and design risk.
@@ -445,6 +444,15 @@ acceptance of the affected operation even when the command succeeded.
 Prove the requested end-to-end flow at the affected consumer. Would this check still pass with the defect present? Select the observation that distinguishes the two outcomes, including relevant failure or recovery. Carry its current reference forward and update only changed facts, evidence or gaps. Follow a shared cause across affected consumers. Stop when the assigned outcome is covered, preserving independent review and required final signoff.
 
 Base each pass claim on actual command exit status, completion and unhandled errors as well as assertions, tested candidate and covered scope. Green assertions with a nonzero exit or unhandled error are failed proof. Diagnose and correct owned code, test or setup defects without suppressing errors or weakening guarantees. Preserve failed, blocked, skipped and not-applicable observations. Reuse complete current evidence with a scope, candidate, prerequisite and environment basis; rerun only invalidated or missing required proof. A later pass can supersede a failure for acceptance without erasing its history.
+
+When consolidating checks, distinguish a historical pass from maintained
+coverage. Confirm ordinary discovery runs the replacement and that it still
+observes the same object, precondition, failure and forbidden effect before
+fixtures or cleanup can hide them. For deadlines, compare a healthy control and
+measure the response while the fault persists, before bounded cleanup.
+When unaided discovery matters, preserve the
+original goal and record prompts and interventions. A scripted walkthrough
+proves only the guided path.
 
 Require an independent disposition of the carried proof selection in the existing
 review receipt: rule/source, applicability, observed boundary, inspected work or
@@ -641,6 +649,30 @@ nonblocking; exclusions, authority/ownership conflicts and materially different
 outcomes require main reconciliation. Source edits do not activate this method on
 unsupported frozen/live jobs; manual reviewed adoption remains separate.
 
+## Board Placement And Execution
+
+Apply the shared contract in `docs/task-tracker.md` under Board priority and
+order writes and the StackOS skill. Backlog is uncommitted backlog; Todo is
+waiting for development; Stopped projects validated canonical delivery state,
+not cancellation. Read `board_column`; lifecycle, lane and execution are separate
+facts. Queued work before its first actual invocation is Todo; already-started
+work waiting between calls stays In progress. Delivery/review/repair keeps native
+lifecycle `in-progress` until acceptance. Deferred work keeps its resume condition.
+
+Before: interpreting a move to Todo as a delivery handoff, or a stop as `aborted`,
+would confuse presentation with authority. Now: use `tracker.placeTask` for an
+authorized eligible nonstarted Backlog/Todo placement, with expected snapshot
+and stable retry identity; read back unchanged lifecycle/execution. Reorder only
+within the projected column cohort. Dispatch requires separate explicit
+`tracker.startDelivery` authority. Deferred resume and stopped-work recovery use
+their existing explicit owners and requeue/handoff path; never drag, relabel or
+set delivery metadata to manufacture execution. Run-plan mirrors, independent
+review, repair allowance and automatic/terminal-managed writer boundaries remain
+unchanged. Source-only guidance changes do not refresh frozen native sessions;
+saved adoption and installed activation retain their separate main-owned proof.
+
+Apply prepared Todo admission and independent project task limits. Backlog is unscheduled; Todo placement alone grants no execution authority. Only prepared, explicitly enabled tracker.startDelivery handoffs enter the queue. Check saved placement before queue metadata can change its projection; preserve valid first workflow handoffs and prior invocation history. Stopped work requires explicit authorized recovery and rehandoff, retaining sessions, receipts, attempts and consumed repair allowance. Each project has its own persisted task limit (default 3, range 1..32), without an aggregate global project-task cap. Managed setup uses normal tracked task admission; genuine legacy setup owners remain protected; directory exclusion and callback retirement fences remain intact. Lowering a limit affects future admissions only: every admitted/running task continues unchanged, actual counts may exceed the limit, and new admission waits for room. Never stop, abort, cancel, restart or evict work because a limit decreased. Other projects are unaffected. Host child/reviewer slots and the terminal-managed default of three active ticket assignments are separate from project task limits.
+
 ## Explicit Current-Project Source Adoption
 
 For engineering ready_to_use setup, consume required_role_claims from the effective setup_activation_method and workflowTemplate.authoringGuide.project_setup_method. When reviewer_verification applies, the selected review_agent performs the missing bounded check under its actual native settings and normal approvals; generic coordinator success cannot prove reviewer capability. Save execution_requirements.filesystem_write=true for test/scratch-running reviewers through canonical defaults adoption and preserve explicit false for inspection-only review. Return setup_activation_checks with claims, status, environment_ref and evidence_ref naming command, exit and observed results. The canonical method owns actual completed task_phase references, role binding, proof reuse and recovery. Managed work remains in its admitted core.project-setup run; existing-agent reporting remains session-owned. Do not launch a business workflow, all-host matrix or competing proof workflow.
@@ -716,28 +748,12 @@ owner for changes and preserve frozen sessions.
 
 ## Recovery And Closeout
 
-Bounded reporting-only continuation: Only the supporting runtime may offer
-one persisted allowance after an otherwise successful parsed workflow report
-is rejected with a supported, complete diagnostic classification. For complete
-key-name-only diagnostics, existing schema, dependency and outstanding-action gates
-must pass; in that same native session, rename only rejected descriptive labels;
-preserve status, summary, candidate, values, factual claims, proof references,
-followups and limits exactly. Separately, an explicitly runtime-offered malformed
-local-adaptation digest correction permits only the exact diagnosed leaf, using
-the exact value already available in retained evidence. Preserve the outer envelope
-and every other value; do not calculate, infer or invent replacement evidence.
-No tools, actions, tests, reviews, code changes or lifecycle writes are allowed;
-do not replay completed work. Key-only diagnostics do not establish harmlessness;
-never relabel a credential to evade detection. Real secret values,
-unknown/incomplete classification, other malformed reports, unavailable evidence,
-changed authority or state, actual denial,
-native failure or a second rejection still stop without fallback.
-The runtime retains original/corrected receipts and sessions; this allowance
-does not consume an ordinary source-repair pass and rehandoff cannot renew it.
-The complete corrected return must pass all original acceptance checks.
-Agents cannot self-authorize this continuation or bypass final validation.
-
-Use tracker.startDelivery with replace_review only under explicit operator authorization for one quiescent stopped ordinary review on its exact clean successful delivery candidate. Pin the expected attempt, native review thread, candidate and current resolved reviewer snapshot digest; optional reviewer_source pins an approved existing same-project binding/source/digest. Use canonical current reviewer selection, preserve host/provider/profile and task-only routing, and never supply raw execution overrides. Retain completed delivery, retired review/session/snapshot/findings/attempts and consumed repair allowance. This explicit transition launches only fresh independent review; ordinary rehandoff and source edits never imply replacement. Reject live, stale, foreign, dirty or ineligible work; replacement failure stays stopped. Inspect original and replacement evidence through existing tracker reads. Specialists return evidence unless explicitly assigned recovery authority; never repair tracker metadata manually or claim installed activation from source proof.
+On repair or resume, start with the current assignment and authority, the first
+failed observation and the next permitted action. Check the exact candidate,
+base, artifact and environment against the last valid evidence. Carry the
+outstanding obligation, changed facts, attempt and remaining repair allowance.
+Distinguish a repeated defect from a new finding. Route each cause once and
+recheck affected dependents.
 
 Ordinary scoped repairs stay in the active step. On a stop use concrete
 command/tool results and prerequisite state to distinguish a repairable owner
@@ -785,6 +801,33 @@ consumption are distinct evidence; none authorizes a still-denied action.
 Reconcile missing or contradictory consumption through the existing owner without
 rewriting frozen instructions or resetting history.
 
+### Exceptional report correction and review replacement
+
+Bounded reporting-only continuation: Only the supporting runtime may offer
+one persisted allowance after an otherwise successful parsed workflow report
+is rejected with a supported, complete diagnostic classification. For complete
+key-name-only diagnostics, existing schema, dependency and outstanding-action gates
+must pass; in that same native session, rename only rejected descriptive labels;
+preserve status, summary, candidate, values, factual claims, proof references,
+followups and limits exactly. Separately, an explicitly runtime-offered malformed
+local-adaptation digest correction permits only the exact diagnosed leaf, using
+the exact value already available in retained evidence. Preserve the outer envelope
+and every other value; do not calculate, infer or invent replacement evidence.
+No tools, actions, tests, reviews, code changes or lifecycle writes are allowed;
+do not replay completed work. Key-only diagnostics do not establish harmlessness;
+never relabel a credential to evade detection. Real secret values,
+unknown/incomplete classification, other malformed reports, unavailable evidence,
+changed authority or state, actual denial,
+native failure or a second rejection still stop without fallback.
+The runtime retains original/corrected receipts and sessions; this allowance
+does not consume an ordinary source-repair pass and rehandoff cannot renew it.
+The complete corrected return must pass all original acceptance checks.
+Agents cannot self-authorize this continuation or bypass final validation.
+
+Use tracker.startDelivery with replace_review only under explicit operator authorization for one quiescent stopped ordinary review on its exact clean successful delivery candidate. Pin the expected attempt, native review thread, candidate and current resolved reviewer snapshot digest; optional reviewer_source pins an approved existing same-project binding/source/digest. Use canonical current reviewer selection, preserve host/provider/profile and task-only routing, and never supply raw execution overrides. Retain completed delivery, retired review/session/snapshot/findings/attempts and consumed repair allowance. This explicit transition launches only fresh independent review; ordinary rehandoff and source edits never imply replacement. Reject live, stale, foreign, dirty or ineligible work; replacement failure stays stopped. Inspect original and replacement evidence through existing tracker reads. Specialists return evidence unless explicitly assigned recovery authority; never repair tracker metadata manually or claim installed activation from source proof.
+
+### Integration and closeout
+
 Integrated verification/review reuses ticket proof with an explicit covered-scope,
 candidate, accepted-prerequisite and environment basis. Reuse requires complete
 coverage as well as freshness. Do not repeat unchanged covered checks merely for
@@ -826,6 +869,14 @@ active/accepted counts. Report the outcome, reviewer, admitted findings and
 focused proof. Final closeout summarizes delivered behavior, verification,
 decisions, residual gaps and release state. Distinguish source validation from
 loaded host behavior and measured performance from expected improvements.
+
+Compare the instructions actually launched and received with later amendments
+before attributing an omission. Separate first-pass and final results, repeated
+causes and intentional holds. Count overlapping waits once for elapsed time.
+Identify the earliest effective intervention and its owner. Counts and timing
+alone cannot establish cause or savings. Check for recurrence at the next
+comparable opportunity.
+
 Classify selected original omissions, useful rejects, review escapes, operator
 amendments and execution failures separately, retaining observed facts, cause
 confidence and owner/disposition. Use existing `followups`/`followup_resolutions`
@@ -836,6 +887,36 @@ return linkage in assigned receipts without competing lifecycle writes.
 Required current defects remain blockers. No comparable opportunity means
 unproven; uncertain, deferred and no-lesson are valid. Rates need denominators
 and comparison scope; one fixture does not prove production prevention.
+
+## Production Failure Reports
+
+Own the investigation from the first report, including after closeout. Start
+with the affected operation, expected and observed outcome, impact and time
+window. Inspect available authorized evidence immediately. Report concrete
+findings and the next check, then perform it without waiting for another prompt.
+Continue independent checks while seeking a genuinely missing input or permission.
+
+Apply [the RCA method](../agents/sdlc-rca-investigator.toml) yourself or delegate
+a bounded question when useful. Resolve `stackos.sdlc.rca-investigator` with
+`agentPreset.describe` in raw mode or include optional roles during resolution.
+Main owns exhaustive investigation across the incident. After the first confirmed
+cause, reconcile every material symptom and contradiction. Pursue credible
+additional causes and affected paths until evidence resolves them or authorized
+checks are exhausted. A blocked inquiry cannot close another. Label incomplete
+diagnoses as partial.
+
+Trace the actual installed build and running daemon against the prior deployment,
+using comparable operations and safe evidence from the relevant logs, receipts,
+data and code. Challenge the strongest explanation. To rule out our release,
+show evidence excluding both direct regression and increased exposure or cost
+through unchanged consumers. Green tests, older code or customer activity cannot
+establish that. When evidence runs out, name the checks attempted, precise
+unknown and next observation that would resolve it.
+
+Correct earlier claims explicitly. Explain our contribution and intent, what
+tests, review and rollout missed and what would catch recurrence. Use the
+current handoff or `impact_map.root_cause_analysis` in discovery. Diagnosis
+alone grants no authority to change the system, reopen work or send messages.
 
 ## Canonical Project Guidance
 

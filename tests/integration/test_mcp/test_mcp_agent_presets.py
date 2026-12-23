@@ -362,16 +362,23 @@ def test_engineering_compact_resolution_routes_to_current_delegation_contracts(
     actual = {item["preset"]["key"]: item for item in compact["required_agents"]}
     raw_recommended = {item["preset"]["summary"]["key"]: item for item in raw["recommended_agents"]}
     compact_recommended = {item["preset"]["key"]: item for item in compact["recommended_agents"]}
+    # Discovery can abbreviate long procedures, but the assigned role and its
+    # first decision should be available before the targeted full-contract read.
+    assert set(compact_recommended) == set(raw_recommended)
+    for key, item in (actual | compact_recommended).items():
+        contract = (expected | raw_recommended)[key]["preset"]["preset"]["prompt_contract"]
+        assert item["preset"]["mission"] == contract["mission"], key
+        assert item["preset"]["must_do"][0] == contract["must_do"][0], key
     assert (
         raw_recommended["stackos.sdlc.test-designer"]["preset"]["summary"]["version"]
         == compact_recommended["stackos.sdlc.test-designer"]["preset"]["version"]
-        == "0.6.18"
+        == "0.6.19"
     )
     expected_versions = {
-        "stackos.sdlc.requirements-flow-definer": "0.6.12",
-        "stackos.sdlc.planning": "0.7.34",
-        "stackos.sdlc.delivery": "0.7.33",
-        "stackos.sdlc.delivery-reviewer": "0.6.35",
+        "stackos.sdlc.requirements-flow-definer": "0.6.13",
+        "stackos.sdlc.planning": "0.7.35",
+        "stackos.sdlc.delivery": "0.7.34",
+        "stackos.sdlc.delivery-reviewer": "0.6.36",
     }
     assert set(actual) == set(expected) == set(expected_versions)
     for key, item in actual.items():
@@ -485,7 +492,7 @@ def test_engineering_compact_resolution_routes_to_current_delegation_contracts(
     assert (
         compact_skill["key"] == full_skill["summary"]["key"] == "stackos.sdlc.delivery-orchestrator"
     )
-    assert compact_skill["version"] == full_skill["summary"]["version"] == "0.8.44"
+    assert compact_skill["version"] == full_skill["summary"]["version"] == "0.8.46"
     full_instructions = full_skill["preset"]["operating_contract"]["must_do"]
     # Skill lists are bounded navigation; raw retains the full contract.
     assert len(compact_skill["must_do"]) == 25

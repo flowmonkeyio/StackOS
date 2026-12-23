@@ -77,7 +77,7 @@ def test_skill_preset_describe_includes_project_adaptation_contract() -> None:
     contract = loaded.preset.operating_contract
     action = loaded.preset.project_adaptation.required_agent_action.lower()
 
-    assert loaded.preset.version == "0.8.44"
+    assert loaded.preset.version == "0.8.46"
     assert loaded.preset.project_adaptation.required is True
     assert loaded.preset.project_adaptation.do_not_use_verbatim is True
     assert "canonical owner" in action
@@ -273,6 +273,9 @@ def test_codex_sdlc_orchestrator_tracks_source_and_existing_project_references()
     assert_workflow_adoption(workflow["key"], workflow_match[1], workflow["version"])
     assert "Requirement: required main-agent guidance" in text
     assert "not a subagent" in text
+    for guidance in (" ".join(preset.operating_contract.must_do), " ".join(text.split())):
+        assert "Main owns exhaustive investigation across the incident" in guidance
+        assert "Label incomplete diagnoses as partial" in guidance
     config = tomllib.loads((root / ".codex/config.toml").read_text())
     assert all("orchestrator" not in role for role in config["agents"])
     refs = re.findall(r"`((?:AGENTS\.md|docs/[^`]+|plugins/[^`]+|\.codex/config\.toml))`", text)

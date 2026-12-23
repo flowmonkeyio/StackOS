@@ -677,7 +677,7 @@ def test_engineering_readiness_and_acceptance_contract_survives_plan_derivation(
         "audit-tracker",
         "release-closeout",
     ]
-    assert spec.version == "0.8.13"
+    assert spec.version == "0.8.14"
     assert [step.id for step in spec.steps] == expected_order
     assert spec.metadata_json["step_ids"] == expected_order
     assert spec.skill_preset_requirements[0].applies_to_steps == expected_order
@@ -729,7 +729,7 @@ def test_engineering_readiness_and_acceptance_contract_survives_plan_derivation(
     validation = validate_run_plan_obj(plan.model_dump(mode="json"))
     assert validation.valid, validation.errors
     assert validation.warnings == []
-    assert plan.template_version == "0.8.13"
+    assert plan.template_version == "0.8.14"
     assert [step.id for step in plan.steps] == expected_order
     assert {step.id: step.depends_on for step in plan.steps} == expected_dependencies
     derived_verify = next(step for step in plan.steps if step.id == "verify-delivery")
@@ -747,7 +747,7 @@ def test_engineering_readiness_and_acceptance_contract_survives_plan_derivation(
     assert "without routine main-agent relay" in policy_text["scope_drift_control"]
 
 
-def test_engineering_plan_freezes_child_review_only_on_verification(
+def test_engineering_plan_freezes_step_instructions_roles_and_child_review(
     session: Session, project_id: int
 ) -> None:
     repo = RunPlanRepository(session)
@@ -758,6 +758,18 @@ def test_engineering_plan_freezes_child_review_only_on_verification(
     ).data
     session.expire_all()
     saved = repo.get(plan.id)
+    # A managed mirror consumes the saved step, even when a specialist helped
+    # design the work. Check the persisted instructions at the receiving end.
+    source = WorkflowTemplateLoader(session).describe_template(
+        key="engineering.tracked-delivery", plugin_slug="engineering", project_id=project_id
+    )
+    expected = {step.id: step for step in source.spec.steps}
+    assert {step.step_id for step in saved.steps} == set(expected)
+    for step in saved.steps:
+        intent = expected[step.step_id]
+        assert step.instructions_json == intent.instructions
+        assert step.metadata_json["agent_assignment"] == intent.extensions_json["agent_assignment"]
+        assert set(step.expected_outputs_json) == set(intent.output_refs)
     assert [
         step.step_id for step in saved.steps if "require_child_review" in step.policy_refs_json
     ] == ["verify-delivery"]

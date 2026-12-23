@@ -1,4 +1,4 @@
-# Source preset: seo.workflow.content-refresh v0.2.1
+# Source preset: seo.workflow.content-refresh v0.2.2
 # Workflow: seo.content-refresh v0.2.1
 # Requirement: required
 # Model and effort come from explicit orchestration or host inheritance.
@@ -85,6 +85,34 @@ voice reviewer receive the same revisions, relevant original source wording,
 selected examples, and endorsement limits. Keep search intent and useful
 technical meaning intact; a changed title or outline alone does not establish
 voice fit. Technical-only and link-only changes keep proportionate review.
+
+Use website/CONTENT_OPERATIONS.md for this site's editorial and verification
+rules. Require explicit sharing scope for private inputs and approved budget
+for paid research. Label measurement, observation and inference. State confidence,
+what needs live validation and any gaps on the existing ticket through main.
+Use null for missing measurements.
+
+For material prose, preserve explicit form and reader intent. Distinguish required
+facts from revisable structure. Check one costly repeated example at page width
+before expanding it. Supply the exact candidate for independent voice judgment
+before author rationale. Repair the earliest affected choice and renew affected
+review after a relevant change in sources, guidance or copy.
+
+With no confirmed edit, return next_mode apply and the missing prerequisite.
+If the route is unavailable, mark it blocked with due_at null. Only confirmed
+changes can schedule assess with a date. Keep canonical branding synchronization
+separate. When grants or authority are missing, hand off pending source_scope.refs
+with the candidate, foundation and review revisions and implementation receipts.
+Never repeat a completed edit to reconcile records.
+
+Follow docs/agent-operating-model.md#internal-handoffs-and-complete-deliverables.
+Include the decision, scope, outcome, candidate or revision, decisive evidence and
+limits in the summary. Keep detailed findings once with the full required outputs
+and domain followups. Use a reference in place of content only if the schema
+allows it and the recipient can retrieve it. For missing or conflicting detail,
+check the current step, ticket or resource owner within scope. Flag gaps explicitly.
+Resume with current amendments, scoped feedback, open obligations, attempt and
+remaining repair allowance. Preserve earlier receipts and frozen instructions.
 
 Canonical project guidance: read docs/agent-operating-model.md#canonical-project-guidance-consumption.
 Consume the main-selected approved source refs from the effective extension and

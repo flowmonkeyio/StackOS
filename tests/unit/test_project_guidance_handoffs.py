@@ -245,11 +245,36 @@ def test_marketing_retains_legacy_selection_and_requires_authority_for_owner_upd
 def test_rehearsal_corpus_separates_prompts_from_independent_rubric() -> None:
     corpus = yaml.safe_load(CASES.read_text())
     ids = [item["id"] for item in corpus["prompts"]]
-    assert len(ids) == len(set(ids)) == 12
+    assert len(ids) == len(set(ids)) == 30
     assert set(ids) == set(corpus["rubric"])
     for prompt in corpus["prompts"]:
         assert set(prompt) == {"id", "role", "prompt"}
         assert prompt["role"] and prompt["prompt"]
         rubric = corpus["rubric"][prompt["id"]]
         assert set(rubric) == {"owner", "disposition", "required_checks", "reject"}
-        assert rubric["required_checks"] and rubric["reject"]
+        for key in ("required_checks", "reject"):
+            entries = rubric[key]
+            assert isinstance(entries, list) and entries
+            assert all(isinstance(entry, str) and entry.strip() for entry in entries)
+        # The respondent receives only role and prompt. Keep grading instructions private.
+        for answer in [rubric["disposition"], *rubric["required_checks"]]:
+            assert answer not in prompt["prompt"], prompt["id"]
+
+
+@pytest.mark.parametrize(
+    ("case_id", "step_id"),
+    [
+        ("inventory_plan", "plan-tickets"),
+        ("recipient_verification", "verify-delivery"),
+        ("catalog_readiness", "review-design"),
+        ("retry_audit", "audit-tracker"),
+    ],
+)
+def test_rehearsal_uses_the_actual_engineering_assignment(case_id: str, step_id: str) -> None:
+    """Check the assignment given to the respondent, never grade its reply by keywords."""
+    prompts = yaml.safe_load(CASES.read_text())["prompts"]
+    case = next(item for item in prompts if item["id"] == case_id)
+    steps = workflow("engineering.tracked-delivery")["steps"]
+    step = next(item for item in steps if item["id"] == step_id)
+    assert case["role"] == f"{step['extensions']['agent_assignment']} executing {step_id}"
+    assert all(output in case["prompt"] for output in step["output_refs"])

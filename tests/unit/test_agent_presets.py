@@ -161,7 +161,13 @@ def _assert_sdlc_materializations(agent_dir: Path) -> None:
         assert "model" not in parsed
         assert "model_reasoning_effort" not in parsed
         prompt = parsed["developer_instructions"]
-        assert prompt.index("Mission:") < prompt.index("Project and assignment contract:")
+        # A fresh specialist needs its decision before common operating procedures.
+        # Compare the actual prompt to the effective preset, independent of version tags.
+        mission, contract = prompt.split("Project and assignment contract:", 1)
+        assert "Mission:" in mission
+        assert source.prompt_contract.mission in mission
+        assert source.prompt_contract.must_do[0] in mission
+        assert source.prompt_contract.self_check[0] in contract
         assert "Fresh Codex admission selects" not in prompt  # Main owns adoption.
         assert "sole writer of durable run/tracker state" in prompt
         assert "assignment attempt ID" in prompt
@@ -859,7 +865,7 @@ def test_sdlc_presets_require_project_patterns_and_one_brain_ownership() -> None
     delivery = loader.describe_preset(key="stackos.sdlc.delivery").preset
     reviewer = loader.describe_preset(key="stackos.sdlc.delivery-reviewer").preset
 
-    assert architecture.version == "0.6.13"
+    assert architecture.version == "0.6.14"
     architecture_text = " ".join(
         [
             *architecture.prompt_contract.responsibilities,
@@ -928,14 +934,14 @@ def test_sdlc_presets_require_project_patterns_and_one_brain_ownership() -> None
 def test_sdlc_delegation_contracts_cover_handoffs_and_independent_acceptance() -> None:
     loader = AgentPresetLoader()
     expected_versions = {
-        "requirements-flow-definer": "0.6.12",
-        "codebase-explorer": "0.6.12",
-        "planning": "0.7.34",
-        "architecture": "0.6.13",
-        "test-designer": "0.6.18",
-        "delivery": "0.7.33",
-        "delivery-reviewer": "0.6.35",
-        "rca-investigator": "0.1.0",
+        "requirements-flow-definer": "0.6.13",
+        "codebase-explorer": "0.6.13",
+        "planning": "0.7.35",
+        "architecture": "0.6.14",
+        "test-designer": "0.6.19",
+        "delivery": "0.7.34",
+        "delivery-reviewer": "0.6.36",
+        "rca-investigator": "0.1.2",
     }
     presets = {
         key: loader.describe_preset(key=f"stackos.sdlc.{key}").preset for key in expected_versions
@@ -1243,13 +1249,24 @@ def test_sdlc_source_and_local_verification_repair_contracts() -> None:
 def test_sdlc_source_and_local_final_proof_contracts_stay_aligned() -> None:
     # Availability/assembly only; this does not measure agent effectiveness.
     loader = AgentPresetLoader()
+    shared_proof = (
+        "At the first writer that can replace",
+        "Vary a promised choice",
+        "For claims of unaided agent discovery",
+        "When tests, fixtures or selection change",
+    )
     prefixes = {
         "requirements-flow-definer": ("Reconcile current scope and amendments",),
         "codebase-explorer": ("Compare carried requirement/design assumptions",),
-        "rca-investigator": ("Try to disprove", "Report concrete findings"),
+        "rca-investigator": (
+            "Try to disprove",
+            "Investigate exhaustively",
+            "Report concrete findings",
+        ),
         "architecture": ("Reconcile the selected design",),
         "planning": ("Assemble the current requirements,", "For each required cross-task input,"),
         "delivery": (
+            *shared_proof,
             "An explicitly assigned automated planning/materialization contract",
             "After final edits,",
             "Before handoff,",
@@ -1262,6 +1279,7 @@ def test_sdlc_source_and_local_final_proof_contracts_stay_aligned() -> None:
             "Classify the cause before returning blocked.",
         ),
         "delivery-reviewer": (
+            *shared_proof,
             "Own the assigned review outcome.",
             "Re-verification resumes",
             "For visual changes,",
@@ -1275,6 +1293,7 @@ def test_sdlc_source_and_local_final_proof_contracts_stay_aligned() -> None:
             "Classify the cause before returning blocked.",
         ),
         "test-designer": (
+            *shared_proof,
             "Refine the existing requirements/design",
             "For asynchronous changes",
             "Return the refined selection",

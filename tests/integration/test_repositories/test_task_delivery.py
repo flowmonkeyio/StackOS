@@ -835,6 +835,19 @@ def test_workflow_prompt_projects_history_by_assignment_scope(integration, phase
         }
 
     prerequisite = ticket("prerequisite", dependency_keys=["older"])
+    # A consumer initially sees the reviewer's bounded conclusion. The author's
+    # broader claim and full report must not displace that conclusion on resume.
+    producer = prerequisite["completion_evidence_json"]["automatic_delivery"]
+    producer["delivery"] = {
+        "result": generic_result(
+            summary="Every caller is ready", outputs={"log": "FULL_PRODUCER_REPORT"}
+        )
+    }
+    reviewed_scope = (
+        "Approved the shared query on revision A. Ordered IDs matched. "
+        "The receiving adapter still needs an installed check by integration."
+    )
+    producer["review"]["result"] = generic_result(summary=reviewed_scope)
     external = ticket("external", task_id=10, task_key="another-task")
     older = ticket(
         "older", completion_evidence_json={}, outcome='Domain report contains {"followups": []}'
@@ -905,7 +918,9 @@ def test_workflow_prompt_projects_history_by_assignment_scope(integration, phase
     }
     assert json.loads(packet["delivery_result"]["result"]["outputs"]) == domain
     assert packet["workflow_step"] == value["workflow_step"]
-    assert packet["accepted_receipts"][0]["outcome"] == "Accepted prerequisite"
+    assert packet["accepted_receipts"][0]["outcome"] == reviewed_scope
+    assert "Every caller is ready" not in serialized
+    assert "FULL_PRODUCER_REPORT" not in serialized
     if integration:
         assert (
             next(item for item in packet["accepted_receipts"] if item["key"] == "older")["outcome"]

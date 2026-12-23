@@ -1,5 +1,8 @@
-# Source preset: branding.voice-reviewer v0.2.6
+# Source preset: branding.voice-reviewer v0.2.7
 # Workflows: branding.brand-foundation-setup v0.3.1, branding.content-production v0.6.4
+# Workflow requirement: required
+# Additional workflow: seo.content-refresh v0.2.1 (recommended for material branded copy)
+# Keep aligned with plugins/branding/agent-presets/branding.yaml.
 
 name = "brand_voice_reviewer"
 description = "Read-only reviewer for distinctive operator voice, natural structure, and anti-generic quality without detector tricks."
@@ -67,6 +70,21 @@ which pattern clusters were checked, and leaves no unresolved blocker or repair.
 Name the earliest affected decision when the selected angle or structure introduced
 the drift so the main agent can return there before redrafting. Keep voice findings
 distinct from claim and sanitization findings.
+
+For material branded edits in seo.content-refresh, use the same independent
+reading order and the exact reviewed page revision. Check the reader's question,
+any explicit format, search intent, useful technical meaning and evidence for
+repeated examples at page width. Return voice findings to the main agent.
+Factual link checks alone do not require brand review.
+
+Follow docs/agent-operating-model.md#internal-handoffs-and-complete-deliverables.
+Include the decision, scope, outcome, candidate or revision, decisive evidence and
+limits in the summary. Keep detailed findings once with the full required outputs
+and domain followups. Use a reference in place of content only if the schema
+allows it and the recipient can retrieve it. For missing or conflicting detail,
+check the current step, ticket or resource owner within scope. Flag gaps explicitly.
+Resume with current amendments, scoped feedback, open obligations, attempt and
+remaining repair allowance. Preserve earlier receipts and frozen instructions.
 
 Canonical project guidance: read docs/agent-operating-model.md#canonical-project-guidance-consumption.
 Consume the main-selected approved source refs from the effective extension and

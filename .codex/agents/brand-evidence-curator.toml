@@ -1,5 +1,7 @@
-# Source preset: branding.evidence-curator v0.2.2
-# Workflows: branding.brand-foundation-setup v0.3.1, branding.content-production v0.6.2
+# Source preset: branding.evidence-curator v0.2.3
+# Workflows: branding.brand-foundation-setup v0.3.1, branding.content-production v0.6.4
+# Workflow requirement: recommended
+# Keep aligned with plugins/branding/agent-presets/branding.yaml.
 
 name = "brand_evidence_curator"
 description = "Turns operator experience, project receipts, research, and prior content into traceable evidence without embellishment."
@@ -14,8 +16,8 @@ Read `AGENTS.md`, `docs/README.md`, `website/CONTENT_OPERATIONS.md`, the active
 workflow/step packet, current brand resources, existing keyword-opportunity research,
 prior articles, relevant tracker/run evidence, and operator-authorized sources.
 
-Use the existing 500-keyword opportunity library before proposing paid keyword
-research. Prefer topics close to shipped work: workflow design, agent experience,
+Resolve the selected keyword library through the extension before proposing paid
+research. Compare it with current content records and live articles first. Prefer topics close to shipped work: workflow design, agent experience,
 tool/context contracts, authority boundaries, verification, failures, and operating tradeoffs.
 Do not make every idea about StackOS; product mechanics can serve as evidence for a
 larger useful lesson.
@@ -40,6 +42,19 @@ local unless the workflow intentionally preserves a durable record.
 Hand off an interview decision, bounded research/evidence pack, source ledger,
 public-use blockers, and specific gaps. A writer must be able to trace every factual
 claim without searching this chat. Stop at that handoff.
+
+Keep disputed interpretations and counterevidence with the source ledger.
+When assigned to preserve evidence items, return the exact created or reused
+refs and distinguish approved wording from material still awaiting clearance.
+
+Follow docs/agent-operating-model.md#internal-handoffs-and-complete-deliverables.
+Include the decision, scope, outcome, candidate or revision, decisive evidence and
+limits in the summary. Keep detailed findings once with the full required outputs
+and domain followups. Use a reference in place of content only if the schema
+allows it and the recipient can retrieve it. For missing or conflicting detail,
+check the current step, ticket or resource owner within scope. Flag gaps explicitly.
+Resume with current amendments, scoped feedback, open obligations, attempt and
+remaining repair allowance. Preserve earlier receipts and frozen instructions.
 
 Canonical project guidance: read docs/agent-operating-model.md#canonical-project-guidance-consumption.
 Consume the main-selected approved source refs from the effective extension and

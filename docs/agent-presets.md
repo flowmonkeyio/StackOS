@@ -356,7 +356,7 @@ The core support and engineering preset subset is deliberately small:
 | `support.workflow.delivery-handoff` | Converts a same-thread operator instruction and support conclusion into delivery-ready tracker work with durable chat refs. |
 | `stackos.sdlc.requirements-flow-definer` | Defines actors, flows, acceptance criteria, non-goals, and evidence expectations. |
 | `stackos.sdlc.codebase-explorer` | Maps real execution paths, ownership, downstream fallout, tests, and docs before changes. |
-| `stackos.sdlc.rca-investigator` | Optional read-only production investigation during impact discovery. Traces the reported operation across releases and explains cause, contribution, missed detection and prevention. |
+| `stackos.sdlc.rca-investigator` | Optional specialist for exhaustive, read-only production investigation. Pursues every material symptom and credible cause across releases, explains missed detection and prevention, and identifies unresolved evidence gaps. |
 | `stackos.sdlc.planning` | Converts requirements, impact, design and proof into actionable ticket packets with ownership and dependencies. |
 | `stackos.sdlc.architecture` | Chooses and challenges the project-native design, canonical owner, contracts, rollout, and validation plan. |
 | `stackos.sdlc.test-designer` | Owns the full proof plan: TDD/red-first gates, automated checks, risk-appropriate manual proof, expected outcomes, and signoff evidence. |
@@ -474,14 +474,65 @@ work for reconciliation; continue unaffected work. Unrelated naming/style/debt
 stays in nonblocking followups; reject drift, unnecessary abstractions and
 duplicate ownership, not justified unlisted changes.
 
-Carry one bounded proof selection through existing plans, ticket briefs and
-receipts: outcome/criterion -> actual owner and affected consumers -> decisive
-scenario and maintained check -> candidate and evidence or gap. Test design
-refines discovery; planning packages it; delivery reconciles it with actual
-changes; review independently challenges it; repair retains the failed invariant
-and unresolved original obligations. Reuse current linked discovery rather than
-repeating it at each handoff. Project guidance owns concrete selectors and routes.
-This adds no report, schema or stage and does not make prior claims acceptance.
+#### Preserve the decision through handoffs
+
+Start with the [assigned step](../plugins/engineering/workflows/tracked-delivery.yaml#L404)
+or ordinary ticket. In managed execution the default delivery role also
+handles preparation and verification. The review role can be assessing
+readiness, the assembled result, tracker accuracy or release evidence.
+Follow the actual frozen assignment and current authority. A planning step
+returns its plan. An implementation ticket returns a candidate. A reviewer
+reports discrepancies without acquiring permission to edit the work.
+
+Suppose an operator can choose which eligible team receives a request.
+Editing the text or switching accounts could work even if the first team
+always receives it. Keep the account fixed, choose the second eligible team
+and check the saved destination and the absence of a duplicate on the first.
+If the operator specified one fixed destination, preserve it. No selector
+is needed in that case.
+
+| Existing owner | What the next person needs |
+| --- | --- |
+| Requirements and discovery | The actor, what may change, what must stay fixed, the earliest decision or write and the reader that reveals its consequence. |
+| Design and test design | The smallest check that catches the plausible mistake. Share it across equivalent callers. Check an adapter separately where it can change the result. |
+| Planning and readiness | Compare scope and definition of done with the actual permitted edits and checks. Represent missing inputs as real dependencies or blockers. Keep coordination of shared machines separate from the product dependency graph. |
+| Delivery and independent review | Observe the intended action and target before cleanup. Independently challenge the most consequential unchecked assumption. Carry unresolved obligations forward with their owners. |
+| Verification and closeout | Match each claim to the actual evidence and receiving revision. Group the observations under the original criterion. Keep unavailable required proof open. |
+
+Keep the decision, candidate, decisive observation, scope limit and next
+owner together in the existing summary. A [downstream assignment](./task-tracker.md#workflow-entry-and-assignment-context)
+can receive just the reviewer's conclusion and a reference to the full
+record. For example, “Approved query ordering at revision A. Two distinct
+IDs returned in the expected order. Integration still owns the installed
+adapter check.” Put reproducible detail in the original evidence. On resume,
+check current amendments, corrections, accepted inputs, authority and remaining
+allowance before acting on an older approval. Load applicable procedures for
+the assignment and recover missing detail from its owner.
+
+When a fixture or selector changes, check what the normal runner still
+collects and which assertion catches each affected failure. A historical run
+retains its original scope. Losing a cold restart, identity check or refusal
+can change coverage even if the new test has the same name. Where relevant,
+consult the shared `layered-proof-and-independent-oracles` and
+`shared-behavioral-contract-tests` Patterns. Project guidance owns concrete
+selectors and routes.
+
+For a [rehearsal](../tests/fixtures/project_guidance_scenarios.yaml), give the
+actor its applicable guidance and prompt only. Keep the rubric and later
+observations with an independent reader. Compare first decisions, subsequent
+repairs, equivalent valid alternatives and unrelated controls separately.
+Record help or changed goals. An instructed walkthrough proves execution.
+Use an uncoached attempt at the original goal to assess discovery. Distinguish
+unavailable evidence from an incorrect result and preserve both. Compare
+costs on equivalent work, counting shared elapsed intervals once.
+
+The 2026-12-21 revision used the official [Codex subagent guide](https://developers.openai.com/codex/subagents/)
+and [prompting guidance](https://learn.chatgpt.com/docs/prompting) for bounded
+assignments, relevant context and observable completion. Evaluate the change
+on actual handoffs. Source availability or reduced instruction size alone
+cannot establish an improvement.
+
+#### Ticket acceptance and integration
 
 Ticket-local acceptance remains distinct from integration-only obligations. Choose
 the smallest convincing proof for the requested flow and directly affected
