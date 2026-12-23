@@ -1,0 +1,9 @@
+filters:
+  and:
+    - 'file.hasTag("demo")'
+views:
+  - type: table
+    name: Demo notes
+    order:
+      - file.name
+      - note.stage
