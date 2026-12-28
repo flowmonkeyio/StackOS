@@ -82,6 +82,7 @@ from .doctor_commands import (
     mcp_host_status,
 )
 from .finance_recovery_commands import finance_recover
+from .issue_run import run_issue
 from .launchd import (
     _install_launchd_autostart,
     _launchctl,
