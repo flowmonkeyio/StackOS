@@ -285,7 +285,7 @@ def test_git_boundary_prevents_ancestor_capture_and_automatic_project_selection(
 ) -> None:
     ancestor = tmp_path / ".codex"
     first, worktree, remote = same_remote_worktrees(
-        tmp_path, second_root=ancestor / "worktrees" / "abcd" / "myBrickStack"
+        tmp_path, second_root=ancestor / "worktrees" / "abcd" / "web-app"
     )
     root = worktree if repository_kind == "worktree" else tmp_path / "source"
     # A checkout is a .git directory, while a linked worktree is a .git file.

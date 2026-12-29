@@ -9,10 +9,9 @@ what works. The canonical work item connects every signal, investigation,
 repair, verification and next action. Existing tracker, run-plan, event,
 resource and [project-memory](./project-memory.md) owners retain their boundaries.
 
-The existing [MYB-103 follow-on item](https://linear.app/mybrickstack/issue/MYB-103/integrate-feedback-and-verified-learning-after-bounded-execution)
-tracks this scope under MYB-71 and is blocked by
-[MYB-100's bounded validation](https://linear.app/mybrickstack/issue/MYB-100/validate-the-bounded-stackos-supervision-slice).
-The first-milestone signal remains with MYB-93; this link grants no execution.
+The follow-on item MYB-103 tracks this scope under MYB-71 and depends on
+bounded validation in MYB-100. The first-milestone signal remains with
+MYB-93. These references grant no execution authority.
 
 Use [Learn during current delivery](#learn-during-current-delivery) with the
 [current engineering guidance](../.codex/orchestrator/sdlc-delivery-orchestrator.md).

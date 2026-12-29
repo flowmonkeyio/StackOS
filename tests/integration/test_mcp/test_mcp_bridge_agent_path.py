@@ -1023,7 +1023,7 @@ def test_nested_worktree_bridge_requires_connect_instead_of_capturing_ancestor(
 
     ancestor = tmp_path / ".codex"
     first, second, remote = same_remote_worktrees(
-        tmp_path, second_root=ancestor / "worktrees" / "abcd" / "myBrickStack"
+        tmp_path, second_root=ancestor / "worktrees" / "abcd" / "web-app"
     )
     owner = _create_project(mcp_client, "worktree-owner")
     foreign = _create_project(mcp_client, "codex-container")

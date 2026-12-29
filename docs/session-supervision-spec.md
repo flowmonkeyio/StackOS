@@ -84,8 +84,8 @@ No new queue, general agent runtime, autonomous retry or learning controller.
 ## Canonical identity and ownership
 
 The canonical item is the existing execution ticket, or task where no ticket
-exists. Linear remains myBrickStack's product authority, LT its execution and
-checkpoint authority, and StackOS the execution/audit owner. External keys are
+exists. In the reference project, Linear is the product authority, LT is the
+execution and checkpoint authority, and StackOS owns execution and audit. External keys are
 aliases, not alternate ownership keys. Store/resolve aliases using existing
 tracker links; an ambiguous mapping blocks that item's acquisition.
 
@@ -236,11 +236,8 @@ readiness; no implementation ticket or run is asserted by this document.
 | SUP-03 — Detached deadline | Lead; verified host shim/lifecycle seam, process observation and receipt reconciliation; depends on SUP-02 | T1/T4/T5/T6; real bounded processes plus fake-clock boundaries, TERM/KILL/group identity, daemon loss, suspend/clock policy and escape limits |
 | SUP-04 — Publication and inspection | Lead integration; bounded executor may handle reviewed adapters/docs; depends on SUP-02/SUP-03 | T2/T3/T7; private candidate refs, boundary race checks, read-only shared status, preserved disposal evidence and one emitted feedback signal |
 
-The Linear planning items reuse the existing [MYB-71 parent](https://linear.app/mybrickstack/issue/MYB-71/build-and-prove-stackos-session-supervision):
-[MYB-92 / SUP-02](https://linear.app/mybrickstack/issue/MYB-92/persist-canonical-stackos-ownership-epochs),
-[MYB-95 / SUP-03](https://linear.app/mybrickstack/issue/MYB-95/enforce-controlled-worker-deadlines-with-a-detached-shim) and
-[MYB-93 / SUP-04](https://linear.app/mybrickstack/issue/MYB-93/fence-stackos-publication-and-expose-shared-status), followed by
-[MYB-100 bounded validation](https://linear.app/mybrickstack/issue/MYB-100/validate-the-bounded-stackos-supervision-slice).
+The Linear plan under MYB-71 runs from MYB-92 (SUP-02) through MYB-95
+(SUP-03) and MYB-93 (SUP-04), followed by bounded validation in MYB-100.
 Their native blockers encode this order. Read current status and assignment
 from the work item; verify execution linkage and authority before dispatch.
 
@@ -256,8 +253,8 @@ from the work item; verify execution linkage and authority before dispatch.
 
 ### Incident-derived acceptance: binding preflight and honest progress
 
-Extend existing T5/T6/T7 and pre-dispatch proof to match
-[MYB-100's incident-derived acceptance](https://linear.app/mybrickstack/issue/MYB-100/validate-the-bounded-stackos-supervision-slice):
+Extend existing T5/T6/T7 and pre-dispatch proof to meet the acceptance
+criteria in MYB-100.
 
 - Before controlled-worker dispatch, read back the canonical item, project,
   workflow/run/step and applicable authority. Classify missing bookkeeping,
@@ -288,7 +285,7 @@ its current work item; this historical incident paragraph is not that progress r
 
 ### Proof contract at bounded validation
 
-Apply [MYB-100's current proof refinements](https://linear.app/mybrickstack/issue/MYB-100/validate-the-bounded-stackos-supervision-slice)
+Apply the current proof refinements from MYB-100
 to its existing obligations, after MYB-92 supplies the canonical contract.
 Preserve MYB-92 → MYB-95 → MYB-93 → MYB-100 and the current milestone boundaries;
 these refinements add no prerequisite to MYB-92 source work.
@@ -366,8 +363,8 @@ did not establish execution grants or host deadline capability. Subsequent
 draft-bookkeeping readback is recorded in the incident-derived acceptance
 section; it supplies no runtime launch or feature proof.
 
-The [MYB-72 / merged PR90 prerequisite](https://github.com/justguy/myBrickStack/pull/90)
-and its [frozen manifest](https://github.com/justguy/myBrickStack/blob/08c052167d259c297bfabfb7914f159831eae582/docs/knowledge/stackos-synthetic-evaluation-manifest.json)
+The MYB-72 prerequisite (merged PR 90) and its frozen manifest at
+`docs/knowledge/stackos-synthetic-evaluation-manifest.json` in that revision
 retain one run, two cumulative setup/tool failures, a 900-second no-outcome
 limit, 90-second process-group limit and zero retries. Preserve inherited LT
 and bridge failure provenance; ambiguous scope accounting remains blocked.
