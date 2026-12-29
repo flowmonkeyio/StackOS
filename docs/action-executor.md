@@ -456,8 +456,9 @@ experiments, or decisions.
 
 For workflow `action.execute` calls, a frozen read contract may set
 `config: {default_output_policy_json: {mode: inline}}`. This changes the
-MCP and REST fallback only when all contracts resolving to that action opt in
-and declare read risk. Explicit call, execution context and manifest output
+MCP and REST fallback only when each key resolving to that action has exactly
+one frozen contract, all opt in and all declare read risk. Missing or duplicate
+keys keep the file fallback. Explicit call, execution context and manifest output
 settings still take precedence. Request raw responses to consume nested results.
 Direct actions and workflows without this selection keep their existing defaults.
 

@@ -2283,6 +2283,50 @@ def test_action_execute_requires_matching_grant_action_ref(
     assert "arguments do not match" in err["data"]["detail"]
 
 
+@pytest.mark.parametrize("keys", [("first",), ("first", "first"), ("first", "second")])
+def test_action_execute_inline_requires_complete_frozen_contracts(
+    mcp_client: MCPClient, seeded_project: dict, keys: tuple[str, ...]
+) -> None:
+    project_id = seeded_project["data"]["id"]
+    credential = _create_mock_credential(mcp_client, project_id)
+    plan = _mock_action_plan_json()
+    plan["grants"]["resolved_action_contracts"] = [
+        {"key": key, "action_ref": "utils.mock.echo"} for key in ("first", "second")
+    ]
+    plan["grants"]["action_contracts"] = [
+        {
+            "key": key,
+            "risk_level": "read",
+            "config_json": {"default_output_policy_json": {"mode": "inline"}},
+        }
+        for key in keys
+    ]
+    created = _call_tool_raw(
+        mcp_client, "runPlan.create", {"project_id": project_id, "run_plan_json": plan}
+    )
+    scope = {"project_id": project_id, "run_plan_id": created["data"]["id"]}
+    token = _call_tool_raw(mcp_client, "runPlan.start", scope)["data"]["run_token"]
+    _call_tool_raw(
+        mcp_client, "runPlan.claimStep", {**scope, "run_token": token, "step_id": "execute-mock"}
+    )
+    result = _call_tool_raw(
+        mcp_client,
+        "action.execute",
+        {
+            "project_id": project_id,
+            "run_token": token,
+            "action_ref": "utils.mock.echo",
+            "credential_ref": credential,
+            "input_json": {"message": "read"},
+        },
+    )
+    output = result["data"]["output_json"]
+    if keys == ("first", "second"):
+        assert output["status"] == "success"
+    else:
+        assert output["output_mode"] == "file"
+
+
 def test_action_execute_mock_provider_vertical_slice_through_mcp(
     mcp_client: MCPClient,
     seeded_project: dict,

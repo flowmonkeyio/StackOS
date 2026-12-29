@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from plugins.engineering.scripts import bounded_slice
 from plugins.engineering.scripts.bounded_slice import (
     load_repos,
     main,
@@ -124,6 +125,30 @@ def test_routing(checkout):
             resolve_repo(config, dict(issue, description=description))
 
 
+@pytest.mark.parametrize("project", [{}, {"name": ""}, {"name": 1}, False, [], "service-a"])
+def test_incomplete_project_never_selects_team(checkout, project):
+    issue = dict(ISSUE, description=None, project=project)
+    with pytest.raises(ValueError):
+        resolve_repo(load_repos(), issue)
+    issue.pop("project")
+    with pytest.raises(ValueError):
+        resolve_repo(load_repos(), issue)
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        "service-a: a\nservice-a: b\n",
+        "repos: {service-a: a, service-a: b}",
+        "repos: {service-a: a}\nrepos: {service-a: b}",
+    ],
+)
+def test_duplicate_mapping_fails_before_checkout(tmp_path, config):
+    (tmp_path / "repos.yaml").write_text(config)
+    assert main(["check", TICKET]) == 1
+    assert not (tmp_path / ".stackos").exists()
+
+
 def test_project_route_ignores_incidental_repository_names(checkout):
     issue = dict(
         ISSUE,
@@ -146,11 +171,26 @@ def test_project_route_ignores_incidental_repository_names(checkout):
 def worktree(checkout):
     logs = Path.cwd() / ".stackos" / "runs" / TICKET
     repos = load_repos()
-    tree = prepare(logs, repos, ISSUE, "main")
+    tree = prepare(logs, repos, ISSUE, "main", 42)
     return logs, repos, tree
 
 
-def test_proof_and_review(checkout, worktree, monkeypatch):
+@pytest.fixture
+def approvals(monkeypatch):
+    # Git-only tests have no daemon. The workflow CLI test exercises the real
+    # receipt checks against an isolated application and temporary repository.
+    accepted = set()
+
+    def require_approval(issue, plan, snapshot):
+        assert (issue, plan) == (TICKET, 42)
+        if snapshot not in accepted:
+            raise ValueError("Missing independent review")
+
+    monkeypatch.setattr(bounded_slice, "_verify_handoff", require_approval)
+    return accepted
+
+
+def test_proof_and_review(checkout, worktree, monkeypatch, approvals):
     logs, repos, tree = worktree
     monkeypatch.setenv("LINEAR_API_KEY", "secret-key")
     monkeypatch.setenv("CI", "false")
@@ -166,8 +206,9 @@ def test_proof_and_review(checkout, worktree, monkeypatch):
     assert "full logs" in (logs / "proof.log").read_text()
     assert json.loads((logs / "proof.json").read_text())["tree"] == snapshot
     with pytest.raises(ValueError):
-        verify(logs, repos, 1, approved="other")
-    commit = verify(logs, repos, 1, approved=snapshot)
+        verify(logs, repos, 1)
+    approvals.add(snapshot)
+    commit = verify(logs, repos, 1)
     assert git(tree, "rev-parse", f"{commit}^") == git(checkout, "rev-parse", "origin/main")
     assert git(tree, "show", f"{commit}:change") == "fixed"
     assert (checkout / "DECISIONS.md").read_text() == "Unrelated local edit"
@@ -193,7 +234,7 @@ def test_failed_proof_cannot_be_published(worktree):
     assert not (logs / "proof.json").exists()
 
 
-def test_one_repair_requires_changed_proof_and_fresh_approval(worktree):
+def test_one_repair_requires_changed_proof_and_fresh_approval(worktree, approvals):
     logs, repos, tree = worktree
     proof = [sys.executable, "-V"]
     change = tree / "change"
@@ -210,8 +251,9 @@ def test_one_repair_requires_changed_proof_and_fresh_approval(worktree):
     assert main(["repair", TICKET, "--limit", "1", "--rejected", original]) == 0
     with pytest.raises(FileExistsError):
         verify(logs, repos, 1, rejected=original)
+    approvals.add(original)
     with pytest.raises(ValueError, match="Rejected tree"):
-        verify(logs, repos, 1, approved=original)
+        verify(logs, repos, 1)
     with pytest.raises(ValueError, match="Rejected tree"):
         verify(logs, repos, 1, proof=proof)
 
@@ -222,10 +264,11 @@ def test_one_repair_requires_changed_proof_and_fresh_approval(worktree):
     assert json.loads((logs / "proof.json").read_text())["tree"] == original
     assert json.loads((logs / "proof-repair.json").read_text())["tree"] == repaired
     with pytest.raises(ValueError, match="independent review"):
-        verify(logs, repos, 1, approved=original)
+        verify(logs, repos, 1)
     with pytest.raises(FileExistsError):
         verify(logs, repos, 1, proof=proof)
-    commit = verify(logs, repos, 1, approved=repaired)
+    approvals.add(repaired)
+    commit = verify(logs, repos, 1)
     assert git(tree, "rev-parse", f"{commit}^{{tree}}") == repaired
 
 
@@ -239,10 +282,10 @@ def test_failed_repair_cannot_fall_back_to_first_proof(worktree):
     with pytest.raises(subprocess.CalledProcessError):
         verify(logs, repos, 1, proof=[sys.executable, "-c", "raise SystemExit(1)"])
     with pytest.raises(FileNotFoundError):
-        verify(logs, repos, 1, approved=git(tree, "write-tree"))
+        verify(logs, repos, 1)
     change.write_text("")
     with pytest.raises(ValueError, match="Rejected tree"):
-        verify(logs, repos, 1, approved=original)
+        verify(logs, repos, 1)
 
 
 def test_cannot_raise_workflow_budget(worktree):
@@ -252,20 +295,21 @@ def test_cannot_raise_workflow_budget(worktree):
         verify(logs, repos, 6, proof=[sys.executable, "-V"])
 
 
-def test_changed_candidate_is_rejected(worktree):
+def test_changed_candidate_is_rejected(worktree, approvals):
     logs, repos, tree = worktree
     (tree / "change").touch()
     snapshot = verify(logs, repos, 1, proof=[sys.executable, "-V"])
+    approvals.add(snapshot)
     (tree / "change").write_text("different")
     with pytest.raises(ValueError, match="independent review"):
-        verify(logs, repos, 1, approved=snapshot)
+        verify(logs, repos, 1)
 
 
 def test_existing_worktree_is_preserved(worktree):
     logs, repos, tree = worktree
     (tree / "keep").write_text("existing work")
     with pytest.raises(ValueError):
-        prepare(logs, repos, ISSUE, "main")
+        prepare(logs, repos, ISSUE, "main", 42)
     assert (tree / "keep").read_text() == "existing work"
 
 

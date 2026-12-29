@@ -1,12 +1,16 @@
 """Run the CLI through isolated daemon operations without a live account or host."""
 
 import json
+import subprocess
+import sys
+from io import StringIO
 from threading import Event
 
 import pytest
 from apscheduler.events import EVENT_JOB_EXECUTED
 from typer.testing import CliRunner
 
+from plugins.engineering.scripts import bounded_slice
 from stackos import task_delivery
 from stackos.cli import app, operation_commands
 from stackos.host_mcp.result import AgentRunResult
@@ -27,10 +31,20 @@ WORKFLOW = "engineering.bounded-slice"
 def test_run_workflow(client, auth_token, tmp_path, monkeypatch, settings, httpx_mock, repair):
     root = tmp_path / "workspace-demo"
     root.mkdir()
-    git(root, "init")
+    git(root, "init", "-b", "main")
     git(root, "config", "user.name", "Test")
     git(root, "config", "user.email", "test@example.org")
     commit(root, "base")
+    repo = tmp_path / "service"
+    git(tmp_path, "clone", str(root), str(repo))
+    git(repo, "config", "user.name", "Test")
+    git(repo, "config", "user.email", "test@example.org")
+    mapping = tmp_path / "repos.yaml"
+    mapping.write_text("service: service\n")
+    monkeypatch.setenv("STACKOS_REPOS_FILE", str(mapping))
+    logs = root / ".stackos/runs/ENG-123"
+    tree = repo / ".worktrees/ENG-123"
+    proof = [sys.executable, "-c", "from pathlib import Path; assert Path('fix').is_file()"]
     monkeypatch.chdir(root)
     monkeypatch.setenv("STACKOS_WORKFLOW", WORKFLOW)
     calls = {}
@@ -38,7 +52,7 @@ def test_run_workflow(client, auth_token, tmp_path, monkeypatch, settings, httpx
 
     def request(method, path, *, body, quiet_errors):
         name = path.split("/")[-2]
-        assert quiet_errors
+        assert quiet_errors or name in {"workspace.resolve", "runPlan.get", "tracker.get"}
         calls[name] = body["arguments"]
         response = client.post(
             path,
@@ -106,18 +120,61 @@ def test_run_workflow(client, auth_token, tmp_path, monkeypatch, settings, httpx
     assert setup.status_code == 200
     done = Event()
     phases = []
-    outputs = [
-        {
-            "candidate": {
-                "issue_ref": "reference",
-                "status": "blocked",
-                "brief": "Small task",
-                "evidence": "Failed proof",
-            }
-        },
-        {"assessment": {"verdict": "BLOCK", "evidence": "No proof"}},
-        {"receipt": {"outcome": "blocked", "comment_ref": "reference"}},
-    ]
+
+    def seal_reviewed_tree(approved, rejected):
+        # Route only CLI transport through the isolated app. Read fresh raw records
+        # on every seal, including the controls with corrupt or stale receipts.
+        real_run = subprocess.run
+
+        def run(command, **kwargs):
+            if command[0] != "stackos":
+                return real_run(command, **kwargs)
+            reply = CliRunner().invoke(
+                app, command[1:], input=kwargs["input"], catch_exceptions=False
+            )
+            assert reply.exit_code == 0, reply.output
+            payload = json.loads(reply.output)
+            if command[3] == "tracker.get":
+                tickets = {t["key"].rsplit("-", 1)[-1]: t for t in payload["tickets"]}
+                review = tickets["review"]["completion_evidence_json"]["automatic_delivery"]
+                if fault == "missing":
+                    review.pop("review")
+                if fault == "same-agent":
+                    review["review"]["agent"] = review["sessions"]["review"]["agent"] = "builder"
+                    review["review"]["launch"]["agent"] = "builder"
+                if fault == "same-session":
+                    review["review"]["thread_id"] = review["sessions"]["review"]["thread_id"] = (
+                        "session-build"
+                    )
+                if fault == "unaccepted":
+                    review["review"]["validated_outcome"] = None
+                if fault == "old-claim":
+                    review["review"]["launch"]["started_at"] = "2000-01-01T00:00:00+00:00"
+                if fault == "stale":
+                    result = review["review"]["result"]
+                    outputs = json.loads(result["outputs"])
+                    outputs["assessment"]["tree"] = rejected
+                    result["outputs"] = json.dumps(outputs)
+            if command[3] == "runPlan.get" and fault == "stale":
+                payload["steps"][1]["result_json"]["assessment"]["tree"] = rejected
+            return subprocess.CompletedProcess(command, 0, stdout=json.dumps(payload))
+
+        with monkeypatch.context() as patch:
+            patch.setattr(subprocess, "run", run)
+            before = git(tree, "rev-parse", "HEAD")
+            for fault in (
+                "missing",
+                "same-agent",
+                "same-session",
+                "unaccepted",
+                "old-claim",
+                "stale",
+            ):
+                assert bounded_slice.main(["seal", "ENG-123", "--limit", "1"]) == 1, fault
+                assert git(tree, "rev-parse", "HEAD") == before
+            fault = None
+            assert bounded_slice.main(["seal", "ENG-123", "--limit", "1"]) == 0
+            assert git(tree, "rev-parse", "HEAD^{tree}") == approved
 
     def execute(*args, **kwargs):
         packet = json.loads(args[3])
@@ -125,11 +182,21 @@ def test_run_workflow(client, auth_token, tmp_path, monkeypatch, settings, httpx
         ticket = packet["brief"]["ticket"]
         key = ticket["key"]
         step = key.rsplit("-", 1)[-1]
+        rejected = (
+            json.loads((logs / "proof.json").read_text())["tree"]
+            if repair and len(phases) > 1
+            else None
+        )
+        plan_id = packet["workflow_step"]["run_plan_id"]
+        dependencies = {
+            item["step_id"]: item["result_json"]
+            for item in packet["workflow_step"]["direct_dependency_handoffs"]
+        }
         thread = f"session-{step}"
         status = "success"
         if repair and step != "handoff" and len(phases) > 2:
             assert kwargs["resume_thread_id"] == thread
-            assert ticket["context_json"]["review_repair"]["tree"] == "first"
+            assert ticket["context_json"]["review_repair"]["tree"] == rejected
         if step == "build" and len(phases) == 1:
             response = mcp.call_tool_structured(
                 "action.execute",
@@ -145,7 +212,12 @@ def test_run_workflow(client, auth_token, tmp_path, monkeypatch, settings, httpx
             found = response["data"]["output_json"]["data"]["searchIssues"]["nodes"][0]
             assert found["identifier"] == "ENG-123"
             assert found["issue_ref"].startswith("provider-object:")
-            outputs[0]["candidate"]["issue_ref"] = found["issue_ref"]
+            candidate = {
+                "issue_ref": found["issue_ref"],
+                "status": "blocked",
+                "brief": "Small task",
+                "evidence": "Failed proof",
+            }
             explicit = mcp.call_tool_structured(
                 "action.execute",
                 {
@@ -160,15 +232,38 @@ def test_run_workflow(client, auth_token, tmp_path, monkeypatch, settings, httpx
             )
             assert explicit["data"]["output_json"]["output_mode"] == "file"
             if repair:
-                outputs[0]["candidate"].update(status="proved", tree="first", evidence="proof")
+                issue = {**found, "project": {"name": "service"}}
+                with monkeypatch.context() as patch:
+                    patch.setattr(sys, "stdin", StringIO(json.dumps(issue)))
+                    assert (
+                        bounded_slice.main(
+                            ["prepare", "ENG-123", "--base", "main", "--run-plan-id", str(plan_id)]
+                        )
+                        == 0
+                    )
+                (tree / "fix").write_text("missing warning")
+                original = bounded_slice.verify(logs, bounded_slice.load_repos(), 1, proof=proof)
+                candidate.update(status="proved", tree=original, evidence="proof.json")
+            outputs = {"candidate": candidate}
         elif step == "build":
-            outputs[0]["candidate"].update(tree="corrected", evidence="proof-repair")
+            assert (
+                bounded_slice.main(["repair", "ENG-123", "--limit", "1", "--rejected", rejected])
+                == 0
+            )
+            (tree / "fix").write_text("warning restored")
+            repaired = bounded_slice.verify(logs, bounded_slice.load_repos(), 1, proof=proof)
+            assert repaired != rejected
+            candidate = ticket["context_json"]["review_repair"]["candidate"]
+            outputs = {
+                "candidate": {**candidate, "tree": repaired, "evidence": "proof-repair.json"}
+            }
         else:
+            candidate = dependencies["build"]["candidate"]
             comment = {
                 "project_id": project,
                 "action_ref": "linear.comments.create",
                 "input_json": {
-                    "issue_ref": outputs[0]["candidate"]["issue_ref"],
+                    "issue_ref": candidate["issue_ref"],
                     "body": "The change needs owner attention.",
                 },
                 "credential_ref": credential,
@@ -180,16 +275,23 @@ def test_run_workflow(client, auth_token, tmp_path, monkeypatch, settings, httpx
                 denied = mcp.call_tool_error("action.execute", comment)
                 assert denied["data"]["tool"] == "action.execute"
                 if repair and len(phases) == 2:
-                    plan_id = calls["runPlan.start"]["run_plan_id"]
-                    failure = {"verdict": "BLOCK", "tree": "first", "evidence": "lost warning"}
-                    outputs[1]["assessment"] = failure
+                    failure = {
+                        "verdict": "BLOCK",
+                        "tree": candidate["tree"],
+                        "evidence": "lost warning",
+                    }
+                    outputs = {"assessment": failure}
                     for target in ("build", "review"):
                         mcp.call_tool_structured(
                             "tracker.updateTicket",
                             {
                                 "project_id": project,
                                 "ticket_key": f"workflow-{plan_id}-{target}",
-                                "patch_json": {"context_json": {"review_repair": failure}},
+                                "patch_json": {
+                                    "context_json": {
+                                        "review_repair": {**failure, "candidate": candidate}
+                                    }
+                                },
                             },
                         )
                     mcp.call_tool_structured(
@@ -203,25 +305,39 @@ def test_run_workflow(client, auth_token, tmp_path, monkeypatch, settings, httpx
                     )
                     status = "repair"
                 elif repair:
-                    outputs[1]["assessment"] = {
-                        "verdict": "PASS",
-                        "tree": "corrected",
-                        "evidence": "verified",
+                    assert git(tree, "write-tree") == candidate["tree"]
+                    assert (tree / "fix").read_text() == "warning restored"
+                    outputs = {
+                        "assessment": {
+                            "verdict": "PASS",
+                            "tree": candidate["tree"],
+                            "evidence": "verified",
+                        }
                     }
+                else:
+                    outputs = {"assessment": {"verdict": "BLOCK", "evidence": "No proof"}}
             else:
+                receipt = {"outcome": "blocked"}
                 if repair:
-                    assert outputs[1]["assessment"]["verdict"] == "PASS"
+                    assessment = dependencies["review"]["assessment"]
+                    assert (
+                        assessment["verdict"] == "PASS" and candidate["tree"] == assessment["tree"]
+                    )
+                    seal_reviewed_tree(assessment["tree"], rejected)
+                    # Publish to a temporary local origin and simulate the GitHub URL.
+                    git(tree, "push", "origin", "HEAD:refs/heads/stackos/ENG-123")
+                    assert git(root, "rev-parse", "stackos/ENG-123^{tree}") == assessment["tree"]
                     url = "https://github.com/example/project/pull/42"
-                    outputs[2]["receipt"].update(outcome="published", pr_url=url)
-                    comment["input_json"]["body"] = url
+                    receipt.update(outcome="published", pr_url=url)
+                    comment["input_json"]["body"] = bounded_slice.summary(url)
                 sent = mcp.call_tool_structured("action.execute", comment)
                 created = sent["data"]["output_json"]["data"]["commentCreate"]
                 assert created["success"]
-                outputs[2]["receipt"]["comment_ref"] = created["comment"]["comment_ref"]
+                outputs = {"receipt": {**receipt, "comment_ref": created["comment"]["comment_ref"]}}
         return AgentRunResult(
             0,
             thread_id=thread,
-            result=generic_result(status, outputs[["build", "review", "handoff"].index(step)]),
+            result=generic_result(status, outputs),
         )
 
     monkeypatch.setattr(task_delivery, "run_agent", execute)
@@ -240,7 +356,7 @@ def test_run_workflow(client, auth_token, tmp_path, monkeypatch, settings, httpx
     assert calls["runPlan.create"]["inputs_json"] == {"goal": "ENG-123"}
     assert results["runPlan.start"]["data"]["run_token"] not in result.output
     assert len(result.output.splitlines()) <= 5
-    assert done.wait(25)
+    assert done.wait(45)
     assert phases == ["delivery", "review"] * (2 if repair else 1) + ["delivery"]
     assert len(httpx_mock.get_requests()) == 3
     assert results["tracker.startDelivery"]["data"]["status"] == "queued"

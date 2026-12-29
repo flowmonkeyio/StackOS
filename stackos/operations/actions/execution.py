@@ -175,25 +175,34 @@ async def action_execute(
 
 def _prefers_inline_read(grants: dict[str, Any] | None, action_ref: str | None) -> bool:
     """Change only the transport fallback, below explicit, context and manifest policies."""
-    if not grants or not action_ref:
+    if not isinstance(grants, dict) or not action_ref:
         return False
-    keys = {
-        item["key"]
-        for item in grants.get("resolved_action_contracts") or []
-        if isinstance(item, dict)
-        and isinstance(item.get("key"), str)
-        and item.get("action_ref") == action_ref
-    }
-    contracts = [
-        item
-        for item in grants.get("action_contracts") or []
-        if isinstance(item, dict) and item.get("key") in keys
-    ]
-    return bool(contracts) and all(
-        item.get("risk_level") == "read"
-        and isinstance(config := item.get("config_json"), dict)
+
+    def by_key(rows: Any) -> dict[str, dict[str, Any]]:
+        if not isinstance(rows, list):
+            return {}
+        index = {}
+        for item in rows:
+            key = item.get("key") if isinstance(item, dict) else None
+            if not isinstance(key, str) or not key.strip() or key in index:
+                return {}
+            index[key] = item
+        return index
+
+    resolved = by_key(grants.get("resolved_action_contracts"))
+    contracts = by_key(grants.get("action_contracts"))
+    if any(
+        not isinstance(ref := item.get("action_ref"), str) or not ref.strip()
+        for item in resolved.values()
+    ):
+        return False
+    keys = [key for key, item in resolved.items() if item["action_ref"] == action_ref]
+    return bool(keys) and all(
+        key in contracts
+        and contracts[key].get("risk_level") == "read"
+        and isinstance(config := contracts[key].get("config_json"), dict)
         and config.get("default_output_policy_json") == {"mode": "inline"}
-        for item in contracts
+        for key in keys
     )
 
 

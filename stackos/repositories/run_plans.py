@@ -839,6 +839,7 @@ class RunPlanRepository:
         step_id: str | None = None,
         claimed_by: str | None = None,
         project_id: int | None = None,
+        _commit: bool = True,
     ) -> Envelope[RunPlanStepOut]:
         plan = self._fetch_plan(run_plan_id)
         self._require_plan_project(plan, project_id)
@@ -895,8 +896,11 @@ class RunPlanRepository:
         self._s.add(plan)
         self._touch_linked_run(plan, step_id=step.step_id, now=now)
         _sym("TrackerRepository")(self._s).mirror_run_plan_step_claimed(plan=plan, step=step)
-        self._s.commit()
-        self._s.refresh(step)
+        if _commit:
+            self._s.commit()
+            self._s.refresh(step)
+        else:
+            self._s.flush()
         return Envelope(
             data=self._step_out(step, plan),
             run_id=plan.run_id,

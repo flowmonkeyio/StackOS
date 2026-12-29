@@ -9,8 +9,9 @@ from jsonschema import Draft202012Validator
 from sqlmodel import Session
 
 from stackos.context.repository.utils import _FIELD_MAP
+from stackos.db.models import RunPlanStepStatus
 from stackos.plugins.manifest import BUILTIN_PLUGIN_MANIFESTS
-from stackos.repositories.base import ConflictError
+from stackos.repositories.base import ConflictError, ValidationError
 from stackos.repositories.run_plans import RunPlanRepository
 from stackos.workflows.run_plan_schema import run_plan_from_template, validate_run_plan_obj
 from stackos.workflows.template_loader import WorkflowTemplateLoader
@@ -746,6 +747,32 @@ def test_engineering_readiness_and_acceptance_contract_survives_plan_derivation(
     assert "without claiming a step or starting another runner" in planning_text
     assert "Plans, listed paths, design and proof" in policy_text["scope_drift_control"]
     assert "without routine main-agent relay" in policy_text["scope_drift_control"]
+
+
+def test_bounded_slice_requires_tree_and_evidence_before_handoff(session, project_id):
+    repo = RunPlanRepository(session)
+    plan = repo.create(
+        project_id=project_id,
+        template_key="engineering.bounded-slice",
+        inputs_json={"goal": "ENG-123"},
+    ).data
+    run = repo.start(plan.id, project_id=project_id).data
+    for step, key, result in (
+        ("build", "candidate", {"issue_ref": "ref", "status": "proved", "brief": "Fixed"}),
+        ("review", "assessment", {"verdict": "PASS"}),
+    ):
+        scope = dict(run_plan_id=plan.id, run_id=run.run_id, step_id=step)
+        repo.claim_step(**scope)
+        valid = {**result, "tree": "a" * 40, "evidence": "checks"}
+        for bad in (
+            {**result, "evidence": "checks"},
+            {**valid, "tree": "  "},
+            {**valid, "evidence": ""},
+            {**valid, "evidence": "  "},
+        ):
+            with pytest.raises(ValidationError, match="expected outputs"):
+                repo.record_step(**scope, status=RunPlanStepStatus.SUCCESS, result_json={key: bad})
+        repo.record_step(**scope, status=RunPlanStepStatus.SUCCESS, result_json={key: valid})
 
 
 def test_engineering_plan_freezes_step_instructions_roles_and_child_review(

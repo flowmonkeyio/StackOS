@@ -1061,7 +1061,8 @@ resolve from the configuration file. Only map authorized repositories.
 
 Use a standalone `Repo: service-a` line in the issue to select one registered
 name explicitly. Otherwise the helper matches the Linear project name exactly,
-ignoring case. For an issue without a project it uses the team name. Register
+ignoring case. Team fallback requires an explicit null project. Refetch an
+incomplete issue before routing. Duplicate YAML keys stop setup. Register
 the project name in the mapping or add the explicit line if the two names differ.
 Unknown, conflicting or ambiguous selections stop before checkout. Mentions
 in prose, labels and links cannot choose a repository.
@@ -1075,8 +1076,9 @@ The first step checks the mappings before contacting Linear. Project workflow
 defaults can select the base branch, lower the five-file limit and name the
 working state, review state and owner label. Inspect the private proof and
 Git logs under `.stackos/runs/<issue>/` before recovering a stopped attempt.
-The host needs filesystem permission for the worktree. The owner reviews
-and merges the resulting pull request.
+The host needs filesystem permission for the worktree. Pass the current
+step's `--run-plan-id RUN_PLAN_ID` to `prepare` on initial checkout.
+The owner reviews and merges the resulting pull request.
 
 On a repairable rejection the reviewer saves the rejected tree and findings
 on both tickets and reopens the build once. The builder runs
@@ -1084,7 +1086,11 @@ on both tickets and reopens the build once. The builder runs
 checkout. The helper compares the working files and index against the
 original proof and records the rejection. Run `prove` again for the changed
 tree. The first proof stays intact and the new files use the `proof-repair`
-prefix. Publication requires independent approval of that exact new tree.
+prefix. From the bound root, `seal GOAL --limit MAX_FILES` uses
+`stackos ops call` to read the workspace binding, current run plan and accepted
+build and review tickets. Both successful results must identify the proved
+tree and include evidence from distinct agents and sessions. A checkout
+without a saved run plan requires reconciliation before publication.
 An exhausted repair, a blocked build or a defect outside scope goes to the
 owner. Uncertain effects require reconciliation before continuing.
 

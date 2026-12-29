@@ -12,6 +12,7 @@ import os
 import re
 import subprocess
 import sys
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -31,6 +32,14 @@ def command_env() -> dict[str, str]:
     ):
         env.pop(key, None)
     return env
+
+
+class _RepoLoader(yaml.SafeLoader):
+    def construct_mapping(self, node, deep=False):
+        mapping = super().construct_mapping(node, deep=deep)
+        if len(mapping) != len(node.value):
+            raise ValueError("Duplicate repository configuration key")
+        return mapping
 
 
 def load_repos() -> dict[str, Path]:
@@ -54,7 +63,7 @@ def load_repos() -> dict[str, Path]:
             if tracked.stdout:
                 raise ValueError("Tracked repository configuration")
 
-    settings = yaml.safe_load(config.read_text(encoding="utf-8"))
+    settings = yaml.load(config.read_text(encoding="utf-8"), Loader=_RepoLoader)
     if not isinstance(settings, dict):
         raise ValueError("Expected a repository mapping")
     repos = settings.get("repos", settings)
@@ -86,8 +95,14 @@ def resolve_repo(repos: dict[str, Path], issue: dict[str, Any]) -> Path:
     else:
         # Linear URLs contain the workspace slug. Prose and links cannot select
         # a checkout, and a team can own several different projects.
-        owner = issue.get("project") or issue.get("team") or {}
-        name = (owner.get("name") or "").strip().casefold()
+        owner = (
+            issue.get("team")
+            if "project" in issue and issue["project"] is None
+            else issue.get("project")
+        )
+        if not isinstance(owner, dict) or not isinstance(owner.get("name"), str):
+            raise ValueError("Specify one registered repository or fetch complete issue ownership")
+        name = owner["name"].strip().casefold()
     matches = [k for k in repos if k.casefold() == name]
     if len(matches) != 1:
         raise ValueError("Specify one registered repository")
@@ -125,7 +140,9 @@ def git(root: Path, logs: Path, *args: str) -> str:
     return result.stdout.decode(errors="replace").rstrip("\n")
 
 
-def prepare(logs: Path, repos: dict[str, Path], issue: dict[str, Any], base: str) -> Path:
+def prepare(
+    logs: Path, repos: dict[str, Path], issue: dict[str, Any], base: str, run_plan_id: int
+) -> Path:
     repo = resolve_repo(repos, issue)
     tree = repo / ".worktrees" / logs.name
     if tree.exists() or tree.is_symlink() or tree.parent.is_symlink():
@@ -138,7 +155,7 @@ def prepare(logs: Path, repos: dict[str, Path], issue: dict[str, Any], base: str
     git(repo, logs, "fetch", "origin", f"refs/heads/{base}:{ref}")
     start = git(repo, logs, "rev-parse", ref)
     git(repo, logs, "worktree", "add", "-b", f"stackos/{logs.name}", str(tree), start)
-    receipt = {"repo": str(repo), "base": start}
+    receipt = {"repo": str(repo), "base": start, "run_plan_id": run_plan_id}
     (logs / "checkout.json").write_text(json.dumps(receipt))
     return tree
 
@@ -165,13 +182,104 @@ def candidate(tree: Path, logs: Path, base: str, limit: int, *, stage: bool = Tr
     return snapshot
 
 
+def _read_operation(name: str, **arguments: Any) -> dict[str, Any]:
+    result = subprocess.run(
+        ["stackos", "ops", "call", name, "--input", "-", "--response-mode", "raw"],
+        input=json.dumps(arguments),
+        text=True,
+        capture_output=True,
+        env=command_env(),
+        check=True,
+        timeout=30,
+    )
+    return json.loads(result.stdout)
+
+
+def _verify_handoff(issue: str, run_plan_id: int, snapshot: str) -> None:
+    """Read the current run and receipts from their owners, never from the builder."""
+    root = str(Path.cwd())
+    scope = _read_operation("workspace.resolve", cwd=root)
+    project = scope["project_id"]
+    if (
+        not project
+        or scope.get("needs_connect")
+        or scope["binding"]["project_id"] != project
+        or scope["binding"]["last_known_root"] != root
+    ):
+        raise ValueError("Workspace binding changed")
+    plan = _read_operation("runPlan.get", project_id=project, run_plan_id=run_plan_id)
+    steps = {step["step_id"]: step for step in plan["steps"]}
+    if (
+        plan["id"] != run_plan_id
+        or plan["project_id"] != project
+        or plan["template_key"] != "engineering.bounded-slice"
+        or plan["inputs_json"]["goal"].upper() != issue
+        or plan["status"] != "started"
+        or steps["handoff"]["status"] != "running"
+    ):
+        raise ValueError("No current handoff for this checkout")
+
+    task = f"workflow-{run_plan_id}"
+    records = _read_operation(
+        "tracker.get",
+        project_id=project,
+        task_key=task,
+        ticket_keys=[f"{task}-build", f"{task}-review"],
+        include_graph=False,
+    )
+    tickets = {ticket["key"]: ticket for ticket in records["tickets"]}
+    agents, sessions = set(), set()
+    for name, phase, output, field, expected in (
+        ("build", "delivery", "candidate", "status", "proved"),
+        ("review", "review", "assessment", "verdict", "PASS"),
+    ):
+        step = steps[name]
+        ticket = tickets[f"{task}-{name}"]
+        current = ticket["completion_evidence_json"]["automatic_delivery"]
+        receipt = current[phase]
+        session = current["sessions"][phase]
+        result = step["result_json"][output]
+        # A reopen retains historical tracker evidence until the next result.
+        claimed = datetime.fromisoformat(step["claimed_at"]).replace(tzinfo=UTC)
+        launch = receipt["launch"]
+        if (
+            step["status"] != "success"
+            or ticket["status"] != "complete"
+            or ticket["run_plan_step_id"] != step["id"]
+            or ticket["run_id"] != plan["run_id"]
+            or ticket["claimed_at"] != step["claimed_at"]
+            or datetime.fromisoformat(launch["started_at"]) < claimed
+            or receipt["selected_role"] != f"{phase}_agent"
+            or receipt["validated_outcome"] != "success"
+            or receipt.get("superseded")
+            or receipt["occurrence"]["attempt"] != current["attempt"]
+            or not session["agent"].strip()
+            or session["agent"] != receipt["agent"]
+            or session["agent"] != launch["agent"]
+            or not session["host_key"].strip()
+            or session["host_key"] != launch["host_key"]
+            or not session["thread_id"].strip()
+            or session["thread_id"] != receipt["thread_id"]
+            or session["project_dir"] != root
+            or receipt["result"]["status"] != "success"
+            or json.loads(receipt["result"]["outputs"]) != step["result_json"]
+            or result[field] != expected
+            or result["tree"] != snapshot
+            or not result["evidence"].strip()
+        ):
+            raise ValueError("Missing or stale independent review")
+        agents.add((session["host_key"], session["agent"]))
+        sessions.add((session["host_key"], session["thread_id"]))
+    if len(agents) != 2 or len(sessions) != 2:
+        raise ValueError("Expected independent review")
+
+
 def verify(
     logs: Path,
     repos: dict[str, Path],
     limit: int,
     *,
     proof: list[str] | None = None,
-    approved: str | None = None,
     rejected: str | None = None,
 ) -> str:
     checkout = json.loads((logs / "checkout.json").read_text())
@@ -219,8 +327,11 @@ def verify(
             json.dump({"tree": snapshot, "base": base}, saved)
         return snapshot
 
-    if approved != snapshot or json.loads(receipt.read_text()) != {"tree": snapshot, "base": base}:
+    if json.loads(receipt.read_text()) != {"tree": snapshot, "base": base}:
         raise ValueError("Candidate does not match proof and independent review")
+    _verify_handoff(logs.name, checkout["run_plan_id"], snapshot)
+    if candidate(tree, logs, base, limit, stage=False) != snapshot:
+        raise ValueError("Candidate changed during review verification")
     git(tree, logs, "commit", "-m", f"Implement {logs.name}")
     commit = git(tree, logs, "rev-parse", "HEAD")
     if git(tree, logs, "show", "-s", "--format=%T %P", commit) != f"{snapshot} {base}" or git(
@@ -238,7 +349,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("issue", type=str.upper)
     parser.add_argument("--base")
     parser.add_argument("--limit", type=int)
-    parser.add_argument("--approved")
+    parser.add_argument("--run-plan-id", type=int)
     parser.add_argument("--rejected")
     parser.add_argument("--url")
     split = argv.index("--") if "--" in argv else len(argv)
@@ -256,14 +367,14 @@ def main(argv: list[str]) -> int:
             if logs.exists():
                 raise ValueError("Inspect the existing run")
             return 0
-        if args.operation == "prepare" and args.base:
-            print(prepare(logs, repos, json.load(sys.stdin), args.base))
+        if args.operation == "prepare" and args.base and args.run_plan_id and args.run_plan_id > 0:
+            print(prepare(logs, repos, json.load(sys.stdin), args.base, args.run_plan_id))
         elif args.operation == "repair" and args.limit and args.rejected:
             print(verify(logs, repos, args.limit, rejected=args.rejected))
         elif args.operation == "prove" and args.limit and proof:
             print(verify(logs, repos, args.limit, proof=proof))
-        elif args.operation == "seal" and args.limit and args.approved:
-            print(verify(logs, repos, args.limit, approved=args.approved))
+        elif args.operation == "seal" and args.limit:
+            print(verify(logs, repos, args.limit))
         else:
             return 1
     except (
@@ -276,6 +387,13 @@ def main(argv: list[str]) -> int:
         subprocess.SubprocessError,
         yaml.YAMLError,
     ):
+        if args.operation == "seal":
+            print(
+                "Could not seal the change. Inspect the checkout, proof and current "
+                "StackOS build and independent review receipts before retrying.",
+                file=sys.stderr,
+            )
+            return 1
         print(
             "Check the local mappings and any existing run evidence before retrying.\n"
             "Use STACKOS_REPOS_FILE, ~/.config/stackos/repos.yaml or an untracked repos.yaml.",

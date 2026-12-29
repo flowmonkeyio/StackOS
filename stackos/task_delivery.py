@@ -591,9 +591,51 @@ def _checkpoint_authority(session, task, state):
         )
         plan = session.get(RunPlan, state["run_plan_id"])
         value["grants"] = plan.grant_snapshot_json
-        value["entry_status"] = plans.get_step(
-            plan.id, state["step_id"], project_id=task.project_id
-        ).status
+        entry = plans.get_step(plan.id, state["step_id"], project_id=task.project_id)
+        value["entry_status"] = entry.status
+        # A rewind clears the selection cursor, not the entry's authority.
+        # Preserve checkpoints for workflows that have never reopened.
+        if reopened := (plan.metadata_json or {}).get("last_reopened_at"):
+            mirror = (
+                TrackerRepository(session)
+                .brief(
+                    project_id=task.project_id,
+                    ticket_key=workflow_step_ticket_key(plan.id, entry.step_id),
+                )
+                .ticket
+            )
+            if mirror.run_plan_step_id != entry.id or mirror.task_key != task.key:
+                raise ValidationError("Workflow entry authorization changed")
+            value["entry_reopened_at"] = reopened
+            value["entry_ticket"] = mirror.model_dump(
+                mode="json",
+                include={
+                    "id",
+                    "key",
+                    "context_json",
+                    "definition_of_done_json",
+                    "constraints_json",
+                    "expected_changes_json",
+                    "allowed_paths_json",
+                    "status",
+                    "assignee",
+                    "claimed_at",
+                },
+            )
+            value["entry_step"] = entry.model_dump(
+                mode="json",
+                include={
+                    "id",
+                    "instructions_json",
+                    "expected_outputs_json",
+                    "approval_refs_json",
+                    "action_refs_json",
+                    "resource_refs_json",
+                    "depends_on_json",
+                    "claimed_by",
+                    "claimed_at",
+                },
+            )
         value["approvals"] = [
             row.model_dump(mode="json")
             for row in session.exec(
@@ -1852,9 +1894,16 @@ def _require_step_children_settled(tickets_by_key, ticket):
         )
 
 
-def _stage_resumed_entry_claim(repo, project_id, task_key, state, step):
+def _claim_workflow_step(repo, plans, project_id, task_key, state, step):
     """Advance a resumed workflow checkpoint only for the controller's own entry claim."""
     cursor = state.get("runtime_continuation")
+    claim_args = dict(
+        run_plan_id=state["run_plan_id"],
+        run_id=state["controller_run_id"],
+        step_id=step.step_id,
+        project_id=project_id,
+        claimed_by=ACTOR,
+    )
     if (
         not cursor
         or not cursor.get("handoff_id")
@@ -1863,14 +1912,24 @@ def _stage_resumed_entry_claim(repo, project_id, task_key, state, step):
         or cursor.get("phase")
         or cursor.get("ticket_key")
     ):
+        plans.claim_step(**claim_args)
         return
     task = _task(repo, project_id, task_key)
     intent = state["continuation_intent"]
     authority = _checked_authority(repo._s, task, state, intent)
     if authority["entry_status"] != RunPlanStepStatus.PENDING:
         raise ValidationError("Reopened entry step is no longer pending")
-    # The claim commits both updates. Recomputing after claim would bless unrelated drift.
-    authority["entry_status"] = RunPlanStepStatus.RUNNING
+    # Advance only the fields changed by this claim, never re-snapshot unrelated drift.
+    claimed = plans.claim_step(**claim_args, _commit=False).data
+    authority["entry_status"] = claimed.status
+    if "entry_step" in authority:
+        claim = claimed.model_dump(mode="json", include={"claimed_by", "claimed_at"})
+        authority["entry_step"].update(claim)
+        authority["entry_ticket"].update(
+            status=TrackerItemStatus.IN_PROGRESS,
+            assignee=claimed.claimed_by,
+            claimed_at=claim["claimed_at"],
+        )
     updated = {**intent, "authority_digest": _authority_digest(authority)}
     delivery = {**state, "continuation_intent": updated}
     repo.update_task(
@@ -1880,6 +1939,7 @@ def _stage_resumed_entry_claim(repo, project_id, task_key, state, step):
         actor=ACTOR,
         commit=False,
     )
+    repo._s.commit()
 
 
 def _select_work(repo, plans, project_id, task_key, state):
@@ -1968,14 +2028,7 @@ def _select_work(repo, plans, project_id, task_key, state):
                     for s in plans.get(state["run_plan_id"]).steps
                 ):
                     continue
-                _stage_resumed_entry_claim(repo, project_id, task_key, state, step)
-                plans.claim_step(
-                    run_plan_id=state["run_plan_id"],
-                    run_id=state["controller_run_id"],
-                    step_id=step.step_id,
-                    project_id=project_id,
-                    claimed_by=ACTOR,
-                )
+                _claim_workflow_step(repo, plans, project_id, task_key, state, step)
                 return None, None, True
             if step.status != RunPlanStepStatus.RUNNING:
                 continue
@@ -5272,6 +5325,16 @@ def run_delivery(
     def invocation_cancelled() -> bool:
         return cancellation is not None and cancellation.is_set()
 
+    def check_entry_authority(session, task):
+        nonlocal ticket_key
+        if entry_checkpoint:
+            try:
+                _checked_authority(session, task, state, entry_checkpoint)
+            except (ValidationError, NotFoundError, ConflictError):
+                # Stop this controller without recording failure on a replacement claim.
+                ticket_key = None
+                raise
+
     def launch_allowed() -> bool:
         with session_factory() as session:
             from stackos.db.models import Project
@@ -5280,9 +5343,11 @@ def run_delivery(
             if project is None or project.cleanup_json is not None:
                 return False
             repo = TrackerRepository(session)
-            return not invocation_cancelled() and _delivery_active(
-                _task(repo, project_id, task_key), handoff_id
-            )
+            task = _task(repo, project_id, task_key)
+            if invocation_cancelled() or not _delivery_active(task, handoff_id):
+                return False
+            check_entry_authority(session, task)
+            return True
 
     def execution_changed(call: ActiveInvocation, active: bool) -> None:
         nonlocal cancellation
@@ -5386,6 +5451,13 @@ def run_delivery(
                     )
                     return
                 ticket_key = selected.key
+                entry_checkpoint = (
+                    state["continuation_intent"]
+                    if runtime_cursor.get("handoff_id") == handoff_id
+                    and workflow_step is not None
+                    and workflow_step.step_id == state["step_id"]
+                    else None
+                )
                 failure_code = "unknown"
                 evidence = deepcopy(
                     (selected.completion_evidence_json or {}).get("automatic_delivery", {})
@@ -5658,6 +5730,7 @@ def run_delivery(
                     task = _task(repo, project_id, task_key)
                     if invocation_cancelled() or not _delivery_active(task, handoff_id):
                         return
+                    check_entry_authority(session, task)
                     _workflow_scope(
                         repo, project_id, task, state.get("run_plan_id"), state.get("step_id")
                     )

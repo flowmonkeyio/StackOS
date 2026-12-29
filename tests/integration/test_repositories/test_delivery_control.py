@@ -507,7 +507,22 @@ def test_manual_transfer_waits_for_running_actions_and_preserves_step(
     assert len(scheduler.jobs) == 1
 
 
-@pytest.mark.parametrize("drift", [None, "before_claim", "after_claim"])
+@pytest.mark.parametrize(
+    "drift",
+    [
+        None,
+        "before_claim",
+        "after_claim",
+        "contract_revision",
+        "review_repair",
+        "reopened",
+        "replacement",
+        "claim_identity",
+        "before_launch",
+        "replacement_before_launch",
+        "rollback",
+    ],
+)
 def test_resume_reopened_entry_only_accepts_own_claim(
     session, project_id, tmp_path, monkeypatch, drift
 ):
@@ -541,26 +556,106 @@ def test_resume_reopened_entry_only_accepts_own_claim(
             run_id=plans.get(plan_id).run_id,
             step_id="work",
         )
-    elif drift == "after_claim":
-        claim = RunPlanRepository.claim_step
+    elif drift in {"contract_revision", "review_repair"}:
+        repo.update_ticket(
+            project_id=project_id,
+            ticket_key=f"{key}-work",
+            patch_json={
+                "context_json": {drift: 2 if drift == "contract_revision" else {"tree": "other"}}
+            },
+        )
+    elif drift == "reopened":
+        plans.reopen(run_plan_id=plan_id, project_id=project_id, step_id="work", reason="Repair")
+    elif drift in {"after_claim", "replacement", "claim_identity"}:
+        select_work = task_delivery._select_work
 
-        def claim_and_change_context(self, **kwargs):
-            result = claim(self, **kwargs)
-            repo.update_task(
-                project_id=project_id,
-                task_key=key,
-                patch_json={"context_json": {"contract_revision": 2}},
-            )
+        def select_and_change(*args):
+            result = select_work(*args)
+            monkeypatch.setattr(task_delivery, "_select_work", select_work)
+            if drift == "after_claim":
+                repo.update_task(
+                    project_id=project_id,
+                    task_key=key,
+                    patch_json={"context_json": {"contract_revision": 2}},
+                )
+            elif drift == "replacement":
+                plans.reopen(
+                    run_plan_id=plan_id, project_id=project_id, step_id="work", reason="Repair"
+                )
+                plans.claim_step(
+                    run_plan_id=plan_id,
+                    project_id=project_id,
+                    step_id="work",
+                    run_id=plans.get(plan_id).run_id,
+                    claimed_by=task_delivery.ACTOR,
+                )
+            else:
+                row = plans._fetch_step(plan_id, "work")
+                row.claimed_by = "replacement"
+                session.commit()
             return result
 
-        monkeypatch.setattr(RunPlanRepository, "claim_step", claim_and_change_context)
+        monkeypatch.setattr(task_delivery, "_select_work", select_and_change)
+    elif drift in {"before_launch", "replacement_before_launch"}:
+        baseline = task_delivery._launch_baseline
+
+        def change_selected_ticket(*args):
+            if drift == "replacement_before_launch":
+                plans.reopen(
+                    run_plan_id=plan_id, project_id=project_id, step_id="work", reason="Repair"
+                )
+                plans.claim_step(
+                    run_plan_id=plan_id,
+                    project_id=project_id,
+                    step_id="work",
+                    run_id=plans.get(plan_id).run_id,
+                    claimed_by="replacement",
+                )
+                return baseline(*args)
+            repo.update_ticket(
+                project_id=project_id,
+                ticket_key=f"{key}-work",
+                patch_json={"context_json": {"contract_revision": 99}},
+            )
+            return baseline(*args)
+
+        monkeypatch.setattr(task_delivery, "_launch_baseline", change_selected_ticket)
+    elif drift == "rollback":
+        intent = (
+            repo.get(project_id=project_id, task_key=key)
+            .tasks[0]
+            .metadata_json["delivery"]["continuation_intent"]
+        )
+        update_task = TrackerRepository.update_task
+
+        def fail_staged_claim(self, **kwargs):
+            result = update_task(self, **kwargs)
+            if kwargs.get("commit") is False:
+                step = RunPlanRepository(self._s).get_step(plan_id, "work")
+                if step.status == "running":
+                    raise RuntimeError("abort staged claim")
+            return result
+
+        monkeypatch.setattr(TrackerRepository, "update_task", fail_staged_claim)
     scheduler.run()
     session.expire_all()
     task = repo.get(project_id=project_id, task_key=key).tasks[0]
     if drift:
         assert calls == []
         assert task.delivery.status == "stopped"
-        assert "authorization" in task.delivery.reason
+        if drift == "rollback":
+            assert "abort staged claim" in task.delivery.reason
+            assert plans.get_step(plan_id, "work").status == "pending"
+            assert (
+                repo.brief(project_id=project_id, ticket_key=f"{key}-work").ticket.status
+                == "not-started"
+            )
+            assert task.metadata_json["delivery"]["continuation_intent"] == intent
+        else:
+            assert "authorization" in task.delivery.reason
+            if drift == "replacement_before_launch":
+                current = plans.get_step(plan_id, "work")
+                assert current.status == "running" and current.claimed_by == "replacement"
     else:
         assert calls == [f"{key}-work", f"{key}-later"]
         assert task.delivery.status == "complete"
