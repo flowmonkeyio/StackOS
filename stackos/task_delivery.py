@@ -1854,10 +1854,12 @@ def _require_step_children_settled(tickets_by_key, ticket):
 
 def _stage_resumed_entry_claim(repo, project_id, task_key, state, step):
     """Advance a resumed workflow checkpoint only for the controller's own entry claim."""
-    cursor = state.get("runtime_continuation") or {}
+    cursor = state.get("runtime_continuation")
     if (
-        step.step_id != state["step_id"]
-        or cursor.get("handoff_id") != state["handoff_id"]
+        not cursor
+        or not cursor.get("handoff_id")
+        or cursor["handoff_id"] != state.get("handoff_id")
+        or step.step_id != state.get("step_id")
         or cursor.get("phase")
         or cursor.get("ticket_key")
     ):
