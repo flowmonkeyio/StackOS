@@ -181,8 +181,9 @@ def approvals(monkeypatch):
     # receipt checks against an isolated application and temporary repository.
     accepted = set()
 
-    def require_approval(issue, plan, snapshot):
+    def require_approval(issue, plan, snapshot, rejected_tree):
         assert (issue, plan) == (TICKET, 42)
+        assert snapshot != rejected_tree
         if snapshot not in accepted:
             raise ValueError("Missing independent review")
 

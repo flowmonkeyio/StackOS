@@ -196,7 +196,15 @@ def _prefers_inline_read(grants: dict[str, Any] | None, action_ref: str | None) 
         for item in resolved.values()
     ):
         return False
-    keys = [key for key, item in resolved.items() if item["action_ref"] == action_ref]
+    keys = {key for key, item in resolved.items() if item["action_ref"] == action_ref}
+    # Explicit actions, including short names, must have frozen resolutions.
+    # A truncated list could otherwise hide a non-inline contract.
+    if any(
+        ("action" in item and key not in resolved)
+        or (item.get("action") == action_ref and key not in keys)
+        for key, item in contracts.items()
+    ):
+        return False
     return bool(keys) and all(
         key in contracts
         and contracts[key].get("risk_level") == "read"

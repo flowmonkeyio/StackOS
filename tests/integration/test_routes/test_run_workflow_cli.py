@@ -27,8 +27,10 @@ from tests.integration.test_repositories.test_task_delivery import (
 WORKFLOW = "engineering.bounded-slice"
 
 
-@pytest.mark.parametrize("repair", [False, True], ids=["blocked-build", "review-repair"])
-def test_run_workflow(client, auth_token, tmp_path, monkeypatch, settings, httpx_mock, repair):
+@pytest.mark.parametrize("scenario", ["blocked-build", "review-repair", "before-marker"])
+def test_run_workflow(client, auth_token, tmp_path, monkeypatch, settings, httpx_mock, scenario):
+    repair = scenario != "blocked-build"
+    interrupted = scenario == "before-marker"
     root = tmp_path / "workspace-demo"
     root.mkdir()
     git(root, "init", "-b", "main")
@@ -137,6 +139,10 @@ def test_run_workflow(client, auth_token, tmp_path, monkeypatch, settings, httpx
             if command[3] == "tracker.get":
                 tickets = {t["key"].rsplit("-", 1)[-1]: t for t in payload["tickets"]}
                 review = tickets["review"]["completion_evidence_json"]["automatic_delivery"]
+                if fault == "partial-repair":
+                    tickets["review"]["context_json"].pop("review_repair")
+                if fault == "different-rejection":
+                    tickets["build"]["context_json"]["review_repair"]["tree"] = "0" * 40
                 if fault == "missing":
                     review.pop("review")
                 if fault == "same-agent":
@@ -162,7 +168,15 @@ def test_run_workflow(client, auth_token, tmp_path, monkeypatch, settings, httpx
         with monkeypatch.context() as patch:
             patch.setattr(subprocess, "run", run)
             before = git(tree, "rev-parse", "HEAD")
+            if interrupted:
+                fault = None
+                assert approved == rejected and not (logs / "rejected.json").exists()
+                assert bounded_slice.main(["seal", "ENG-123", "--limit", "1"]) == 1
+                assert git(tree, "rev-parse", "HEAD") == before
+                return
             for fault in (
+                "partial-repair",
+                "different-rejection",
                 "missing",
                 "same-agent",
                 "same-session",
@@ -245,6 +259,10 @@ def test_run_workflow(client, auth_token, tmp_path, monkeypatch, settings, httpx
                 original = bounded_slice.verify(logs, bounded_slice.load_repos(), 1, proof=proof)
                 candidate.update(status="proved", tree=original, evidence="proof.json")
             outputs = {"candidate": candidate}
+        elif step == "build" and interrupted:
+            # Both tickets survived the interruption before the local repair marker.
+            # Even fresh successful reports cannot authorize the original proof.
+            outputs = {"candidate": ticket["context_json"]["review_repair"]["candidate"]}
         elif step == "build":
             assert (
                 bounded_slice.main(["repair", "ENG-123", "--limit", "1", "--rejected", rejected])
@@ -306,7 +324,8 @@ def test_run_workflow(client, auth_token, tmp_path, monkeypatch, settings, httpx
                     status = "repair"
                 elif repair:
                     assert git(tree, "write-tree") == candidate["tree"]
-                    assert (tree / "fix").read_text() == "warning restored"
+                    if not interrupted:
+                        assert (tree / "fix").read_text() == "warning restored"
                     outputs = {
                         "assessment": {
                             "verdict": "PASS",
@@ -324,6 +343,7 @@ def test_run_workflow(client, auth_token, tmp_path, monkeypatch, settings, httpx
                         assessment["verdict"] == "PASS" and candidate["tree"] == assessment["tree"]
                     )
                     seal_reviewed_tree(assessment["tree"], rejected)
+                if repair and not interrupted:
                     # Publish to a temporary local origin and simulate the GitHub URL.
                     git(tree, "push", "origin", "HEAD:refs/heads/stackos/ENG-123")
                     assert git(root, "rev-parse", "stackos/ENG-123^{tree}") == assessment["tree"]

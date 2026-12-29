@@ -2283,7 +2283,16 @@ def test_action_execute_requires_matching_grant_action_ref(
     assert "arguments do not match" in err["data"]["detail"]
 
 
-@pytest.mark.parametrize("keys", [("first",), ("first", "first"), ("first", "second")])
+@pytest.mark.parametrize(
+    "keys",
+    [
+        ("first",),
+        ("first", "first"),
+        ("first", "second"),
+        ("first", "unresolved"),
+        ("first", "short"),
+    ],
+)
 def test_action_execute_inline_requires_complete_frozen_contracts(
     mcp_client: MCPClient, seeded_project: dict, keys: tuple[str, ...]
 ) -> None:
@@ -2301,6 +2310,12 @@ def test_action_execute_inline_requires_complete_frozen_contracts(
         }
         for key in keys
     ]
+    if keys[-1] in {"unresolved", "short"}:
+        plan["grants"]["resolved_action_contracts"].pop()
+        plan["grants"]["template_plugin_slug"] = "utils"
+        for contract in plan["grants"]["action_contracts"]:
+            contract["action"] = "mock.echo" if "short" in keys else "utils.mock.echo"
+        plan["grants"]["action_contracts"][1].pop("config_json")
     created = _call_tool_raw(
         mcp_client, "runPlan.create", {"project_id": project_id, "run_plan_json": plan}
     )

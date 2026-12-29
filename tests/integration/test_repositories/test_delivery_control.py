@@ -520,6 +520,11 @@ def test_manual_transfer_waits_for_running_actions_and_preserves_step(
         "claim_identity",
         "before_launch",
         "replacement_before_launch",
+        "revision_during_work",
+        "replacement_success",
+        "replacement_exception",
+        "owned_exception",
+        "pending_rewind",
         "rollback",
     ],
 )
@@ -548,7 +553,40 @@ def test_resume_reopened_entry_only_accepts_own_claim(
 
     use_codex_native(monkeypatch, execute)
     repo = TrackerRepository(session)
-    if drift == "before_claim":
+    stale = drift in {"revision_during_work", "replacement_success", "replacement_exception"}
+    if stale or drift in {"owned_exception", "pending_rewind"}:
+
+        def returning_worker(_host, _root, _instructions, prompt, _schema, **kwargs):
+            ticket = json.loads(prompt)["brief"]["ticket"]["key"]
+            assert ticket == f"{key}-work"
+            calls.append(ticket)
+            if drift == "owned_exception":
+                raise RuntimeError("worker failed")
+            if drift == "revision_during_work":
+                repo.update_ticket(
+                    project_id=project_id,
+                    ticket_key=ticket,
+                    patch_json={"context_json": {"contract_revision": 3}},
+                )
+            else:
+                plans.reopen(
+                    run_plan_id=plan_id, project_id=project_id, step_id="work", reason="Replace"
+                )
+                if drift == "pending_rewind":
+                    return AgentRunResult(0, thread_id=ticket, result=generic_result("repair"))
+                plans.claim_step(
+                    run_plan_id=plan_id,
+                    run_id=plans.get(plan_id).run_id,
+                    project_id=project_id,
+                    step_id="work",
+                    claimed_by="replacement",
+                )
+            if drift == "replacement_exception":
+                raise RuntimeError("old worker failed")
+            return AgentRunResult(0, thread_id=ticket, result=generic_result(outputs={}))
+
+        monkeypatch.setattr(task_delivery, "run_agent", returning_worker)
+    elif drift == "before_claim":
         # A different controller making the same transition cannot refresh our checkpoint.
         plans.claim_step(
             run_plan_id=plan_id,
@@ -640,7 +678,22 @@ def test_resume_reopened_entry_only_accepts_own_claim(
     scheduler.run()
     session.expire_all()
     task = repo.get(project_id=project_id, task_key=key).tasks[0]
-    if drift:
+    if drift == "pending_rewind":
+        assert plans.get_step(plan_id, "work").status == "pending"
+        ticket = repo.brief(project_id=project_id, ticket_key=f"{key}-work").ticket
+        assert ticket.completion_evidence_json["automatic_delivery"]["delivery"]["superseded"]
+    elif drift == "owned_exception":
+        assert plans.get_step(plan_id, "work").status == "blocked"
+        assert "worker failed" in task.delivery.reason
+    elif stale:
+        current = plans.get_step(plan_id, "work")
+        assert current.status == "running" and current.result_json is None
+        assert current.claimed_by == (
+            task_delivery.ACTOR if drift == "revision_during_work" else "replacement"
+        )
+        assert task.delivery.status == "stopped" and "authorization" in task.delivery.reason
+        assert calls == [f"{key}-work"]
+    elif drift:
         assert calls == []
         assert task.delivery.status == "stopped"
         if drift == "rollback":

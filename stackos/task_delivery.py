@@ -6601,6 +6601,9 @@ def run_delivery(
                                 ),
                             )
                             return
+                        # A replacement can also be running. Check the original claim
+                        # after handling a deliberate rewind, before writing any result.
+                        check_entry_authority(session, task)
                         # Only the run-plan owner can validate outputs and advance mirrors.
                         # Preserve invocation identity before canonical validation,
                         # without persisting an as-yet-unvalidated native payload.
@@ -6611,7 +6614,7 @@ def run_delivery(
                             project_id,
                             ticket_key,
                             pending_evidence,
-                            _commit=setup_context is None,
+                            _commit=setup_context is None and not entry_checkpoint,
                         )
                         status = (
                             RunPlanStepStatus.SUCCESS
@@ -6863,6 +6866,11 @@ def run_delivery(
                         evidence["cancellation"] = {"status": "aborted", "error": str(error)}
                     _save_evidence(repo, project_id, ticket_key, evidence)
                 return
+            if ticket_key is not None and entry_checkpoint:
+                try:
+                    check_entry_authority(session, task)
+                except (ValidationError, NotFoundError, ConflictError) as stale:
+                    error = stale  # The guard cleared ticket_key. Stop only this controller.
             if ticket_key is not None:
                 if isinstance(error, ValidationError) and (error.data or {}).get("code") == (
                     "invalid_agent_assignment"
@@ -6880,6 +6888,9 @@ def run_delivery(
                     project_id,
                     ticket_key,
                     evidence,
+                    _commit=not (
+                        entry_checkpoint and step and step.status == RunPlanStepStatus.RUNNING
+                    ),
                     **({} if step else {"status": "failed", "outcome": str(error)}),
                 )
                 if step and step.status == RunPlanStepStatus.RUNNING:

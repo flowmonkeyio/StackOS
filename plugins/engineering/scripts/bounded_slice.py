@@ -195,7 +195,7 @@ def _read_operation(name: str, **arguments: Any) -> dict[str, Any]:
     return json.loads(result.stdout)
 
 
-def _verify_handoff(issue: str, run_plan_id: int, snapshot: str) -> None:
+def _verify_handoff(issue: str, run_plan_id: int, snapshot: str, rejected_tree: str | None) -> None:
     """Read the current run and receipts from their owners, never from the builder."""
     root = str(Path.cwd())
     scope = _read_operation("workspace.resolve", cwd=root)
@@ -235,6 +235,18 @@ def _verify_handoff(issue: str, run_plan_id: int, snapshot: str) -> None:
     ):
         step = steps[name]
         ticket = tickets[f"{task}-{name}"]
+        # Rejection is persisted before the builder creates the local marker.
+        # A missing marker or a partial ticket update must not revive the first proof.
+        context = ticket.get("context_json") or {}
+        if rejected_tree is not None or "review_repair" in context:
+            repair = context.get("review_repair")
+            if (
+                not rejected_tree
+                or not isinstance(repair, dict)
+                or repair.get("tree") != rejected_tree
+                or ("candidate" in repair and repair["candidate"]["tree"] != rejected_tree)
+            ):
+                raise ValueError("Repair evidence does not match both tickets")
         current = ticket["completion_evidence_json"]["automatic_delivery"]
         receipt = current[phase]
         session = current["sessions"][phase]
@@ -302,11 +314,13 @@ def verify(
         return snapshot
 
     stem = "proof"
+    rejected_tree = None
     if rejection.exists():
         previous = json.loads(rejection.read_text())
         if previous != json.loads(original.read_text()) or previous["base"] != base:
             raise ValueError("Inconsistent repair evidence")
-        if snapshot == previous["tree"]:
+        rejected_tree = previous["tree"]
+        if snapshot == rejected_tree:
             raise ValueError("Rejected tree cannot be proved or published")
         stem = "proof-repair"
     receipt = logs / f"{stem}.json"
@@ -329,7 +343,7 @@ def verify(
 
     if json.loads(receipt.read_text()) != {"tree": snapshot, "base": base}:
         raise ValueError("Candidate does not match proof and independent review")
-    _verify_handoff(logs.name, checkout["run_plan_id"], snapshot)
+    _verify_handoff(logs.name, checkout["run_plan_id"], snapshot, rejected_tree)
     if candidate(tree, logs, base, limit, stage=False) != snapshot:
         raise ValueError("Candidate changed during review verification")
     git(tree, logs, "commit", "-m", f"Implement {logs.name}")
