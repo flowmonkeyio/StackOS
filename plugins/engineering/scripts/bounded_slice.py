@@ -14,6 +14,7 @@ import subprocess
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import Any
 
 import yaml
@@ -195,6 +196,16 @@ def _read_operation(name: str, **arguments: Any) -> dict[str, Any]:
     return json.loads(result.stdout)
 
 
+def _utc_timestamp(value: object) -> datetime:
+    if not isinstance(value, str):
+        raise ValueError("Missing or invalid handoff timestamp")
+    dt = datetime.fromisoformat(value)
+    try:
+        return dt.astimezone(UTC) if dt.tzinfo else dt.replace(tzinfo=UTC)
+    except OverflowError as exc:
+        raise ValueError("Handoff timestamp outside UTC range") from exc
+
+
 def _verify_handoff(issue: str, run_plan_id: int, snapshot: str, rejected_tree: str | None) -> None:
     """Read the current run and receipts from their owners, never from the builder."""
     root = str(Path.cwd())
@@ -252,15 +263,16 @@ def _verify_handoff(issue: str, run_plan_id: int, snapshot: str, rejected_tree: 
         session = current["sessions"][phase]
         result = step["result_json"][output]
         # A reopen retains historical tracker evidence until the next result.
-        claimed = datetime.fromisoformat(step["claimed_at"]).replace(tzinfo=UTC)
+        claimed = _utc_timestamp(step.get("claimed_at"))
         launch = receipt["launch"]
+        started = _utc_timestamp(launch.get("started_at"))
         if (
             step["status"] != "success"
             or ticket["status"] != "complete"
             or ticket["run_plan_step_id"] != step["id"]
             or ticket["run_id"] != plan["run_id"]
             or ticket["claimed_at"] != step["claimed_at"]
-            or datetime.fromisoformat(launch["started_at"]) < claimed
+            or started < claimed
             or receipt["selected_role"] != f"{phase}_agent"
             or receipt["validated_outcome"] != "success"
             or receipt.get("superseded")
@@ -324,8 +336,14 @@ def verify(
             raise ValueError("Rejected tree cannot be proved or published")
         stem = "proof-repair"
     receipt = logs / f"{stem}.json"
+    expected = {"tree": snapshot, "base": base}
     if proof:
-        with (logs / f"{stem}.log").open("xb") as output:
+        if receipt.exists() and json.loads(receipt.read_text()) == expected:
+            raise FileExistsError("Candidate already proved")
+        # Leave failed output under its own name. Only promote a stable, passing tree.
+        with NamedTemporaryFile(
+            dir=logs, prefix=f"{stem}.attempt-", suffix=".log", delete=False
+        ) as output:
             subprocess.run(
                 proof,
                 cwd=tree,
@@ -337,11 +355,15 @@ def verify(
             )
         if candidate(tree, logs, base, limit) != snapshot:
             raise ValueError("Proof changed the candidate")
-        with receipt.open("x") as saved:
-            json.dump({"tree": snapshot, "base": base}, saved)
+        if stem == "proof" and rejection.exists():
+            raise ValueError("Candidate rejected during proof")
+        with NamedTemporaryFile("w", dir=logs, delete=False) as saved:
+            json.dump(expected, saved)
+        Path(output.name).replace(logs / f"{stem}.log")
+        Path(saved.name).replace(receipt)
         return snapshot
 
-    if json.loads(receipt.read_text()) != {"tree": snapshot, "base": base}:
+    if json.loads(receipt.read_text()) != expected:
         raise ValueError("Candidate does not match proof and independent review")
     _verify_handoff(logs.name, checkout["run_plan_id"], snapshot, rejected_tree)
     if candidate(tree, logs, base, limit, stage=False) != snapshot:

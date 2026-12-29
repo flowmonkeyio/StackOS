@@ -88,7 +88,10 @@ steps:
     instructions:
       - >-
         On a review repair, read context_json.review_repair on this build ticket first.
-        Reuse its original issue and account references, checkout, base and evidence.
+        Use review_repair.tree as REJECTED_TREE. Require review_repair.verdict to be
+        "BLOCK" and review_repair.candidate.tree to equal review_repair.tree. Read
+        review_repair.evidence and review_repair.required_fixes. Reuse the prior
+        candidate's original issue and account references, checkout, base and evidence.
         Skip initial check, issue setup and prepare. Before editing, run the installed helper
         repair GOAL --limit MAX_FILES --rejected REJECTED_TREE from the bound project root.
         Stop on any mismatch. Correct the recorded defects in that same worktree within
@@ -148,8 +151,12 @@ steps:
       - >-
         For the first repairable rejection you are explicitly assigned scoped correction.
         Merge review_repair into each ticket's existing context_json with tracker.updateTicket.
-        Preserve the full prior candidate, rejected tree, source and target ticket keys,
-        attempt, failed checks, evidence, required fixes and rechecks. Read back both
+        Use the same JSON keys in context_json.review_repair on both tickets.
+        Set "tree" to the rejected tree hash and "candidate" to the full prior
+        candidate object with candidate.tree == tree. Set "verdict" to "BLOCK",
+        "evidence" to the failure evidence and "required_fixes" to a list of
+        specific corrections. Preserve the source
+        and target ticket keys, attempt, failed checks and rechecks. Read back both
         before rewinding. Call tracker.reopen for this same run_plan_id with step_id=build
         and the reason as your final mutation. Return status repair with outputs.assessment
         verdict BLOCK, tree and evidence. StackOS resumes the original agents. Never

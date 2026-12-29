@@ -136,6 +136,8 @@ def test_run_workflow(client, auth_token, tmp_path, monkeypatch, settings, httpx
             )
             assert reply.exit_code == 0, reply.output
             payload = json.loads(reply.output)
+            if command[3] == "runPlan.get" and fault == "mixed-timezones":
+                payload["steps"][1]["claimed_at"] = "2026-01-01T12:00:00+02:00"
             if command[3] == "tracker.get":
                 tickets = {t["key"].rsplit("-", 1)[-1]: t for t in payload["tickets"]}
                 review = tickets["review"]["completion_evidence_json"]["automatic_delivery"]
@@ -156,6 +158,9 @@ def test_run_workflow(client, auth_token, tmp_path, monkeypatch, settings, httpx
                     review["review"]["validated_outcome"] = None
                 if fault == "old-claim":
                     review["review"]["launch"]["started_at"] = "2000-01-01T00:00:00+00:00"
+                if fault == "mixed-timezones":
+                    tickets["review"]["claimed_at"] = "2026-01-01T12:00:00+02:00"
+                    review["review"]["launch"]["started_at"] = "2026-01-01T10:00:00"
                 if fault == "stale":
                     result = review["review"]["result"]
                     outputs = json.loads(result["outputs"])
@@ -186,7 +191,7 @@ def test_run_workflow(client, auth_token, tmp_path, monkeypatch, settings, httpx
             ):
                 assert bounded_slice.main(["seal", "ENG-123", "--limit", "1"]) == 1, fault
                 assert git(tree, "rev-parse", "HEAD") == before
-            fault = None
+            fault = "mixed-timezones"
             assert bounded_slice.main(["seal", "ENG-123", "--limit", "1"]) == 0
             assert git(tree, "rev-parse", "HEAD^{tree}") == approved
 
@@ -307,7 +312,11 @@ def test_run_workflow(client, auth_token, tmp_path, monkeypatch, settings, httpx
                                 "ticket_key": f"workflow-{plan_id}-{target}",
                                 "patch_json": {
                                     "context_json": {
-                                        "review_repair": {**failure, "candidate": candidate}
+                                        "review_repair": {
+                                            **failure,
+                                            "candidate": candidate,
+                                            "required_fixes": ["Restore lost warning"],
+                                        }
                                     }
                                 },
                             },
@@ -382,7 +391,12 @@ def test_run_workflow(client, auth_token, tmp_path, monkeypatch, settings, httpx
     assert results["tracker.startDelivery"]["data"]["status"] == "queued"
     steps = results["runPlan.create"]["data"]["steps"]
     build, review, handoff = steps
-    assert "tracker.reopen" in " ".join(review["instructions_json"])
+    review_instructions = " ".join(review["instructions_json"])
+    assert "tracker.reopen" in review_instructions
+    for key in ("tree", "candidate", "verdict", "evidence", "required_fixes"):
+        assert f'"{key}"' in review_instructions
+    assert "candidate.tree == tree" in review_instructions
+    assert "review_repair.tree" in " ".join(build["instructions_json"])
     assert "--rejected" in " ".join(build["instructions_json"])
     assert "linear.issues.search" in build["action_refs_json"]
     assert "linear.comments.create" not in build["action_refs_json"]

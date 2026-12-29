@@ -233,6 +233,13 @@ def test_failed_proof_cannot_be_published(worktree):
     with pytest.raises(subprocess.CalledProcessError):
         verify(logs, repos, 2, proof=[sys.executable, "-c", "raise SystemExit(1)"])
     assert not (logs / "proof.json").exists()
+    assert not (logs / "proof.log").exists()
+    proof = [sys.executable, "-V"]
+    first = verify(logs, repos, 2, proof=proof)
+    (tree / "change").write_text("self-fix")
+    updated = verify(logs, repos, 2, proof=proof)
+    assert updated != first
+    assert json.loads((logs / "proof.json").read_text())["tree"] == updated
 
 
 def test_one_repair_requires_changed_proof_and_fresh_approval(worktree, approvals):
@@ -273,20 +280,43 @@ def test_one_repair_requires_changed_proof_and_fresh_approval(worktree, approval
     assert git(tree, "rev-parse", f"{commit}^{{tree}}") == repaired
 
 
-def test_failed_repair_cannot_fall_back_to_first_proof(worktree):
+def test_failed_repair_cannot_fall_back_to_first_proof(worktree, approvals):
     logs, repos, tree = worktree
     change = tree / "change"
     change.touch()
     original = verify(logs, repos, 1, proof=[sys.executable, "-V"])
     verify(logs, repos, 1, rejected=original)
     change.write_text("bad fix")
+    proof = [
+        sys.executable,
+        "-c",
+        "from pathlib import Path; text = Path('change').read_text(); "
+        "print(text); assert text == 'fixed'",
+    ]
     with pytest.raises(subprocess.CalledProcessError):
-        verify(logs, repos, 1, proof=[sys.executable, "-c", "raise SystemExit(1)"])
+        verify(logs, repos, 1, proof=proof)
     with pytest.raises(FileNotFoundError):
         verify(logs, repos, 1)
     change.write_text("")
     with pytest.raises(ValueError, match="Rejected tree"):
         verify(logs, repos, 1)
+    change.write_text("fixed")
+    assert main(["prove", TICKET, "--limit", "1", "--", *proof]) == 0
+    repaired = json.loads((logs / "proof-repair.json").read_text())["tree"]
+    assert repaired != original
+    assert json.loads((logs / "proof.json").read_text())["tree"] == original
+    assert "bad fix" in next(logs.glob("proof-repair.attempt-*.log")).read_text()
+    assert (logs / "proof-repair.log").read_text().strip() == "fixed"
+    assert main(["seal", TICKET, "--limit", "1"]) == 1
+    approvals.add(repaired)
+    assert main(["seal", TICKET, "--limit", "1"]) == 0
+    assert git(tree, "rev-parse", "HEAD^{tree}") == repaired
+
+
+@pytest.mark.parametrize("value", [None, "", "not a time", 123, "0001-01-01T00:00:00+01:00"])
+def test_handoff_rejects_invalid_timestamps(value):
+    with pytest.raises(ValueError):
+        bounded_slice._utc_timestamp(value)
 
 
 def test_cannot_raise_workflow_budget(worktree):
