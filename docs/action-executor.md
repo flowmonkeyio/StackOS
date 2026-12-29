@@ -454,6 +454,13 @@ to raw inline output unless an explicit output policy says otherwise. Call
 is not a substitute for workflow memory, approval gates, artifacts, learnings,
 experiments, or decisions.
 
+For workflow `action.execute` calls, a frozen read contract may set
+`config: {default_output_policy_json: {mode: inline}}`. This changes the
+MCP and REST fallback only when all contracts resolving to that action opt in
+and declare read risk. Explicit call, execution context and manifest output
+settings still take precedence. Request raw responses to consume nested results.
+Direct actions and workflows without this selection keep their existing defaults.
+
 On `action.run`, `action.execute`, `communication.send`, `communication.reply`
 and `communication.sendBatch`, an explicit `idempotency_key` binds a successful
 result to the parsed request and execution scope. Keep action, account, target,

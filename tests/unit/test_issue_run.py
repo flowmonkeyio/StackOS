@@ -116,13 +116,30 @@ def test_routing(checkout):
     assert resolve_repo(config, issue) == checkout.parent / "web-app"
     for description in (
         "Repo: unknown",
-        "web-app and service-a",
         "Repo: service-a, web-app",
         "Repo: service-a/other",
         "Repo: service-a\nRepo: web-app",
     ):
         with pytest.raises(ValueError):
             resolve_repo(config, dict(issue, description=description))
+
+
+def test_project_route_ignores_incidental_repository_names(checkout):
+    issue = dict(
+        ISSUE,
+        project={"name": "Service-A"},
+        title="Follow up with web-app",
+        labels={"nodes": [{"name": "web-app"}]},
+        description="web-app and service-a\nhttps://linear.app/web-app/issue/ENG-123",
+    )
+    repos = load_repos()
+    assert resolve_repo(repos, issue) == checkout
+    with pytest.raises(ValueError, match="one registered"):
+        resolve_repo(repos, dict(issue, project={"name": "unknown"}))
+    with pytest.raises(ValueError, match="one registered"):
+        resolve_repo({**repos, "SERVICE-A": checkout.parent / "web-app"}, issue)
+    with pytest.raises(ValueError, match="one registered"):
+        resolve_repo(repos, dict(issue, project=None, team=None))
 
 
 @pytest.fixture
@@ -174,6 +191,58 @@ def test_failed_proof_cannot_be_published(worktree):
     with pytest.raises(subprocess.CalledProcessError):
         verify(logs, repos, 2, proof=[sys.executable, "-c", "raise SystemExit(1)"])
     assert not (logs / "proof.json").exists()
+
+
+def test_one_repair_requires_changed_proof_and_fresh_approval(worktree):
+    logs, repos, tree = worktree
+    proof = [sys.executable, "-V"]
+    change = tree / "change"
+    change.write_text("before")
+    original = verify(logs, repos, 1, proof=proof)
+    first_log = (logs / "proof.log").read_bytes()
+    with pytest.raises(ValueError, match="Rejection"):
+        verify(logs, repos, 1, rejected="stale")
+    change.write_text("unstaged")
+    with pytest.raises(ValueError, match="Worktree changed"):
+        verify(logs, repos, 1, rejected=original)
+    assert git(tree, "write-tree") == original
+    change.write_text("before")
+    assert main(["repair", TICKET, "--limit", "1", "--rejected", original]) == 0
+    with pytest.raises(FileExistsError):
+        verify(logs, repos, 1, rejected=original)
+    with pytest.raises(ValueError, match="Rejected tree"):
+        verify(logs, repos, 1, approved=original)
+    with pytest.raises(ValueError, match="Rejected tree"):
+        verify(logs, repos, 1, proof=proof)
+
+    change.write_text("fixed")
+    repaired = verify(logs, repos, 1, proof=proof)
+    assert repaired != original
+    assert (logs / "proof.log").read_bytes() == first_log
+    assert json.loads((logs / "proof.json").read_text())["tree"] == original
+    assert json.loads((logs / "proof-repair.json").read_text())["tree"] == repaired
+    with pytest.raises(ValueError, match="independent review"):
+        verify(logs, repos, 1, approved=original)
+    with pytest.raises(FileExistsError):
+        verify(logs, repos, 1, proof=proof)
+    commit = verify(logs, repos, 1, approved=repaired)
+    assert git(tree, "rev-parse", f"{commit}^{{tree}}") == repaired
+
+
+def test_failed_repair_cannot_fall_back_to_first_proof(worktree):
+    logs, repos, tree = worktree
+    change = tree / "change"
+    change.touch()
+    original = verify(logs, repos, 1, proof=[sys.executable, "-V"])
+    verify(logs, repos, 1, rejected=original)
+    change.write_text("bad fix")
+    with pytest.raises(subprocess.CalledProcessError):
+        verify(logs, repos, 1, proof=[sys.executable, "-c", "raise SystemExit(1)"])
+    with pytest.raises(FileNotFoundError):
+        verify(logs, repos, 1, approved=git(tree, "write-tree"))
+    change.write_text("")
+    with pytest.raises(ValueError, match="Rejected tree"):
+        verify(logs, repos, 1, approved=original)
 
 
 def test_cannot_raise_workflow_budget(worktree):

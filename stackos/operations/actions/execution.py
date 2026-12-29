@@ -147,7 +147,8 @@ async def action_execute(
         context_ref=inp.context_ref,
         provider_context_json=inp.provider_context_json,
         output_policy_json=inp.output_policy_json,
-        default_external_file_output=_default_external_file_output(ctx),
+        default_external_file_output=_default_external_file_output(ctx)
+        and not _prefers_inline_read(plan.grant_snapshot_json, action_ref),
         allow_transient_response=_raw_action_response_requested(inp.response_mode, ctx),
         derived_workflow_idempotency=inp.idempotency_key is None,
         credential_ref=inp.credential_ref,
@@ -169,6 +170,30 @@ async def action_execute(
         data=env.data,
         run_id=env.run_id,
         project_id=env.project_id,
+    )
+
+
+def _prefers_inline_read(grants: dict[str, Any] | None, action_ref: str | None) -> bool:
+    """Change only the transport fallback, below explicit, context and manifest policies."""
+    if not grants or not action_ref:
+        return False
+    keys = {
+        item["key"]
+        for item in grants.get("resolved_action_contracts") or []
+        if isinstance(item, dict)
+        and isinstance(item.get("key"), str)
+        and item.get("action_ref") == action_ref
+    }
+    contracts = [
+        item
+        for item in grants.get("action_contracts") or []
+        if isinstance(item, dict) and item.get("key") in keys
+    ]
+    return bool(contracts) and all(
+        item.get("risk_level") == "read"
+        and isinstance(config := item.get("config_json"), dict)
+        and config.get("default_output_policy_json") == {"mode": "inline"}
+        for item in contracts
     )
 
 

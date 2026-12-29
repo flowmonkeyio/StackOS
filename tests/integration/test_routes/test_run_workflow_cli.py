@@ -23,7 +23,8 @@ from tests.integration.test_repositories.test_task_delivery import (
 WORKFLOW = "engineering.bounded-slice"
 
 
-def test_run_workflow(client, auth_token, tmp_path, monkeypatch, settings, httpx_mock):
+@pytest.mark.parametrize("repair", [False, True], ids=["blocked-build", "review-repair"])
+def test_run_workflow(client, auth_token, tmp_path, monkeypatch, settings, httpx_mock, repair):
     root = tmp_path / "workspace-demo"
     root.mkdir()
     git(root, "init")
@@ -64,18 +65,16 @@ def test_run_workflow(client, auth_token, tmp_path, monkeypatch, settings, httpx
     project = results["workspace.bootstrap"]["data"]["project_id"]
     mcp = MCPClient(client, auth_token)
     credential = _seed_linear_credential(settings=settings, project_id=project)
-    httpx_mock.add_response(
-        method="POST",
-        url="https://api.linear.app/graphql",
-        json={
-            "data": {
-                "searchIssues": {
-                    "nodes": [{"id": "issue-1", "identifier": "ENG-123", "title": "Small task"}],
-                    "pageInfo": {"hasNextPage": False, "endCursor": None},
-                }
-            }
-        },
-    )
+    search = {
+        "nodes": [{"id": "issue-1", "identifier": "ENG-123", "title": "Small task"}],
+        "pageInfo": {"hasNextPage": False, "endCursor": None},
+    }
+    for _ in range(2):
+        httpx_mock.add_response(
+            method="POST",
+            url="https://api.linear.app/graphql",
+            json={"data": {"searchIssues": search}},
+        )
     httpx_mock.add_response(
         method="POST",
         url="https://api.linear.app/graphql",
@@ -123,7 +122,15 @@ def test_run_workflow(client, auth_token, tmp_path, monkeypatch, settings, httpx
     def execute(*args, **kwargs):
         packet = json.loads(args[3])
         phases.append(packet["phase"])
-        if len(phases) == 1:
+        ticket = packet["brief"]["ticket"]
+        key = ticket["key"]
+        step = key.rsplit("-", 1)[-1]
+        thread = f"session-{step}"
+        status = "success"
+        if repair and step != "handoff" and len(phases) > 2:
+            assert kwargs["resume_thread_id"] == thread
+            assert ticket["context_json"]["review_repair"]["tree"] == "first"
+        if step == "build" and len(phases) == 1:
             response = mcp.call_tool_structured(
                 "action.execute",
                 {
@@ -132,7 +139,6 @@ def test_run_workflow(client, auth_token, tmp_path, monkeypatch, settings, httpx
                     "input_json": {"term": "ENG-123"},
                     "credential_ref": credential,
                     "run_token": results["runPlan.start"]["data"]["run_token"],
-                    "output_policy_json": {"mode": "inline"},
                     "response_mode": "raw",
                 },
             )
@@ -140,6 +146,23 @@ def test_run_workflow(client, auth_token, tmp_path, monkeypatch, settings, httpx
             assert found["identifier"] == "ENG-123"
             assert found["issue_ref"].startswith("provider-object:")
             outputs[0]["candidate"]["issue_ref"] = found["issue_ref"]
+            explicit = mcp.call_tool_structured(
+                "action.execute",
+                {
+                    "project_id": project,
+                    "action_ref": "linear.issues.search",
+                    "input_json": {"term": "Small task"},
+                    "credential_ref": credential,
+                    "run_token": results["runPlan.start"]["data"]["run_token"],
+                    "output_policy_json": {"mode": "always_file"},
+                    "response_mode": "raw",
+                },
+            )
+            assert explicit["data"]["output_json"]["output_mode"] == "file"
+            if repair:
+                outputs[0]["candidate"].update(status="proved", tree="first", evidence="proof")
+        elif step == "build":
+            outputs[0]["candidate"].update(tree="corrected", evidence="proof-repair")
         else:
             comment = {
                 "project_id": project,
@@ -153,18 +176,52 @@ def test_run_workflow(client, auth_token, tmp_path, monkeypatch, settings, httpx
                 "output_policy_json": {"mode": "inline"},
                 "response_mode": "raw",
             }
-            if len(phases) == 2:
+            if step == "review":
                 denied = mcp.call_tool_error("action.execute", comment)
                 assert denied["data"]["tool"] == "action.execute"
+                if repair and len(phases) == 2:
+                    plan_id = calls["runPlan.start"]["run_plan_id"]
+                    failure = {"verdict": "BLOCK", "tree": "first", "evidence": "lost warning"}
+                    outputs[1]["assessment"] = failure
+                    for target in ("build", "review"):
+                        mcp.call_tool_structured(
+                            "tracker.updateTicket",
+                            {
+                                "project_id": project,
+                                "ticket_key": f"workflow-{plan_id}-{target}",
+                                "patch_json": {"context_json": {"review_repair": failure}},
+                            },
+                        )
+                    mcp.call_tool_structured(
+                        "tracker.reopen",
+                        {
+                            "project_id": project,
+                            "run_plan_id": plan_id,
+                            "step_id": "build",
+                            "reason": "Restore lost warning",
+                        },
+                    )
+                    status = "repair"
+                elif repair:
+                    outputs[1]["assessment"] = {
+                        "verdict": "PASS",
+                        "tree": "corrected",
+                        "evidence": "verified",
+                    }
             else:
+                if repair:
+                    assert outputs[1]["assessment"]["verdict"] == "PASS"
+                    url = "https://github.com/example/project/pull/42"
+                    outputs[2]["receipt"].update(outcome="published", pr_url=url)
+                    comment["input_json"]["body"] = url
                 sent = mcp.call_tool_structured("action.execute", comment)
                 created = sent["data"]["output_json"]["data"]["commentCreate"]
                 assert created["success"]
                 outputs[2]["receipt"]["comment_ref"] = created["comment"]["comment_ref"]
         return AgentRunResult(
             0,
-            thread_id=f"session-{len(phases)}",
-            result=generic_result(outputs=outputs[len(phases) - 1]),
+            thread_id=thread,
+            result=generic_result(status, outputs[["build", "review", "handoff"].index(step)]),
         )
 
     monkeypatch.setattr(task_delivery, "run_agent", execute)
@@ -183,12 +240,14 @@ def test_run_workflow(client, auth_token, tmp_path, monkeypatch, settings, httpx
     assert calls["runPlan.create"]["inputs_json"] == {"goal": "ENG-123"}
     assert results["runPlan.start"]["data"]["run_token"] not in result.output
     assert len(result.output.splitlines()) <= 5
-    assert done.wait(12)
-    assert phases == ["delivery", "review", "delivery"]
-    assert len(httpx_mock.get_requests()) == 2
+    assert done.wait(25)
+    assert phases == ["delivery", "review"] * (2 if repair else 1) + ["delivery"]
+    assert len(httpx_mock.get_requests()) == 3
     assert results["tracker.startDelivery"]["data"]["status"] == "queued"
     steps = results["runPlan.create"]["data"]["steps"]
     build, review, handoff = steps
+    assert "tracker.reopen" in " ".join(review["instructions_json"])
+    assert "--rejected" in " ".join(build["instructions_json"])
     assert "linear.issues.search" in build["action_refs_json"]
     assert "linear.comments.create" not in build["action_refs_json"]
     assert not review["action_refs_json"]

@@ -82,21 +82,13 @@ def resolve_repo(repos: dict[str, Path], issue: dict[str, Any]) -> Path:
         explicit = {value.strip(" \t\r*`").casefold() for value in declarations}
         if len(explicit) != 1:
             raise ValueError("Multiple repositories requested")
-        matches = [k for k in repos if k.casefold() in explicit]
+        name = explicit.pop()
     else:
-        text = "\n".join(
-            [
-                (issue.get("project") or {}).get("name", ""),
-                issue["title"],
-                description,
-                *(node["name"] for node in issue.get("labels", {}).get("nodes", [])),
-            ]
-        )
-        matches = [k for k in repos if re.search(rf"(?<!\w){re.escape(k)}(?!\w)", text, re.I)]
-        if not matches:
-            matches = [
-                k for k in repos if k.casefold() == issue.get("team", {}).get("name", "").casefold()
-            ]
+        # Linear URLs contain the workspace slug. Prose and links cannot select
+        # a checkout, and a team can own several different projects.
+        owner = issue.get("project") or issue.get("team") or {}
+        name = (owner.get("name") or "").strip().casefold()
+    matches = [k for k in repos if k.casefold() == name]
     if len(matches) != 1:
         raise ValueError("Specify one registered repository")
     path = repos[matches[0]].resolve(strict=True)
@@ -151,7 +143,7 @@ def prepare(logs: Path, repos: dict[str, Path], issue: dict[str, Any], base: str
     return tree
 
 
-def candidate(tree: Path, logs: Path, base: str, limit: int) -> str:
+def candidate(tree: Path, logs: Path, base: str, limit: int, *, stage: bool = True) -> str:
     if not 1 <= limit <= 5:
         raise ValueError("Invalid bounded-slice file budget")
     if (
@@ -159,7 +151,12 @@ def candidate(tree: Path, logs: Path, base: str, limit: int) -> str:
         or git(tree, logs, "branch", "--show-current") != f"stackos/{logs.name}"
     ):
         raise ValueError("Unexpected commit or branch")
-    git(tree, logs, "add", "-A")
+    if stage:
+        git(tree, logs, "add", "-A")
+    elif git(tree, logs, "diff", "--name-only") or git(
+        tree, logs, "ls-files", "--others", "--exclude-standard"
+    ):
+        raise ValueError("Worktree changed since review")
     snapshot = git(tree, logs, "write-tree")
     paths = git(tree, logs, "diff", "--name-only", "--no-renames", "-z", base, snapshot)
     if not 1 <= paths.count("\0") <= limit:
@@ -175,6 +172,7 @@ def verify(
     *,
     proof: list[str] | None = None,
     approved: str | None = None,
+    rejected: str | None = None,
 ) -> str:
     checkout = json.loads((logs / "checkout.json").read_text())
     repo, base = Path(checkout["repo"]), checkout["base"]
@@ -183,10 +181,29 @@ def verify(
     tree = repo / ".worktrees" / logs.name
     if tree.resolve(strict=True) != tree or not (tree / ".git").is_file():
         raise ValueError("Invalid worktree")
-    snapshot = candidate(tree, logs, base, limit)
-    receipt = logs / "proof.json"
+    snapshot = candidate(tree, logs, base, limit, stage=rejected is None)
+    original = logs / "proof.json"
+    rejection = logs / "rejected.json"
+    if rejected is not None:
+        prior = json.loads(original.read_text())
+        if rejected != snapshot or prior != {"tree": rejected, "base": base}:
+            raise ValueError("Rejection does not match the proved tree")
+        # One repair per issue checkout. Never overwrite the original evidence.
+        with rejection.open("x") as marker:
+            json.dump(prior, marker)
+        return snapshot
+
+    stem = "proof"
+    if rejection.exists():
+        previous = json.loads(rejection.read_text())
+        if previous != json.loads(original.read_text()) or previous["base"] != base:
+            raise ValueError("Inconsistent repair evidence")
+        if snapshot == previous["tree"]:
+            raise ValueError("Rejected tree cannot be proved or published")
+        stem = "proof-repair"
+    receipt = logs / f"{stem}.json"
     if proof:
-        with (logs / "proof.log").open("xb") as output:
+        with (logs / f"{stem}.log").open("xb") as output:
             subprocess.run(
                 proof,
                 cwd=tree,
@@ -198,7 +215,8 @@ def verify(
             )
         if candidate(tree, logs, base, limit) != snapshot:
             raise ValueError("Proof changed the candidate")
-        receipt.write_text(json.dumps({"tree": snapshot, "base": base}))
+        with receipt.open("x") as saved:
+            json.dump({"tree": snapshot, "base": base}, saved)
         return snapshot
 
     if approved != snapshot or json.loads(receipt.read_text()) != {"tree": snapshot, "base": base}:
@@ -214,11 +232,14 @@ def verify(
 
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("operation", choices=["check", "prepare", "prove", "seal", "summary"])
+    parser.add_argument(
+        "operation", choices=["check", "prepare", "repair", "prove", "seal", "summary"]
+    )
     parser.add_argument("issue", type=str.upper)
     parser.add_argument("--base")
     parser.add_argument("--limit", type=int)
     parser.add_argument("--approved")
+    parser.add_argument("--rejected")
     parser.add_argument("--url")
     split = argv.index("--") if "--" in argv else len(argv)
     options, proof = argv[:split], argv[split + 1 :]
@@ -237,6 +258,8 @@ def main(argv: list[str]) -> int:
             return 0
         if args.operation == "prepare" and args.base:
             print(prepare(logs, repos, json.load(sys.stdin), args.base))
+        elif args.operation == "repair" and args.limit and args.rejected:
+            print(verify(logs, repos, args.limit, rejected=args.rejected))
         elif args.operation == "prove" and args.limit and proof:
             print(verify(logs, repos, args.limit, proof=proof))
         elif args.operation == "seal" and args.limit and args.approved:

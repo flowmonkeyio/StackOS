@@ -1059,12 +1059,34 @@ agent environment, then `~/.config/stackos/repos.yaml`, then an untracked
 For example, `service-a: ~/projects/service-a` maps one name. Relative paths
 resolve from the configuration file. Only map authorized repositories.
 
+Use a standalone `Repo: service-a` line in the issue to select one registered
+name explicitly. Otherwise the helper matches the Linear project name exactly,
+ignoring case. For an issue without a project it uses the team name. Register
+the project name in the mapping or add the explicit line if the two names differ.
+Unknown, conflicting or ambiguous selections stop before checkout. Mentions
+in prose, labels and links cannot choose a repository.
+
+This workflow requests inline Linear reads for agents without access to daemon
+output files. Use `response_mode=raw` for the full sanitized result, filter it
+before display, and respect any explicit output policy. On interrupted calls,
+inspect the existing receipt before retrying.
+
 The first step checks the mappings before contacting Linear. Project workflow
 defaults can select the base branch, lower the five-file limit and name the
 working state, review state and owner label. Inspect the private proof and
 Git logs under `.stackos/runs/<issue>/` before recovering a stopped attempt.
 The host needs filesystem permission for the worktree. The owner reviews
 and merges the resulting pull request.
+
+On a repairable rejection the reviewer saves the rejected tree and findings
+on both tickets and reopens the build once. The builder runs
+`repair GOAL --limit MAX_FILES --rejected TREE` before editing the existing
+checkout. The helper compares the working files and index against the
+original proof and records the rejection. Run `prove` again for the changed
+tree. The first proof stays intact and the new files use the `proof-repair`
+prefix. Publication requires independent approval of that exact new tree.
+An exhausted repair, a blocked build or a defect outside scope goes to the
+owner. Uncertain effects require reconciliation before continuing.
 
 ### Call individual operations
 
