@@ -703,7 +703,8 @@ export function useAccountCredentials(attachProjectId: ComputedRef<number | null
         setProviderMessage(provider.key, 'danger', 'The provider returned an invalid setup URL.')
         return null
       }
-      closeAccount()
+      // Closing the drawer calls history.go(-1) and can cancel the same-tab
+      // OAuth redirect. Let navigation dismiss the drawer instead.
       return safeUrl
     } catch (err) {
       setProviderMessage(provider.key, 'danger', formatApiError(err, 'failed to start auth flow'))

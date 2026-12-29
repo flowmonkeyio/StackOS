@@ -140,6 +140,8 @@ describe('Account drawers', () => {
   it.each(['accounts', 'project-connections'])('retains one saved OAuth Account through failed authorization and retries from %s', async surface => {
     const project = surface === 'project-connections'
     let saved = false
+    let consentAvailable = false
+    const consent = 'https://consent.example.test/authorize'
     const mail = authConnection({
       revokedAt: null, credentialRef: 'cred_mail', providerKey: 'mail', authMethodKey: 'oauth2',
       authType: 'oauth2', label: 'Office mail', status: 'expired', setupRequired: true,
@@ -151,7 +153,10 @@ describe('Account drawers', () => {
         saved = true
         return json({ data: mail })
       }
-      if (url === accountsUrl + '/mail/start') return json({ detail: 'Consent unavailable' }, 503)
+      if (url === accountsUrl + '/mail/start') {
+        if (!consentAvailable) return json({ detail: 'Consent unavailable' }, 503)
+        return json({ data: { credential_ref: mail.credential_ref, authorization_url: consent } })
+      }
     })
     await open(project ? '/projects/1/connections' : '/accounts')
     await findButton(project ? 'Add connection' : 'Add Account', page()).trigger('click')
@@ -167,10 +172,16 @@ describe('Account drawers', () => {
     expect(keys.every(field => !field.element.value)).toBe(true)
     await findButton('Reconnect').trigger('click')
     await flushPromises()
-    expect(requests.filter(url => url === accountsUrl + '/mail')).toHaveLength(1)
-    expect(requests.filter(url => url === accountsUrl + '/mail/start')).toHaveLength(2)
-    expect(requests).not.toContain(accountsUrl + '/cred_mail')
     expect(navigate).not.toHaveBeenCalled()
+    consentAvailable = true
+    await findButton('Reconnect').trigger('click')
+    await flushPromises()
+    expect(requests.filter(url => url === accountsUrl + '/mail')).toHaveLength(1)
+    expect(requests.filter(url => url === accountsUrl + '/mail/start')).toHaveLength(3)
+    expect(requests).not.toContain(accountsUrl + '/cred_mail')
+    expect(navigate).toHaveBeenCalledExactlyOnceWith(consent, '_self', 'noopener,noreferrer')
+    // Dismissing the drawer before the navigation commits would trigger Back.
+    expect(drawer().text()).toContain('Reconnect')
     for (const [url, init] of vi.mocked(fetch).mock.calls) {
       if (String(url).endsWith('/start')) {
         expect(init?.body).not.toContain('synthetic-key')
