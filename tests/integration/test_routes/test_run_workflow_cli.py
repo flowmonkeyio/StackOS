@@ -1,0 +1,251 @@
+"""Run the CLI through isolated daemon operations without a live account or host."""
+
+import json
+from threading import Event
+
+import pytest
+from apscheduler.events import EVENT_JOB_EXECUTED
+from typer.testing import CliRunner
+
+from stackos import task_delivery
+from stackos.cli import app, operation_commands
+from stackos.host_mcp.result import AgentRunResult
+from tests.helpers.native_task_routes import native_route_defaults  # noqa: F401
+from tests.integration.test_mcp.conftest import MCPClient
+from tests.integration.test_mcp.test_mcp_linear_actions import _seed_linear_credential
+from tests.integration.test_repositories.test_task_delivery import (
+    commit,
+    generic_result,
+    git,
+    native_source_fixtures,  # noqa: F401
+)
+
+WORKFLOW = "engineering.bounded-slice"
+
+
+def test_run_workflow(client, auth_token, tmp_path, monkeypatch, settings, httpx_mock):
+    root = tmp_path / "workspace-demo"
+    root.mkdir()
+    git(root, "init")
+    git(root, "config", "user.name", "Test")
+    git(root, "config", "user.email", "test@example.org")
+    commit(root, "base")
+    monkeypatch.chdir(root)
+    monkeypatch.setenv("STACKOS_WORKFLOW", WORKFLOW)
+    calls = {}
+    results = {}
+
+    def request(method, path, *, body, quiet_errors):
+        name = path.split("/")[-2]
+        assert quiet_errors
+        calls[name] = body["arguments"]
+        response = client.post(
+            path,
+            json=body,
+            headers={
+                "Authorization": f"Bearer {auth_token}",
+                "X-StackOS-Client-Surface": "cli",
+            },
+        )
+        if response.status_code != 200:
+            pytest.fail(f"{name} failed: {response.text[:460]}")
+        payload = response.json()
+        results[name] = payload
+        if name == "runPlan.validate" and not payload.get("valid"):
+            pytest.fail(str(payload.get("errors", list(payload)))[:420])
+        return payload
+
+    request(
+        "POST",
+        "/api/v1/operations/workspace.bootstrap/call",
+        body={"arguments": {"cwd": str(root)}},
+        quiet_errors=True,
+    )
+    project = results["workspace.bootstrap"]["data"]["project_id"]
+    mcp = MCPClient(client, auth_token)
+    credential = _seed_linear_credential(settings=settings, project_id=project)
+    httpx_mock.add_response(
+        method="POST",
+        url="https://api.linear.app/graphql",
+        json={
+            "data": {
+                "searchIssues": {
+                    "nodes": [{"id": "issue-1", "identifier": "ENG-123", "title": "Small task"}],
+                    "pageInfo": {"hasNextPage": False, "endCursor": None},
+                }
+            }
+        },
+    )
+    httpx_mock.add_response(
+        method="POST",
+        url="https://api.linear.app/graphql",
+        json={
+            "data": {
+                "commentCreate": {
+                    "success": True,
+                    "comment": {
+                        "id": "comment-1",
+                        "issue": {"id": "issue-1", "identifier": "ENG-123"},
+                    },
+                }
+            }
+        },
+    )
+    setup = client.post(
+        "/api/v1/operations/tracker.configureDelivery/call",
+        json={
+            "arguments": {
+                "project_id": project,
+                "delivery": {
+                    "delivery_agent": {"name": "builder", "instructions": "Build and publish."},
+                    "review_agent": {"name": "reviewer", "instructions": "Review independently."},
+                },
+            }
+        },
+        headers={"Authorization": f"Bearer {auth_token}"},
+    )
+    assert setup.status_code == 200
+    done = Event()
+    phases = []
+    outputs = [
+        {
+            "candidate": {
+                "issue_ref": "reference",
+                "status": "blocked",
+                "brief": "Small task",
+                "evidence": "Failed proof",
+            }
+        },
+        {"assessment": {"verdict": "BLOCK", "evidence": "No proof"}},
+        {"receipt": {"outcome": "blocked", "comment_ref": "reference"}},
+    ]
+
+    def execute(*args, **kwargs):
+        packet = json.loads(args[3])
+        phases.append(packet["phase"])
+        if len(phases) == 1:
+            response = mcp.call_tool_structured(
+                "action.execute",
+                {
+                    "project_id": project,
+                    "action_ref": "linear.issues.search",
+                    "input_json": {"term": "ENG-123"},
+                    "credential_ref": credential,
+                    "run_token": results["runPlan.start"]["data"]["run_token"],
+                    "output_policy_json": {"mode": "inline"},
+                    "response_mode": "raw",
+                },
+            )
+            found = response["data"]["output_json"]["data"]["searchIssues"]["nodes"][0]
+            assert found["identifier"] == "ENG-123"
+            assert found["issue_ref"].startswith("provider-object:")
+            outputs[0]["candidate"]["issue_ref"] = found["issue_ref"]
+        else:
+            comment = {
+                "project_id": project,
+                "action_ref": "linear.comments.create",
+                "input_json": {
+                    "issue_ref": outputs[0]["candidate"]["issue_ref"],
+                    "body": "The change needs owner attention.",
+                },
+                "credential_ref": credential,
+                "run_token": results["runPlan.start"]["data"]["run_token"],
+                "output_policy_json": {"mode": "inline"},
+                "response_mode": "raw",
+            }
+            if len(phases) == 2:
+                denied = mcp.call_tool_error("action.execute", comment)
+                assert denied["data"]["tool"] == "action.execute"
+            else:
+                sent = mcp.call_tool_structured("action.execute", comment)
+                created = sent["data"]["output_json"]["data"]["commentCreate"]
+                assert created["success"]
+                outputs[2]["receipt"]["comment_ref"] = created["comment"]["comment_ref"]
+        return AgentRunResult(
+            0,
+            thread_id=f"session-{len(phases)}",
+            result=generic_result(outputs=outputs[len(phases) - 1]),
+        )
+
+    monkeypatch.setattr(task_delivery, "run_agent", execute)
+    client.app.state.scheduler.add_listener(
+        lambda event: done.set() if event.job_id.startswith("task-delivery:") else None,
+        EVENT_JOB_EXECUTED,
+    )
+    monkeypatch.setattr(operation_commands, "_api_request", request)
+    result = CliRunner().invoke(app, ["run", "ENG-123"], catch_exceptions=False)
+    assert result.exit_code == 0, (result.output, list(calls))
+    handoff = calls["tracker.startDelivery"]
+    assert handoff["task_key"] == f"workflow-{handoff['run_plan_id']}"
+    assert handoff["step_id"] == "build"
+    assert handoff["project_dir"] == str(root)
+    assert "run_token" not in handoff
+    assert calls["runPlan.create"]["inputs_json"] == {"goal": "ENG-123"}
+    assert results["runPlan.start"]["data"]["run_token"] not in result.output
+    assert len(result.output.splitlines()) <= 5
+    assert done.wait(12)
+    assert phases == ["delivery", "review", "delivery"]
+    assert len(httpx_mock.get_requests()) == 2
+    assert results["tracker.startDelivery"]["data"]["status"] == "queued"
+    steps = results["runPlan.create"]["data"]["steps"]
+    build, review, handoff = steps
+    assert "linear.issues.search" in build["action_refs_json"]
+    assert "linear.comments.create" not in build["action_refs_json"]
+    assert not review["action_refs_json"]
+    assert "linear.comments.create" in handoff["action_refs_json"]
+    response = client.post(
+        "/api/v1/operations/runPlan.get/call",
+        json={
+            "arguments": {
+                "project_id": project,
+                "run_plan_id": calls["runPlan.start"]["run_plan_id"],
+                "response_mode": "raw",
+            }
+        },
+        headers={"Authorization": f"Bearer {auth_token}"},
+    )
+    assert response.json()["status"] == "completed"
+
+
+@pytest.mark.parametrize("stop", ["workspace.resolve", "runPlan.validate", "tracker.startDelivery"])
+def test_run_stops_at_failed_boundary(tmp_path, monkeypatch, stop):
+    monkeypatch.chdir(tmp_path)
+    names = []
+    replies = {
+        "workspace.resolve": {
+            "project_id": 1,
+            "binding": {"last_known_root": str(tmp_path), "project_id": 1},
+        },
+        "runPlan.validate": {"valid": True},
+        "runPlan.create": {"data": {"id": 13}},
+        "runPlan.start": {"data": {"run_token": "secret-token"}},
+        "runPlan.claimStep": {"data": {"step_id": "prepare"}},
+        "tracker.startDelivery": {"data": {"status": "queued"}},
+        "runPlan.abort": {"data": {"status": "aborted"}},
+    }
+
+    def call(name, args, *, quiet_errors):
+        names.append(name)
+        if name == "runPlan.validate":
+            assert args["inputs_json"] == {"topic": "research"}
+            assert args["enforce_required_inputs"] is True
+        if name == stop:
+            if name == "workspace.resolve":
+                return {"needs_connect": True}
+            if name == "runPlan.validate":
+                return {"valid": False}
+            raise operation_commands.DaemonAPIError(403, "raw secret-token")
+        return replies[name]
+
+    monkeypatch.setattr(operation_commands, "_operation_call", call)
+    result = CliRunner().invoke(
+        app, ["run", "research", "--workflow", "example.topic", "--input-key", "topic"]
+    )
+    assert result.exit_code == 1
+    expected = list(replies)[: list(replies).index(stop) + 1]
+    if stop == "tracker.startDelivery":
+        expected.append("runPlan.abort")
+    assert names == expected
+    assert "secret-token" not in result.output
+    if stop == "tracker.startDelivery":
+        assert "13" in result.output

@@ -9,10 +9,15 @@ import sys
 from pathlib import Path
 
 import pytest
-from typer.testing import CliRunner
 
-from stackos.cli import app
-from stackos.cli.issue_run import load_repos, resolve_repo, summary
+from plugins.engineering.scripts.bounded_slice import (
+    load_repos,
+    main,
+    prepare,
+    resolve_repo,
+    summary,
+    verify,
+)
 
 LINK = "https://github.com/example/project/pull/42"
 TICKET = "ENG-123"
@@ -21,16 +26,7 @@ ISSUE = {
     "identifier": TICKET,
     "title": "Fix the form",
     "description": "Repo: service-a\nDo not print deadbeef or raw logs",
-    "team": {
-        "name": "web-app",
-        "id": "team",
-        "states": {
-            "nodes": [
-                {"name": "In Progress", "id": "working"},
-                {"name": "In Review", "id": "review"},
-            ]
-        },
-    },
+    "team": {"name": "web-app"},
     "project": None,
     "labels": {"nodes": []},
 }
@@ -86,7 +82,7 @@ def test_config_precedence_and_relative_paths(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("case", ["missing", "tracked", "invalid", "empty", "missing-override"])
-def test_config_error_before_linear_or_logs(tmp_path, monkeypatch, httpx_mock, case):
+def test_config_error_before_linear_or_logs(tmp_path, monkeypatch, capsys, case):
     monkeypatch.setenv("LINEAR_API_KEY", "secret-key")
     config = tmp_path / "repos.yaml"
     if case == "tracked":
@@ -100,13 +96,12 @@ def test_config_error_before_linear_or_logs(tmp_path, monkeypatch, httpx_mock, c
     elif case == "missing-override":
         config.write_text("service-a: checkout\n")
         monkeypatch.setenv("STACKOS_REPOS_FILE", str(tmp_path / "missing.yaml"))
-    result = CliRunner().invoke(app, ["run", TICKET], catch_exceptions=False)
-    assert result.exit_code == 1
-    assert "STACKOS_REPOS_FILE" in result.output
-    assert "~/.config/stackos/repos.yaml" in result.output
-    assert "untracked repos.yaml" in result.output
-    assert len(result.output.splitlines()) <= 5
-    assert not httpx_mock.get_requests()
+    assert main(["check", TICKET]) == 1
+    message = capsys.readouterr().err
+    assert "STACKOS_REPOS_FILE" in message
+    assert "~/.config/stackos/repos.yaml" in message
+    assert "untracked repos.yaml" in message
+    assert len(message.splitlines()) <= 5
     assert not (tmp_path / ".stackos").exists()
 
 
@@ -131,171 +126,82 @@ def test_routing(checkout):
 
 
 @pytest.fixture
-def services(tmp_path, monkeypatch, httpx_mock):
+def worktree(checkout):
+    logs = Path.cwd() / ".stackos" / "runs" / TICKET
+    repos = load_repos()
+    tree = prepare(logs, repos, ISSUE, "main")
+    return logs, repos, tree
+
+
+def test_proof_and_review(checkout, worktree, monkeypatch):
+    logs, repos, tree = worktree
     monkeypatch.setenv("LINEAR_API_KEY", "secret-key")
-    monkeypatch.setenv("GH_REPO", "unrelated/checkout")
-    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setenv("CI", "false")
-
-    def executable(name, code):
-        target = tmp_path / name
-        target.write_text(
-            f"#!{sys.executable}\n"
-            "import os, sys, pathlib\n"
-            "assert os.environ['CI'] == 'true'\n"
-            "assert 'LINEAR_API_KEY' not in os.environ\n"
-            "print('raw logs deadbeef', file=sys.stderr)\n" + code
-        )
-        target.chmod(0o700)
-        return str(target)
-
-    monkeypatch.setenv(
-        "STACKOS_CODEX_BIN",
-        executable(
-            "builder",
-            """
-assert 'Fix the form' in sys.stdin.read()
-assert pathlib.Path('DECISIONS.md').read_text().startswith('Keep')
-for i in range(int(os.getenv('FILES', '1'))):
-    pathlib.Path(f'change{i}').write_text('fixed')
-print(os.getenv('PROOF', 'PROOF PASSED'))
-""",
-        ),
-    )
-    monkeypatch.setenv(
-        "STACKOS_GEMINI_BIN",
-        executable(
-            "reviewer",
-            """
-assert 'plan' in sys.argv
-brief = sys.stdin.read()
-assert '+fixed' in brief and 'Keep the form accessible' in brief
-assert not pathlib.Path('change0').exists()
-print(os.getenv('VERDICT', 'PASS'))
-""",
-        ),
-    )
-    executable(
-        "gh",
-        f"""
-assert sys.argv[1:3] == ['pr', 'create']
-assert 'GH_REPO' not in os.environ
-assert sys.argv[sys.argv.index('--base') + 1] == 'main'
-print('{LINK}')
-""",
-    )
-
-    def respond(field, content):
-        httpx_mock.add_response(
-            url="https://api.linear.app/graphql",
-            method="POST",
-            match_headers={"Authorization": "secret-key"},
-            json={"data": {field: content}},
-        )
-
-    httpx_mock.add_response(
-        json={
-            "data": {
-                "issue": ISSUE,
-                "issueLabels": {
-                    "nodes": [
-                        {"id": "wrong", "team": {"id": "another"}},
-                        {"id": "owner", "team": None},
-                    ]
-                },
-            }
-        }
-    )
-    respond("issueUpdate", {"success": True})
-    return respond
-
-
-def run_ticket(httpx_mock, success):
-    result = CliRunner().invoke(app, ["run", TICKET.lower()], catch_exceptions=False)
-    assert result.exit_code == (0 if success else 1), result.output
-    assert 1 <= len(result.output.splitlines()) <= 5
-    assert all(word not in result.output for word in ("deadbeef", "raw logs", "secret-key", "#"))
-    requests = [json.loads(request.content) for request in httpx_mock.get_requests()]
-    assert len(requests) == 4
-    assert requests[0]["variables"] == {"id": TICKET}
-    assert requests[1]["variables"] == {"id": "issue-id", "state": "working"}
-    assert "commentCreate" in requests[-1]["query"]
-    assert requests[-1]["variables"]["body"] == result.output.strip()
-    return requests[2], result.output
-
-
-def test_publish_reviewed_tree(checkout, services, httpx_mock):
-    git(checkout, "config", "remote.origin.fetch", "+refs/heads/local:refs/remotes/origin/local")
-    git(checkout, "branch", "-rd", "origin/main")
-    services("issueUpdate", {"success": True})
-    services("commentCreate", {"success": True})
-    update, output = run_ticket(httpx_mock, True)
-    assert update["variables"]["state"] == "review"
-    assert LINK in output
+    assert (tree / "DECISIONS.md").read_text().startswith("Keep")
+    (tree / "change").write_text("fixed")
+    proof = [
+        sys.executable,
+        "-c",
+        "import os; assert os.environ['CI']=='true'; "
+        "assert 'LINEAR_API_KEY' not in os.environ; print('full logs')",
+    ]
+    snapshot = verify(logs, repos, 1, proof=proof)
+    assert "full logs" in (logs / "proof.log").read_text()
+    assert json.loads((logs / "proof.json").read_text())["tree"] == snapshot
+    with pytest.raises(ValueError):
+        verify(logs, repos, 1, approved="other")
+    commit = verify(logs, repos, 1, approved=snapshot)
+    assert git(tree, "rev-parse", f"{commit}^") == git(checkout, "rev-parse", "origin/main")
+    assert git(tree, "show", f"{commit}:change") == "fixed"
     assert (checkout / "DECISIONS.md").read_text() == "Unrelated local edit"
     assert git(checkout, "branch", "--show-current") == "local"
-    tree = checkout / ".worktrees" / TICKET
-    assert git(tree, "rev-parse", "HEAD^") == git(checkout, "rev-parse", "origin/main")
-    assert git(checkout.parent / "origin.git", "show", f"stackos/{TICKET}:change0") == "fixed"
-    logs = Path(".stackos/runs") / TICKET
-    assert any("raw logs" in p.read_text() for p in logs.glob("*-review.err"))
-    assert all("secret-key" not in p.read_text() for p in logs.iterdir())
-    assert CliRunner().invoke(app, ["run", TICKET]).exit_code == 1
-    assert len(httpx_mock.get_requests()) == 4
-
-
-@pytest.mark.parametrize(
-    ("key", "value"),
-    [
-        ("FILES", "6"),
-        ("FILES", "0"),
-        ("VERDICT", "BLOCK"),
-        ("VERDICT", "NOT PASS"),
-        ("PROOF", "FAILED"),
-    ],
-)
-def test_blocked_before_push(checkout, services, httpx_mock, monkeypatch, key, value):
-    monkeypatch.setenv(key, value)
-    services("issueAddLabel", {"success": True})
-    services("commentCreate", {"success": True})
-    update, output = run_ticket(httpx_mock, False)
-    assert "issueAddLabel" in update["query"]
-    assert update["variables"]["label"] == "owner"
-    assert LINK not in output
     assert git(checkout.parent / "origin.git", "branch", "--list") == "* main"
 
 
-def test_invalid_identifier_and_missing_key(tmp_path, monkeypatch):
-    (tmp_path / "repos.yaml").write_text("service-a: checkout\n")
-    monkeypatch.delenv("LINEAR_API_KEY", raising=False)
-    for arg in ("../ENG-123", TICKET):
-        assert CliRunner().invoke(app, ["run", arg]).exit_code == 1
-    assert not Path(".stackos").exists()
+@pytest.mark.parametrize("count", [0, 2])
+def test_budget_before_proof(worktree, count):
+    logs, repos, tree = worktree
+    for i in range(count):
+        (tree / f"file{i}").touch()
+    with pytest.raises(ValueError, match="file budget"):
+        verify(logs, repos, 1, proof=[sys.executable, "-V"])
+    assert not (logs / "proof.log").exists()
 
 
-def test_summary_has_a_hard_limit():
-    assert len(summary("finish", LINK, True, True).splitlines()) == 5
-    assert "deadbeef" not in summary("publish", LINK + "\ntrace: deadbeef")
+def test_failed_proof_cannot_be_published(worktree):
+    logs, repos, tree = worktree
+    (tree / "change").touch()
+    with pytest.raises(subprocess.CalledProcessError):
+        verify(logs, repos, 2, proof=[sys.executable, "-c", "raise SystemExit(1)"])
+    assert not (logs / "proof.json").exists()
 
 
-def test_partial_linear_failure_preserves_pr_and_comments_once(checkout, services, httpx_mock):
-    httpx_mock.add_response(json={"errors": [{"message": "raw logs deadbeef"}]})
-    services("issueAddLabel", {"success": True})
-    services("commentCreate", {"success": True})
-    result = CliRunner().invoke(app, ["run", TICKET])
-    assert result.exit_code == 1
-    assert LINK in result.output and "deadbeef" not in result.output
-    requests = [json.loads(request.content) for request in httpx_mock.get_requests()]
-    assert "issueAddLabel" in requests[-2]["query"]
-    assert sum("commentCreate" in request["query"] for request in requests) == 1
-    assert result.output.strip() == requests[-1]["variables"]["body"]
+def test_cannot_raise_workflow_budget(worktree):
+    logs, repos, tree = worktree
+    (tree / "change").touch()
+    with pytest.raises(ValueError, match="file budget"):
+        verify(logs, repos, 6, proof=[sys.executable, "-V"])
 
 
-def test_existing_worktree_is_preserved(checkout, services, httpx_mock):
-    tree = checkout / ".worktrees" / TICKET
-    tree.mkdir(parents=True)
+def test_changed_candidate_is_rejected(worktree):
+    logs, repos, tree = worktree
+    (tree / "change").touch()
+    snapshot = verify(logs, repos, 1, proof=[sys.executable, "-V"])
+    (tree / "change").write_text("different")
+    with pytest.raises(ValueError, match="independent review"):
+        verify(logs, repos, 1, approved=snapshot)
+
+
+def test_existing_worktree_is_preserved(worktree):
+    logs, repos, tree = worktree
     (tree / "keep").write_text("existing work")
-    services("issueAddLabel", {"success": True})
-    services("commentCreate", {"success": True})
-    run_ticket(httpx_mock, False)
+    with pytest.raises(ValueError):
+        prepare(logs, repos, ISSUE, "main")
     assert (tree / "keep").read_text() == "existing work"
+
+
+def test_summary_contains_no_untrusted_output():
+    assert LINK in summary(LINK)
+    assert max(len(summary(url).splitlines()) for url in (LINK, None)) <= 5
+    with pytest.raises(ValueError):
+        summary(LINK + "\ntrace: deadbeef")

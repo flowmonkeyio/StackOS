@@ -3,26 +3,115 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from typing import Annotated, Any
 
 import typer
 
 from .api_client import (
+    DaemonAPIError,
     _api_request,
     _echo_json,
     _load_operation_arguments,
     _merge_common_arguments,
     _split_csv,
 )
-from .app import actions_app, agent_requests_app, ops_app, run_plans_app, tracker_app
+from .app import actions_app, agent_requests_app, app, ops_app, run_plans_app, tracker_app
 
 
-def _operation_call(operation_name: str, arguments: dict[str, Any]) -> Any:
+def _operation_call(
+    operation_name: str, arguments: dict[str, Any], *, quiet_errors: bool = False
+) -> Any:
     return _api_request(
         "POST",
         f"/api/v1/operations/{operation_name}/call",
         body={"arguments": arguments},
+        quiet_errors=quiet_errors,
     )
+
+
+@app.command("run")
+def run_workflow(
+    value: Annotated[str, typer.Argument(help="Value for the selected workflow input.")],
+    workflow: Annotated[str, typer.Option("--workflow", envvar="STACKOS_WORKFLOW")],
+    input_key: Annotated[str, typer.Option("--input-key")] = "goal",
+    input_path: Annotated[
+        str | None, typer.Option("--input", "-i", help="Other inputs as JSON.")
+    ] = None,
+) -> None:
+    """Start the selected project workflow and hand it to automatic delivery."""
+    root = str(Path.cwd())
+    plan_id = None
+    stage = "read workflow inputs"
+
+    def call(name: str, **arguments: Any) -> dict[str, Any]:
+        result = _operation_call(name, {"response_mode": "raw", **arguments}, quiet_errors=True)
+        if not isinstance(result, dict) or result.get("ok") is False:
+            raise ValueError("Unexpected operation response")
+        data = result.get("data", result)
+        if not isinstance(data, dict):
+            raise ValueError("Missing operation receipt")
+        return data
+
+    try:
+        inputs = _load_operation_arguments(input_path)
+        if input_key in inputs:
+            raise typer.BadParameter("The positional input is also present in the JSON file.")
+        inputs[input_key] = value
+        stage = "resolve the workspace"
+        scope = call("workspace.resolve", cwd=root)
+        binding = scope.get("binding") or {}
+        project = scope.get("project_id")
+        if (
+            not project
+            or scope.get("needs_connect")
+            or binding.get("project_id") != project
+            or binding.get("last_known_root") != root
+        ):
+            typer.echo("Run this command at the root of a connected StackOS workspace.")
+            raise typer.Exit(1)
+
+        spec = {"project_id": project, "workflow_key": workflow, "inputs_json": inputs}
+        stage = "validate the workflow"
+        validation = call("runPlan.validate", **spec, enforce_required_inputs=True)
+        if validation.get("valid") is not True:
+            typer.echo("Check the workflow setup and required inputs. No plan was created.")
+            raise typer.Exit(1)
+        stage = "create the run plan"
+        plan_id = int(call("runPlan.create", **spec)["id"])
+        plan = {"project_id": project, "run_plan_id": plan_id}
+        stage = "start the run plan"
+        started = call("runPlan.start", **plan)
+        stage = "claim the entry step"
+        step = call("runPlan.claimStep", run_plan_id=plan_id, run_token=started["run_token"])
+        stage = "hand off to project delivery"
+        try:
+            call(
+                "tracker.startDelivery",
+                **plan,
+                task_key=f"workflow-{plan_id}",
+                step_id=step["step_id"],
+                project_dir=root,
+            )
+        except DaemonAPIError as exc:
+            # Only a definitive admission rejection can close this fresh claim.
+            # A transport error may have followed a successful handoff.
+            if exc.status_code not in {403, 422}:
+                raise
+            stage = "close the rejected delivery"
+            call("runPlan.abort", **plan, reason="Automatic delivery admission rejected.")
+            typer.echo(f"Delivery was rejected. Run plan {plan_id} was aborted.")
+            typer.echo("Check project delivery settings and role permissions.")
+            raise typer.Exit(1) from None
+    except (DaemonAPIError, OSError, KeyError, TypeError, ValueError):
+        typer.echo(f"Could not {stage}.")
+        if plan_id:
+            typer.echo(f"Inspect run plan {plan_id} before retrying.")
+        else:
+            typer.echo("Check the daemon and project settings before retrying.")
+        raise typer.Exit(1) from None
+    typer.echo(f"Handed run plan {plan_id} to project delivery.")
+    typer.echo(f"Follow workflow-{plan_id} in the project task tracker.")
 
 
 def _require_run_token(run_token: str | None, command_name: str) -> str:

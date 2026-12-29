@@ -1029,6 +1029,45 @@ execution. Clear private search text and apply filters before analysis; read
 
 ## CLI Calls
 
+### Start a configured workflow
+
+From the root of a connected project, select a workflow with
+`--workflow` or `STACKOS_WORKFLOW`. The positional value fills the workflow's
+`goal` input. Use `--input-key` to name a different input and `--input` for a
+JSON object containing other nonsecret inputs. Supply each input once.
+
+```bash
+export STACKOS_WORKFLOW=engineering.bounded-slice
+stackos run ENG-123
+```
+
+The CLI resolves the workspace, validates required inputs, creates and starts
+a plan, claims its entry step and calls `tracker.startDelivery` with the
+project's configured agents. Success means the tracker accepted the handoff.
+Follow the displayed workflow task for status, approvals and results. If the
+connection drops, inspect the plan before retrying. A rejected delivery
+admission closes the new plan. Setup remains a separate operator action.
+
+For this [engineering example](../plugins/engineering/workflows/bounded-slice.yaml),
+configure distinct delivery and review agents, a daemon-held Linear connection,
+and an authorized host route for Git and GitHub pull requests. The workflow
+uses the [engineering helper](../plugins/engineering/scripts/bounded_slice.py)
+from the trusted plugin installation. Make its path and Python with PyYAML
+available to the agents. The helper reads `STACKOS_REPOS_FILE` from the
+agent environment, then `~/.config/stackos/repos.yaml`, then an untracked
+`repos.yaml` at the project root. An explicit override must work.
+For example, `service-a: ~/projects/service-a` maps one name. Relative paths
+resolve from the configuration file. Only map authorized repositories.
+
+The first step checks the mappings before contacting Linear. Project workflow
+defaults can select the base branch, lower the five-file limit and name the
+working state, review state and owner label. Inspect the private proof and
+Git logs under `.stackos/runs/<issue>/` before recovering a stopped attempt.
+The host needs filesystem permission for the worktree. The owner reviews
+and merges the resulting pull request.
+
+### Call individual operations
+
 The CLI uses the same REST operation adapter:
 
 ```bash
