@@ -72,6 +72,10 @@ release-*.png
 .env.*.local
 !.env.example
 
+# Local issue runner mappings and private run logs
+repos.yaml
+.stackos/runs/
+
 # Editors / IDE
 .vscode/
 .idea/

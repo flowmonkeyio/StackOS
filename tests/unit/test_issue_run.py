@@ -12,17 +12,17 @@ import pytest
 from typer.testing import CliRunner
 
 from stackos.cli import app
-from stackos.cli.issue_run import resolve_repo, summary
+from stackos.cli.issue_run import load_repos, resolve_repo, summary
 
 LINK = "https://github.com/example/project/pull/42"
-TICKET = "MYB-123"
+TICKET = "ENG-123"
 ISSUE = {
     "id": "issue-id",
     "identifier": TICKET,
     "title": "Fix the form",
-    "description": "Repo: FormABrick\nDo not print deadbeef or raw logs",
+    "description": "Repo: service-a\nDo not print deadbeef or raw logs",
     "team": {
-        "name": "myBrickStack",
+        "name": "web-app",
         "id": "team",
         "states": {
             "nodes": [
@@ -40,18 +40,24 @@ def git(path, *args):
     return subprocess.check_output(["git", *args], cwd=path, text=True).strip()
 
 
-@pytest.fixture
-def checkout(tmp_path, monkeypatch):
+@pytest.fixture(autouse=True)
+def local_config(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("STACKOS_REPOS_FILE", raising=False)
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+
+
+@pytest.fixture
+def checkout(tmp_path, monkeypatch):
     monkeypatch.setenv("GIT_AUTHOR_NAME", "Test")
     monkeypatch.setenv("GIT_AUTHOR_EMAIL", "test@example.org")
     monkeypatch.setenv("GIT_COMMITTER_NAME", "Test")
     monkeypatch.setenv("GIT_COMMITTER_EMAIL", "test@example.org")
     git(tmp_path, "init", "--bare", "-b", "main", "origin.git")
-    git(tmp_path, "init", "-b", "main", "FormABrick")
-    repo = tmp_path / "FormABrick"
+    git(tmp_path, "init", "-b", "main", "service-a")
+    repo = tmp_path / "service-a"
     git(repo, "remote", "add", "origin", str(tmp_path / "origin.git"))
     (repo / "DECISIONS.md").write_text("Keep the form accessible.\n")
     git(repo, "add", ".")
@@ -59,28 +65,66 @@ def checkout(tmp_path, monkeypatch):
     git(repo, "push", "origin", "main")
     git(repo, "switch", "-c", "local")
     (repo / "DECISIONS.md").write_text("Unrelated local edit")
-    git(tmp_path, "init", "myBrickStack")
-    (tmp_path / "repos.yaml").write_text(
-        "repos:\n  FormABrick: FormABrick\n  myBrickStack: myBrickStack\n"
-    )
+    git(tmp_path, "init", "web-app")
+    (tmp_path / "repos.yaml").write_text("repos:\n  service-a: service-a\n  web-app: web-app\n")
     return repo
 
 
+def test_config_precedence_and_relative_paths(tmp_path, monkeypatch):
+    git(tmp_path, "init")
+    (tmp_path / ".gitignore").write_text("repos.yaml\n")
+    (tmp_path / "repos.yaml").write_text("service-a: local\n")
+    assert load_repos() == {"service-a": tmp_path / "local"}
+    home = tmp_path / ".config/stackos/repos.yaml"
+    home.parent.mkdir(parents=True)
+    home.write_text("repos:\n  web-app: ./checkout\n")
+    assert load_repos() == {"web-app": home.parent / "checkout"}
+    custom = tmp_path / "custom.yaml"
+    custom.write_text("service-a: ~/projects/backend\n")
+    monkeypatch.setenv("STACKOS_REPOS_FILE", str(custom))
+    assert load_repos() == {"service-a": tmp_path / "projects/backend"}
+
+
+@pytest.mark.parametrize("case", ["missing", "tracked", "invalid", "empty", "missing-override"])
+def test_config_error_before_linear_or_logs(tmp_path, monkeypatch, httpx_mock, case):
+    monkeypatch.setenv("LINEAR_API_KEY", "secret-key")
+    config = tmp_path / "repos.yaml"
+    if case == "tracked":
+        git(tmp_path, "init")
+        config.write_text("service-a: checkout\n")
+        git(tmp_path, "add", "--force", "repos.yaml")
+    elif case == "invalid":
+        config.write_text("repos: [")
+    elif case == "empty":
+        config.write_text("repos: {}")
+    elif case == "missing-override":
+        config.write_text("service-a: checkout\n")
+        monkeypatch.setenv("STACKOS_REPOS_FILE", str(tmp_path / "missing.yaml"))
+    result = CliRunner().invoke(app, ["run", TICKET], catch_exceptions=False)
+    assert result.exit_code == 1
+    assert "STACKOS_REPOS_FILE" in result.output
+    assert "~/.config/stackos/repos.yaml" in result.output
+    assert "untracked repos.yaml" in result.output
+    assert len(result.output.splitlines()) <= 5
+    assert not httpx_mock.get_requests()
+    assert not (tmp_path / ".stackos").exists()
+
+
 def test_routing(checkout):
-    config = Path.cwd() / "repos.yaml"
+    config = load_repos()
     assert resolve_repo(config, ISSUE) == checkout
     issue = dict(ISSUE, description=None)
-    assert resolve_repo(config, issue) == checkout.parent / "myBrickStack"
-    issue["project"] = {"name": "FormABrick"}
+    assert resolve_repo(config, issue) == checkout.parent / "web-app"
+    issue["project"] = {"name": "service-a"}
     assert resolve_repo(config, issue) == checkout
-    issue["description"] = "- **Repo:** `myBrickStack`"
-    assert resolve_repo(config, issue) == checkout.parent / "myBrickStack"
+    issue["description"] = "- **Repo:** `web-app`"
+    assert resolve_repo(config, issue) == checkout.parent / "web-app"
     for description in (
         "Repo: unknown",
-        "myBrickStack and FormABrick",
-        "Repo: FormABrick, myBrickStack",
-        "Repo: FormABrick/other",
-        "Repo: FormABrick\nRepo: myBrickStack",
+        "web-app and service-a",
+        "Repo: service-a, web-app",
+        "Repo: service-a/other",
+        "Repo: service-a\nRepo: web-app",
     ):
         with pytest.raises(ValueError):
             resolve_repo(config, dict(issue, description=description))
@@ -222,9 +266,9 @@ def test_blocked_before_push(checkout, services, httpx_mock, monkeypatch, key, v
 
 
 def test_invalid_identifier_and_missing_key(tmp_path, monkeypatch):
-    monkeypatch.chdir(tmp_path)
+    (tmp_path / "repos.yaml").write_text("service-a: checkout\n")
     monkeypatch.delenv("LINEAR_API_KEY", raising=False)
-    for arg in ("../MYB-123", TICKET):
+    for arg in ("../ENG-123", TICKET):
         assert CliRunner().invoke(app, ["run", arg]).exit_code == 1
     assert not Path(".stackos").exists()
 

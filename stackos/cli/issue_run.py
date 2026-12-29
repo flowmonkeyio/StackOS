@@ -20,9 +20,54 @@ from .app import app
 from .linear import Linear
 
 
-def resolve_repo(config: Path, issue: dict[str, Any]) -> Path:
-    settings = yaml.safe_load(config.read_text())
+def command_env() -> dict[str, str]:
+    env = {**os.environ, "CI": "true", "GIT_TERMINAL_PROMPT": "0"}
+    for key in ("LINEAR_API_KEY", "GH_REPO", "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"):
+        env.pop(key, None)
+    return env
+
+
+def load_repos() -> dict[str, Path]:
+    """Read one trusted file, resolving relative paths beside that file."""
+    override = os.getenv("STACKOS_REPOS_FILE")
+    config = Path.home() / ".config/stackos/repos.yaml"
+    if override is not None:
+        config = Path(override).expanduser()
+    elif not config.exists():
+        config = Path.cwd() / "repos.yaml"
+        if config.is_symlink() or not config.is_file():
+            raise ValueError("Missing local configuration")
+        if any((parent / ".git").exists() for parent in config.parents):
+            tracked = subprocess.run(
+                ["git", "ls-files", "--", "repos.yaml"],
+                env=command_env(),
+                capture_output=True,
+                check=True,
+                timeout=10,
+            )
+            if tracked.stdout:
+                raise ValueError("Tracked repository configuration")
+
+    settings = yaml.safe_load(config.read_text(encoding="utf-8"))
+    if not isinstance(settings, dict):
+        raise ValueError("Expected a repository mapping")
     repos = settings.get("repos", settings)
+    if not isinstance(repos, dict) or not repos:
+        raise ValueError("Expected a nonempty repository mapping")
+    paths = {}
+    for name, value in repos.items():
+        if (
+            not isinstance(name, str)
+            or not name.strip()
+            or not isinstance(value, str)
+            or not value.strip()
+        ):
+            raise ValueError("Expected repository names and paths")
+        paths[name] = config.parent / Path(value).expanduser()
+    return paths
+
+
+def resolve_repo(repos: dict[str, Path], issue: dict[str, Any]) -> Path:
     description = issue["description"] or ""
     declarations = re.findall(
         r"(?im)^[ \t]*(?:[-*][ \t]+)?\**repo(?:sitory)?\**[ \t]*:(.*)$", description
@@ -46,7 +91,7 @@ def resolve_repo(config: Path, issue: dict[str, Any]) -> Path:
             matches = [k for k in repos if k.casefold() == issue["team"]["name"].casefold()]
     if len(matches) != 1:
         raise ValueError("Specify one registered repository")
-    path = (config.parent / Path(repos[matches[0]]).expanduser()).resolve(strict=True)
+    path = repos[matches[0]].resolve(strict=True)
     if not (path / ".git").exists():
         raise ValueError("Expected the root of a local Git checkout")
     return path
@@ -85,9 +130,10 @@ def summary(
 
 
 class Run:
-    def __init__(self, identifier: str, logs: Path):
+    def __init__(self, identifier: str, logs: Path, repos: dict[str, Path]):
         self.identifier = identifier
         self.logs = logs
+        self.repos = repos
         self.stage = "fetch"
         self.url = ""
         self.step = 0
@@ -95,9 +141,7 @@ class Run:
     def command(self, cwd: Path, *args: str, prompt: str = "") -> str:
         self.step += 1
         base = self.logs / f"{self.step:02}-{self.stage}"
-        env = {**os.environ, "CI": "true", "GIT_TERMINAL_PROMPT": "0"}
-        for key in ("LINEAR_API_KEY", "GH_REPO", "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"):
-            env.pop(key, None)
+        env = command_env()
         if prompt:
             for key in ("GH_TOKEN", "GITHUB_TOKEN"):
                 env.pop(key, None)
@@ -120,7 +164,7 @@ class Run:
 
     def deliver(self, issue: dict[str, Any]) -> None:
         self.stage = "repo"
-        repo = resolve_repo(Path.cwd() / "repos.yaml", issue)
+        repo = resolve_repo(self.repos, issue)
         self.stage = "tree"
         branch = f"stackos/{self.identifier}"
         tree = repo / ".worktrees" / self.identifier
@@ -253,11 +297,26 @@ class Run:
 
 @app.command("run")
 def run_issue(issue_id: str) -> None:
-    """Build and independently review one Linear ticket, leaving the PR unmerged."""
+    """Build and independently review one Linear ticket, leaving the PR unmerged.
+
+    Set STACKOS_REPOS_FILE or use ~/.config/stackos/repos.yaml or an untracked
+    repos.yaml here, in that order. Map repository names to paths relative to
+    the file or absolute paths. Use 'Repo: service-a' to select one explicitly.
+    """
     identifier = issue_id.upper()
     if not re.fullmatch(r"[A-Z][A-Z0-9]*-[1-9][0-9]*", identifier):
-        typer.echo("Use a Linear ticket identifier such as MYB-123.")
+        typer.echo("Use a Linear ticket identifier such as ENG-123.")
         raise typer.Exit(1)
+    try:
+        repos = load_repos()
+    except (OSError, RuntimeError, ValueError, yaml.YAMLError, subprocess.SubprocessError):
+        typer.echo(
+            "Set up repository mappings before running a ticket.\n"
+            "Check STACKOS_REPOS_FILE or create ~/.config/stackos/repos.yaml "
+            "or an untracked repos.yaml here.\n"
+            "Add one entry per line, for example service-a: ~/projects/service-a"
+        )
+        raise typer.Exit(1) from None
     key = os.getenv("LINEAR_API_KEY")
     if not key:
         typer.echo("Set LINEAR_API_KEY before starting a ticket.")
@@ -268,5 +327,5 @@ def run_issue(issue_id: str) -> None:
     except OSError:
         typer.echo("Check the run folder for an earlier attempt or a permissions problem.")
         raise typer.Exit(1) from None
-    if not Run(identifier, logs).execute(Linear(key)):
+    if not Run(identifier, logs, repos).execute(Linear(key)):
         raise typer.Exit(1)
