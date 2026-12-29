@@ -577,7 +577,7 @@ def _upgrade_settings_digest(state):
     return sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
 
 
-def _upgrade_authority_digest(session, task, state):
+def _checkpoint_authority(session, task, state):
     """Current project/workflow authority, separate from frozen native settings."""
     from stackos.db.models import ApprovalRequest
 
@@ -630,7 +630,18 @@ def _upgrade_authority_digest(session, task, state):
                     "depends_on_json",
                 )
             }
+    return value
+
+
+def _authority_digest(value):
     return sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
+
+
+def _checked_authority(session, task, state, checkpoint):
+    authority = _checkpoint_authority(session, task, state)
+    if _authority_digest(authority) != checkpoint.get("authority_digest"):
+        raise ValidationError("Current authorization, grants, approvals or contract changed")
+    return authority
 
 
 def _upgrade_evidence(session, task, checkpoint):
@@ -1056,8 +1067,8 @@ def prepare_managed_upgrade(
                     issues.append("native_session_unconfirmed")
             if not issues:
                 try:
-                    checkpoint["authority_digest"] = _upgrade_authority_digest(
-                        session, task, task.metadata_json["delivery"]
+                    checkpoint["authority_digest"] = _authority_digest(
+                        _checkpoint_authority(session, task, task.metadata_json["delivery"])
                     )
                     checkpoint["evidence_digest"] = _upgrade_evidence_digest(
                         _upgrade_evidence(session, task, checkpoint)
@@ -1179,8 +1190,7 @@ def _validate_upgrade_checkpoint(session, task, state, checkpoint, *, consumed=F
         state.get("run_plan_id"),
         state.get("step_id"),
     )
-    if _upgrade_authority_digest(session, task, state) != checkpoint.get("authority_digest"):
-        raise ValidationError("Current authorization, grants, approvals or contract changed")
+    _checked_authority(session, task, state, checkpoint)
     evidence = _upgrade_evidence(session, task, checkpoint)
     evidence_key = "continuation_evidence_digest" if consumed else "evidence_digest"
     if _upgrade_evidence_digest(evidence) != checkpoint.get(evidence_key):
@@ -1842,6 +1852,34 @@ def _require_step_children_settled(tickets_by_key, ticket):
         )
 
 
+def _stage_resumed_entry_claim(repo, project_id, task_key, state, step):
+    """Advance a resumed workflow checkpoint only for the controller's own entry claim."""
+    cursor = state.get("runtime_continuation") or {}
+    if (
+        step.step_id != state["step_id"]
+        or cursor.get("handoff_id") != state["handoff_id"]
+        or cursor.get("phase")
+        or cursor.get("ticket_key")
+    ):
+        return
+    task = _task(repo, project_id, task_key)
+    intent = state["continuation_intent"]
+    authority = _checked_authority(repo._s, task, state, intent)
+    if authority["entry_status"] != RunPlanStepStatus.PENDING:
+        raise ValidationError("Reopened entry step is no longer pending")
+    # The claim commits both updates. Recomputing after claim would bless unrelated drift.
+    authority["entry_status"] = RunPlanStepStatus.RUNNING
+    updated = {**intent, "authority_digest": _authority_digest(authority)}
+    delivery = {**state, "continuation_intent": updated}
+    repo.update_task(
+        project_id=project_id,
+        task_key=task_key,
+        patch_json={"metadata_json": {**task.metadata_json, "delivery": delivery}},
+        actor=ACTOR,
+        commit=False,
+    )
+
+
 def _select_work(repo, plans, project_id, task_key, state):
     """Activate containers through their owner; dispatch only executable work."""
     tickets = repo.get(project_id=project_id, task_key=task_key, include_graph=False).tickets
@@ -1928,6 +1966,7 @@ def _select_work(repo, plans, project_id, task_key, state):
                     for s in plans.get(state["run_plan_id"]).steps
                 ):
                     continue
+                _stage_resumed_entry_claim(repo, project_id, task_key, state, step)
                 plans.claim_step(
                     run_plan_id=state["run_plan_id"],
                     run_id=state["controller_run_id"],
@@ -3154,7 +3193,7 @@ def _runtime_checkpoint(session, task, state, evidence, *, phase):
         "phase": phase,
         "attempt": evidence.get("attempt"),
         "settings_digest": _upgrade_settings_digest(state),
-        "authority_digest": _upgrade_authority_digest(session, task, state),
+        "authority_digest": _authority_digest(_checkpoint_authority(session, task, state)),
         "evidence_digest": _upgrade_evidence_digest(evidence),
         "native_never_spawned": phase is None,
     }

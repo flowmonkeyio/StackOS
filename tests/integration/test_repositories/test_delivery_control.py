@@ -507,6 +507,66 @@ def test_manual_transfer_waits_for_running_actions_and_preserves_step(
     assert len(scheduler.jobs) == 1
 
 
+@pytest.mark.parametrize("drift", [None, "before_claim", "after_claim"])
+def test_resume_reopened_entry_only_accepts_own_claim(
+    session, project_id, tmp_path, monkeypatch, drift
+):
+    from tests.integration.test_repositories.test_run_plan_pending_actions import _running_plan
+
+    plan_id = _running_plan(session, project_id).id
+    key = f"workflow-{plan_id}"
+    scheduler = QueuedScheduler()
+    submit(
+        session, project_id, tmp_path, scheduler, task_key=key, run_plan_id=plan_id, step_id="work"
+    )
+    control(session, project_id, scheduler, "take_over", key=key)
+    plans = RunPlanRepository(session)
+    plans.reopen(run_plan_id=plan_id, project_id=project_id, step_id="work", reason="Repair")
+    control(session, project_id, scheduler, "resume", key=key)
+    assert plans.get_step(plan_id, "work").status == "pending"
+    calls = []
+
+    def execute(_root, _instructions, prompt, _schema, **kwargs):
+        ticket = json.loads(prompt)["brief"]["ticket"]["key"]
+        calls.append(ticket)
+        return AgentRunResult(0, thread_id=ticket, result=generic_result(outputs={}))
+
+    use_codex_native(monkeypatch, execute)
+    repo = TrackerRepository(session)
+    if drift == "before_claim":
+        # A different controller making the same transition cannot refresh our checkpoint.
+        plans.claim_step(
+            run_plan_id=plan_id,
+            project_id=project_id,
+            run_id=plans.get(plan_id).run_id,
+            step_id="work",
+        )
+    elif drift == "after_claim":
+        claim = RunPlanRepository.claim_step
+
+        def claim_and_change_context(self, **kwargs):
+            result = claim(self, **kwargs)
+            repo.update_task(
+                project_id=project_id,
+                task_key=key,
+                patch_json={"context_json": {"contract_revision": 2}},
+            )
+            return result
+
+        monkeypatch.setattr(RunPlanRepository, "claim_step", claim_and_change_context)
+    scheduler.run()
+    session.expire_all()
+    task = repo.get(project_id=project_id, task_key=key).tasks[0]
+    if drift:
+        assert calls == []
+        assert task.delivery.status == "stopped"
+        assert "authorization" in task.delivery.reason
+    else:
+        assert calls == [f"{key}-work", f"{key}-later"]
+        assert task.delivery.status == "complete"
+        assert plans.get(plan_id).status == "completed"
+
+
 def test_manual_progress_must_be_reconciled_before_handback(session, project_id, tmp_path):
     prepared_task(session, project_id)
     scheduler = QueuedScheduler()
