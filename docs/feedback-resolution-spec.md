@@ -9,9 +9,9 @@ what works. The canonical work item connects every signal, investigation,
 repair, verification and next action. Existing tracker, run-plan, event,
 resource and [project-memory](./project-memory.md) owners retain their boundaries.
 
-The follow-on item MYB-103 tracks this scope under MYB-71 and depends on
-bounded validation in MYB-100. The first-milestone signal remains with
-MYB-93. These references grant no execution authority.
+Automated feedback resolution follows bounded validation of session
+supervision. The publication and inspection milestone still owns the first
+feedback signal. This sequence grants no execution authority.
 
 Use [Learn during current delivery](#learn-during-current-delivery) with the
 [current engineering guidance](../.codex/orchestrator/sdlc-delivery-orchestrator.md).
@@ -37,10 +37,10 @@ it must be resolved before treating that path as working.
 
 ## Learn during current delivery
 
-Capture manual observations now through the work item's existing checkpoint/
-evidence and linked learning/decision owners. Implementation of automated capture,
-resolution and learning still follows MYB-100; manual capture creates no parallel
-log, queue, authority or new prerequisite for MYB-92.
+Record manual observations now through the work item's existing checkpoints,
+evidence and linked learning or decision records. Automated capture, resolution
+and learning follow bounded validation. Manual capture adds no separate log,
+queue or authority and does not block work on the ownership contract.
 
 For each selected incident or verified useful outcome, preserve one linked chain:
 incident/source/time → observed facts and cause hypothesis/confidence → bounded
@@ -83,22 +83,25 @@ retain decisive facts and resolvable refs; maintained regressions and intentiona
 product assets remain in source with applicable checks. Do not commit a second
 incident ledger or reconstruct cleaned historical evidence in Git.
 
-Reuse MYB-100's binding/stale-observation case. Reported merged-red-CI and test-
-target/guard mismatches require exact PR/merge/candidate, CI job/target and
-command/collection receipts before asserting cause or a fixed regression. Those
-results remain pending; no incident outcome or improvement is inferred.
-Use its [authorized-receipt, coverage and producer/consumer proof contract](./session-supervision-spec.md#proof-contract-at-bounded-validation)
-where applicable. Source assessment is untested/currentness unknown; require
-StackOS compatibility review before code adaptation. Do not port the always-
-accepting boundary helper, claim-executing verifier or harness, or add an authority.
+Reuse the supervision test case for workspace binding and stale observations.
+For reported CI failures after merge or mismatches between test targets and
+guards, collect the exact pull request, merge and candidate revisions, CI job
+and target, command and test collection records before claiming a cause or
+fix. The results are pending.
+
+Apply the [bounded validation proof contract](./session-supervision-spec.md#proof-contract-at-bounded-validation)
+where relevant. The source remains untested and its currentness is unknown.
+Check compatibility with StackOS before adapting any code. Do not port the
+always-accepting boundary helper, claim-executing verifier or harness, or add
+an authority.
 
 A reviewed change cannot rewrite an active execution's pinned contract or relax
 acceptance retrospectively. Admit a new revision through existing revision/epoch
 and review mechanisms; retain original verdicts and evidence. Lessons cannot
 self-promote, change permissions/governance, remove independent verification,
-reset budgets or recursively authorize repair. Contradictory evidence may
-supersede/revoke a lesson through the same process. MYB-71's milestone order and
-all existing user/grant/STOP2 limits remain binding.
+reset budgets or recursively authorize repair. Contradictory evidence can
+supersede or revoke a lesson through the same process. The supervision
+milestone order and all existing user, grant and STOP2 limits remain binding.
 
 ## Resolution flow
 

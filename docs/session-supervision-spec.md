@@ -236,10 +236,10 @@ readiness; no implementation ticket or run is asserted by this document.
 | SUP-03 — Detached deadline | Lead; verified host shim/lifecycle seam, process observation and receipt reconciliation; depends on SUP-02 | T1/T4/T5/T6; real bounded processes plus fake-clock boundaries, TERM/KILL/group identity, daemon loss, suspend/clock policy and escape limits |
 | SUP-04 — Publication and inspection | Lead integration; bounded executor may handle reviewed adapters/docs; depends on SUP-02/SUP-03 | T2/T3/T7; private candidate refs, boundary race checks, read-only shared status, preserved disposal evidence and one emitted feedback signal |
 
-The Linear plan under MYB-71 runs from MYB-92 (SUP-02) through MYB-95
-(SUP-03) and MYB-93 (SUP-04), followed by bounded validation in MYB-100.
-Their native blockers encode this order. Read current status and assignment
-from the work item; verify execution linkage and authority before dispatch.
+The work tracker records the dependencies between the three packets above.
+Bounded validation follows publication and inspection. Before dispatch, read
+the current status and assignment from the work item and verify its execution
+links and authority.
 
 | Test | Observable result | Invariants |
 | --- | --- | --- |
@@ -253,8 +253,8 @@ from the work item; verify execution linkage and authority before dispatch.
 
 ### Incident-derived acceptance: binding preflight and honest progress
 
-Extend existing T5/T6/T7 and pre-dispatch proof to meet the acceptance
-criteria in MYB-100.
+For bounded validation, extend T5, T6, T7 and the pre-dispatch checks to
+cover the following cases.
 
 - Before controlled-worker dispatch, read back the canonical item, project,
   workflow/run/step and applicable authority. Classify missing bookkeeping,
@@ -275,20 +275,18 @@ criteria in MYB-100.
   timestamps, authority and traces showing zero unintended dispatch/effects.
   This acceptance case remains **not run** until that proof is performed.
 
-The original binding/progress incident's verified evidence comprised project 14's draft plan 22,
-task 27, MYB-92 ticket 231 and pending delivery step 164, with controller
-`run_id=null`, plus the two existing baseline tests. These readbacks and
-source-command receipts establish bookkeeping/baseline facts, not implemented
-supervision, observer freshness, independent acceptance or a worker-hang finding.
-Subsequent MYB-92 implementation and component-review receipts remain linked to
-its current work item; this historical incident paragraph is not that progress report.
+In the original incident, the verified records showed a draft plan, its task
+and ownership ticket, a pending delivery step and a null controller `run_id`.
+Two existing baseline tests supplied the remaining evidence. These records
+establish the initial state. They leave supervision, observer freshness,
+independent acceptance and the cause of the apparent stall unverified.
+The ownership work item holds later implementation and component reviews.
 
 ### Proof contract at bounded validation
 
-Apply the current proof refinements from MYB-100
-to its existing obligations, after MYB-92 supplies the canonical contract.
-Preserve MYB-92 → MYB-95 → MYB-93 → MYB-100 and the current milestone boundaries;
-these refinements add no prerequisite to MYB-92 source work.
+Apply these proof requirements during bounded validation, after the ownership
+contract, detached deadline enforcement and publication milestones. They add
+no prerequisites to implementation of the ownership contract.
 
 - Store explicit versioned artifact, required-test and invariant obligations on
   the existing item. Deterministic checks consume authorized receipts from their
@@ -363,15 +361,17 @@ did not establish execution grants or host deadline capability. Subsequent
 draft-bookkeeping readback is recorded in the incident-derived acceptance
 section; it supplies no runtime launch or feature proof.
 
-The MYB-72 prerequisite (merged PR 90) and its frozen manifest at
-`docs/knowledge/stackos-synthetic-evaluation-manifest.json` in that revision
-retain one run, two cumulative setup/tool failures, a 900-second no-outcome
-limit, 90-second process-group limit and zero retries. Preserve inherited LT
-and bridge failure provenance; ambiguous scope accounting remains blocked.
+The prerequisite evaluation uses the frozen manifest from the approved
+revision of `docs/knowledge/stackos-synthetic-evaluation-manifest.json`.
+It permits one run and no retries. Keep the limits of two cumulative setup
+or tool failures, 900 seconds without an outcome and 90 seconds for the
+process group. Preserve inherited LT and bridge failure provenance. Block
+execution if the scope of the failure count is ambiguous.
 Exact owner-directed STOP2 resume, repaired prerequisites, admitted manifest,
 host controls and cleanup/evidence authority remain required for that pilot.
 This design revision supplies none of those execution permissions. Phalanx
 remains excluded and stopped.
 
-MYB-73–76 retain their existing acceptance criteria and ownership. The MYB-72
-no-change approval fixture does not prove a connected incident-to-repair flow.
+The follow-up evaluations retain their existing acceptance criteria and
+owners. The prerequisite approval fixture exercises the no-change path.
+A connected incident-to-repair flow still needs separate proof.

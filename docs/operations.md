@@ -958,8 +958,9 @@ binding/annotations and terminal lifecycle; heartbeat or unrelated metadata upda
 alone do not invalidate replay. A changed request or stale result conflicts. If
 commit precedes response/cache interruption, inspect `run.ownerGet`; an in-flight
 key is not permission to retry or dispatch. No quiescence certificate setter
-exists on MCP, REST or CLI. MYB-95 supplies genuine host/effect evidence; storage fixtures are
-not that proof.
+exists on MCP, REST or CLI. Deadline enforcement requires evidence from the
+host about actual processes and their effects. Storage fixtures alone cannot
+establish quiescence.
 
 The generic operation catalog/REST/CLI and UI operation inspector consume these
 same schemas. This source contract does not upgrade a loaded daemon, alter an
