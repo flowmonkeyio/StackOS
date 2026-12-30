@@ -388,22 +388,19 @@ class LinearHeadlessClient:
         issue_uuid = str(issue["id"])
         data = self.graphql(_ISSUE_LABELS_QUERY, {"id": issue_uuid})
         live_issue = data.get("issue")
-        if isinstance(live_issue, dict) and isinstance(live_issue.get("labels"), dict):
-            labels_obj = live_issue["labels"]
-            page_info = labels_obj.get("pageInfo") or {}
-            if page_info.get("hasNextPage"):
-                raise LinearBusError(
-                    f"Issue {issue.get('identifier') or issue_uuid} has >250 labels; "
-                    "refusing non-atomic labelIds replacement"
-                )
-            return [
-                str(node["id"])
-                for node in (labels_obj.get("nodes") or [])
-                if isinstance(node, dict) and node.get("id")
-            ]
+        if not isinstance(live_issue, dict) or not isinstance(live_issue.get("labels"), dict):
+            ident = issue.get("identifier") or issue_uuid
+            raise LinearBusError(f"Linear live label lookup returned unexpected shape for {ident}")
+        labels_obj = live_issue["labels"]
+        page_info = labels_obj.get("pageInfo") or {}
+        if page_info.get("hasNextPage"):
+            raise LinearBusError(
+                f"Issue {issue.get('identifier') or issue_uuid} has >250 labels; "
+                "refusing non-atomic labelIds replacement"
+            )
         return [
             str(node["id"])
-            for node in (issue.get("labels") or {}).get("nodes", [])
+            for node in (labels_obj.get("nodes") or [])
             if isinstance(node, dict) and node.get("id")
         ]
 

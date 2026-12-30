@@ -96,10 +96,12 @@ def path_matches_any_glob(rel_posix_path: str, globs: tuple[str, ...] | list[str
 
 def _is_protected_path(rel_posix_path: str) -> bool:
     clean = _clean_rel(rel_posix_path)
-    if clean in DEFAULT_PROTECTED_EXACT_NAMES or PurePosixPath(clean).name == "repos.yaml":
+    folded = clean.casefold()
+    folded_exact = {name.casefold() for name in DEFAULT_PROTECTED_EXACT_NAMES}
+    if folded in folded_exact or PurePosixPath(folded).name == "repos.yaml":
         return True
     return any(
-        clean == prefix.rstrip("/") or clean.startswith(prefix)
+        folded == prefix.rstrip("/").casefold() or folded.startswith(prefix.casefold())
         for prefix in DEFAULT_PROTECTED_PATH_PREFIXES
     )
 
@@ -111,32 +113,34 @@ def _explicitly_authorizes_protected_path(
     if not allowed_globs:
         return False
     clean = _clean_rel(rel_posix_path)
-    if clean == "repos.yaml" or PurePosixPath(clean).name == "repos.yaml":
+    folded = clean.casefold()
+    if folded == "repos.yaml" or PurePosixPath(folded).name == "repos.yaml":
         return False
-    if clean == ".git" or clean.startswith(".git/") or clean.startswith(".stackos/"):
+    if folded == ".git" or folded.startswith(".git/") or folded.startswith(".stackos/"):
         return False
     for raw in allowed_globs:
         pat = _clean_rel(raw)
+        pat_folded = pat.casefold()
         if pat in {"*", "**", "**/*"}:
             continue
         if (
-            clean.startswith(".codex/agents/")
-            and pat.startswith(".codex/agents/")
-            and path_matches_any_glob(clean, (pat,))
+            folded.startswith(".codex/agents/")
+            and pat_folded.startswith(".codex/agents/")
+            and path_matches_any_glob(folded, (pat_folded,))
         ):
             return True
-        if clean in {".codex/config.toml", "AGENTS.md", "CLAUDE.md"} and pat == clean:
+        if folded in {".codex/config.toml", "agents.md", "claude.md"} and pat_folded == folded:
             return True
         if (
-            clean.startswith(".github/workflows/")
-            and pat.startswith(".github/workflows/")
-            and path_matches_any_glob(clean, (pat,))
+            folded.startswith(".github/workflows/")
+            and pat_folded.startswith(".github/workflows/")
+            and path_matches_any_glob(folded, (pat_folded,))
         ):
             return True
         if (
-            clean.startswith(".gemini/")
-            and pat.startswith(".gemini/")
-            and path_matches_any_glob(clean, (pat,))
+            folded.startswith(".gemini/")
+            and pat_folded.startswith(".gemini/")
+            and path_matches_any_glob(folded, (pat_folded,))
         ):
             return True
     return False
@@ -154,7 +158,7 @@ def _has_escaping_symlink_component(wt_root: Path, rel_posix_path: str) -> bool:
         if cur.is_symlink():
             try:
                 target = (cur.parent / os.readlink(cur)).resolve()
-            except OSError:
+            except (OSError, RuntimeError):
                 return True
             if not target.is_relative_to(wt_root):
                 return True

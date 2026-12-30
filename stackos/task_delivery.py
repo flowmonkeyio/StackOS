@@ -4369,8 +4369,6 @@ def _headless_state_dir_for_session(session: Session | None = None) -> Path | No
     from stackos.config import get_settings
 
     settings = get_settings()
-    if os.environ.get("STACKOS_STATE_DIR", "").strip():
-        return Path(settings.state_dir)
     if session is not None:
         bind = session.get_bind()
         db_file = getattr(getattr(bind, "url", None), "database", None)
@@ -4382,6 +4380,11 @@ def _headless_state_dir_for_session(session: Session | None = None) -> Path | No
                 sibling_state = db_resolved.parent.parent / "state"
                 if (sibling_state / "slice_leases.json").is_file():
                     return sibling_state
+            return None
+        if db_file == ":memory:":
+            return None
+    if os.environ.get("STACKOS_STATE_DIR", "").strip():
+        return Path(settings.state_dir)
     return None
 
 
@@ -4410,12 +4413,18 @@ def _read_active_headless_lease(session: Session) -> dict[str, Any] | None:
     """Fast non-sleeping read of any live headless slice lease matching `session`."""
     import logging
 
+    state_dir: Path | None = None
     try:
         from stackos.headless.lease import SliceLeaseManager, is_pid_alive
 
         state_dir = _headless_state_dir_for_session(session)
         if state_dir is None:
             return None
+        store_file = state_dir / "slice_leases.json"
+        if not store_file.is_file():
+            return None
+        with store_file.open("r", encoding="utf-8") as handle:
+            json.load(handle)
         mgr = SliceLeaseManager(state_dir)
         raw = mgr.inspect().get("active_lease")
         if not isinstance(raw, dict):
@@ -4429,7 +4438,9 @@ def _read_active_headless_lease(session: Session) -> dict[str, Any] | None:
                 return None
         return raw
     except Exception:
-        logging.getLogger(__name__).debug("Headless slice lease read failed", exc_info=True)
+        logging.getLogger(__name__).warning("Headless slice lease read failed", exc_info=True)
+        if state_dir is not None and (state_dir / "slice_leases.json").is_file():
+            return {"_corrupt_store": True, "issueId": "corrupt-slice-lease-store"}
         return None
 
 
@@ -4442,6 +4453,8 @@ def _headless_lease_conflicts(
     """Return True when an active headless slice lease owns `project_id` or `directory`."""
     if not isinstance(lease, dict):
         return False
+    if lease.get("_corrupt_store"):
+        return True
     lease_project_id = lease.get("projectId")
     if project_id is not None and lease_project_id is not None:
         with suppress(TypeError, ValueError):

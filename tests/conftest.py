@@ -4,11 +4,12 @@ App fixtures use disposable data/state dirs; tests of default paths provide
 their own sandbox HOME or explicit settings.
 
 When running inside a macOS Seatbelt agent sandbox (strictly gated on `darwin`,
-no `CI`/`GITHUB_ACTIONS`, and `TPF_LLM_TOOL` or `STACKOS_ALLOW_SANDBOX_SKIPS=1`),
-four one-time kernel capability probes skip only the exact enumerated tests that
-require Seatbelt-blocked OS primitives (socket bind, `/bin/ps` setuid exec,
-disposable macOS Keychain creation, or `/Applications/Claude.app` stat), never
-masking failures in CI or normal developer terminals.
+no `CI`/`GITHUB_ACTIONS`, and verified sandbox HOME container or explicit
+`STACKOS_ALLOW_SANDBOX_SKIPS=1`), four one-time kernel capability probes skip
+only the exact enumerated tests that require Seatbelt-blocked OS primitives
+(socket bind, `/bin/ps` setuid exec, disposable macOS Keychain creation, or
+`/Applications/Claude.app` stat) on strict `errno.EPERM` (never `EACCES`),
+never masking failures in CI or normal developer terminals.
 """
 
 from __future__ import annotations
@@ -35,12 +36,17 @@ _SEATBELT_TAG_PREFIX = "[macos-seatbelt:"
 
 def _seatbelt_skips_enabled() -> bool:
     """Enable Seatbelt capability skips strictly in local macOS agent sandboxes, never in CI."""
+    home_str = os.environ.get("HOME", "")
+    in_agent_sandbox_home = "/.gemini/users/" in home_str or bool(
+        os.environ.get("GEMINI_WORKSPACE_DIR")
+    )
     return (
         sys.platform == "darwin"
         and not os.environ.get("CI")
         and not os.environ.get("GITHUB_ACTIONS")
-        and bool(
-            os.environ.get("TPF_LLM_TOOL") or os.environ.get("STACKOS_ALLOW_SANDBOX_SKIPS") == "1"
+        and (
+            os.environ.get("STACKOS_ALLOW_SANDBOX_SKIPS") == "1"
+            or (bool(os.environ.get("TPF_LLM_TOOL")) and in_agent_sandbox_home)
         )
     )
 
@@ -51,8 +57,6 @@ def _socket_bind_blocked() -> bool:
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
             sock.bind(("127.0.0.1", 0))
-    except PermissionError:
-        return True
     except OSError as exc:
         if exc.errno == errno.EPERM:
             return True
@@ -61,8 +65,6 @@ def _socket_bind_blocked() -> bool:
             unix_path = str(Path(tmp) / "probe.sock")
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as usock:
                 usock.bind(unix_path)
-    except PermissionError:
-        return True
     except OSError as exc:
         if exc.errno == errno.EPERM:
             return True
@@ -80,8 +82,6 @@ def _ps_exec_blocked() -> bool:
             timeout=2,
             check=False,
         )
-    except PermissionError:
-        return True
     except OSError as exc:
         if exc.errno == errno.EPERM:
             return True
@@ -90,59 +90,26 @@ def _ps_exec_blocked() -> bool:
 
 @lru_cache(maxsize=1)
 def _macos_keychain_blocked() -> bool:
-    """Return True if macOS Seatbelt blocks disposable Keychain creation via `/usr/bin/security`."""
+    """Return True if macOS Seatbelt isolates default Keychain (`SecKeychainCopyDefault`)."""
     try:
-        with tempfile.TemporaryDirectory() as tmp:
-            kc_path = str(Path(tmp) / "seatbelt-probe.keychain-db")
-            create = subprocess.run(
-                ["/usr/bin/security", "create-keychain", "-p", "probe-pass", kc_path],
-                capture_output=True,
-                text=True,
-                timeout=5,
-                check=False,
-            )
-            if create.returncode != 0:
-                return True
-            add = subprocess.run(
-                [
-                    "/usr/bin/security",
-                    "add-generic-password",
-                    "-a",
-                    "probe-acct",
-                    "-s",
-                    "stackos-seatbelt-probe",
-                    "-w",
-                    "secret",
-                    "-U",
-                    kc_path,
-                ],
-                capture_output=True,
-                text=True,
-                timeout=5,
-                check=False,
-            )
-            subprocess.run(
-                ["/usr/bin/security", "delete-keychain", kc_path],
-                capture_output=True,
-                text=True,
-                timeout=5,
-                check=False,
-            )
-            return add.returncode != 0
-    except PermissionError:
-        return True
+        probe = subprocess.run(
+            ["/usr/bin/security", "default-keychain"],
+            capture_output=True,
+            text=True,
+            timeout=3,
+            check=False,
+        )
+        return probe.returncode != 0 or not probe.stdout.strip()
     except OSError as exc:
         return exc.errno == errno.EPERM
 
 
 @lru_cache(maxsize=1)
 def _applications_stat_blocked() -> bool:
-    """Return True if Python 3.12+ `Path.exists()` raises `PermissionError` on Claude.app."""
+    """Return True if Python 3.12+ `Path.exists()` raises `EPERM` on Claude.app."""
     try:
         Path("/Applications/Claude.app").exists()
         Path("/Applications/Claude Desktop.app").exists()
-    except PermissionError:
-        return True
     except OSError as exc:
         return exc.errno == errno.EPERM
     return False
