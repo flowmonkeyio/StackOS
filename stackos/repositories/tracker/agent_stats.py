@@ -165,6 +165,11 @@ def _receipt_items(
         (f"runtime_interruptions:{position}", item, "receipt")
         for position, item in enumerate(interruptions if isinstance(interruptions, list) else [])
     )
+    continuations = automatic.get("schema_continuations")
+    observations.extend(
+        (f"schema_continuations:{position}", item, "receipt")
+        for position, item in enumerate(continuations if isinstance(continuations, list) else [])
+    )
     corrections = automatic.get("reporting_corrections")
     observations.extend(
         (f"reporting_corrections:{position}:{receipt_key}", item, receipt_key)

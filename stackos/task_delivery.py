@@ -8,7 +8,7 @@ import subprocess
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import suppress
 from copy import deepcopy
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import UTC, datetime
 from functools import partial
 from hashlib import sha256
@@ -81,6 +81,9 @@ from stackos.workflows.run_plan_schema import (
 
 LAUNCH_AUTHORITY_BOUNDARY = (
     "Use only explicitly assigned operations, subject to normal native approval. "
+    "Explicitly granted workflow-step action.execute provider calls declared on the "
+    "current frozen step contract are authorized external actions, not StackOS "
+    "task-lifecycle mutations. "
     "Assigned planning may materialize contract-declared child tickets and dependencies "
     "only in the current task/run and declared attachment steps, then inspect the graph "
     "and return outputs. This grants no claim/record/accept/dispatch authority. "
@@ -258,6 +261,55 @@ def _report_correction_instruction(correction: dict[str, Any]) -> str:
         "Key-only diagnostics do not establish that content is harmless. Return the complete "
         "strict result envelope once."
     )
+
+
+def _schema_continuation_instruction(reason: str, attempt: int) -> str:
+    fail_closed = (
+        "Fail closed: if any required inspection, file read, or proof check was "
+        "blocked by a tool permission denial or missing access, return status "
+        "'blocked' (and workflow verdict 'BLOCK' where declared) naming the denied "
+        "check instead of guessing or claiming unverified checks passed."
+    )
+    if reason == "stale_structured_output_replay":
+        return (
+            "This resumed native session returned a prior attempt's retained "
+            "structured_output verbatim instead of emitting a fresh structured_output "
+            f"for attempt {attempt}. Inspect the current candidate and accepted "
+            f"receipts, then emit a fresh native structured_output for attempt {attempt} "
+            f"whose summary explicitly cites attempt {attempt} without repeating "
+            f"completed mutations. {fail_closed}"
+        )
+    return (
+        "This native session completed its prior turn without emitting native "
+        "structured_output. Return required JSON-schema output for your completed "
+        f"assessment now without repeating completed mutations. {fail_closed}"
+    )
+
+
+def _prior_antigravity_thread_result(
+    evidence: dict[str, Any], phase: str, thread_id: str | None
+) -> dict[str, Any] | None:
+    """Return the latest prior attempt's structured result retained on this Antigravity thread."""
+    if not isinstance(thread_id, str) or not thread_id.strip():
+        return None
+    current_attempt = evidence.get("attempt")
+    for prior_attempt in reversed(evidence.get("attempts", [])):
+        if not isinstance(prior_attempt, dict):
+            continue
+        if (
+            isinstance(current_attempt, int)
+            and isinstance(prior_attempt.get("attempt"), int)
+            and prior_attempt["attempt"] >= current_attempt
+        ):
+            continue
+        prior_receipt = prior_attempt.get(phase)
+        if (
+            isinstance(prior_receipt, dict)
+            and prior_receipt.get("thread_id") == thread_id
+            and isinstance(prior_receipt.get("result"), dict)
+        ):
+            return prior_receipt["result"]
+    return None
 
 
 def _reporting_basis(
@@ -2596,6 +2648,20 @@ def _require_delivery_directory(session, task, directory):
             "The working directory is already owned by an active task",
             data={"project_dir": str(directory), "next_operations": ["tracker.get"]},
         )
+    headless_lease = _read_active_headless_lease(session)
+    if _headless_lease_conflicts(
+        headless_lease,
+        project_id=getattr(task, "project_id", None),
+        directory=directory,
+    ):
+        raise ValidationError(
+            "The working directory is already owned by an active task",
+            data={
+                "project_dir": str(directory),
+                "headless_issue_id": (headless_lease or {}).get("issueId"),
+                "next_operations": ["tracker.get"],
+            },
+        )
 
 
 def _queue_delivery(session: Session, repo: TrackerRepository, project_id, task_key, **changes):
@@ -4296,8 +4362,107 @@ def reconcile_delivery_holds(session_factory, scheduler):
             session.commit()
 
 
+def _headless_state_dir_for_session(session: Session | None = None) -> Path | None:
+    """Resolve headless lease state_dir for `session` without leaking host paths into tmp tests."""
+    import os
+
+    from stackos.config import get_settings
+
+    settings = get_settings()
+    if session is not None:
+        bind = session.get_bind()
+        db_file = getattr(getattr(bind, "url", None), "database", None)
+        if isinstance(db_file, str) and db_file and db_file != ":memory:":
+            with suppress(OSError):
+                db_resolved = Path(db_file).expanduser().resolve()
+                if db_resolved == Path(settings.db_path).expanduser().resolve():
+                    return Path(settings.state_dir)
+                sibling_state = db_resolved.parent.parent / "state"
+                if (sibling_state / "slice_leases.json").is_file():
+                    return sibling_state
+            return None
+        if db_file == ":memory:":
+            return None
+    if os.environ.get("STACKOS_STATE_DIR", "").strip():
+        return Path(settings.state_dir)
+    return None
+
+
+def _reap_headless_slice_lease(
+    session_factory: Callable[[], Session] | None = None,
+) -> None:
+    """Reap dead/post-sleep headless slice leases on daemon startup and ticket claim."""
+    import logging
+
+    try:
+        from stackos.headless.lease import SliceLeaseManager
+
+        state_dir: Path | None = None
+        if session_factory is not None:
+            with session_factory() as probe_session:
+                state_dir = _headless_state_dir_for_session(probe_session)
+        else:
+            state_dir = _headless_state_dir_for_session(None)
+        if state_dir is not None:
+            SliceLeaseManager(state_dir).reap_if_stale()
+    except Exception:
+        logging.getLogger(__name__).debug("Headless slice lease reap failed", exc_info=True)
+
+
+def _read_active_headless_lease(session: Session) -> dict[str, Any] | None:
+    """Fast non-sleeping read of any live headless slice lease matching `session`."""
+    import logging
+
+    state_dir: Path | None = None
+    try:
+        from stackos.headless.lease import read_active_lease_for_daemon
+
+        state_dir = _headless_state_dir_for_session(session)
+        if state_dir is None:
+            return None
+        return read_active_lease_for_daemon(state_dir)
+    except Exception:
+        logging.getLogger(__name__).warning("Headless slice lease read failed", exc_info=True)
+        if state_dir is not None and (state_dir / "slice_leases.json").exists():
+            return {"_corrupt_store": True, "issueId": "corrupt-slice-lease-store"}
+        return None
+
+
+def _headless_lease_conflicts(
+    lease: dict[str, Any] | None,
+    *,
+    project_id: int | None,
+    directory: Path | None,
+) -> bool:
+    """Return True when an active headless slice lease owns `project_id` or `directory`."""
+    if not isinstance(lease, dict):
+        return False
+    if lease.get("_corrupt_store"):
+        return True
+    lease_project_id = lease.get("projectId")
+    if project_id is not None and lease_project_id is not None:
+        with suppress(TypeError, ValueError):
+            if int(lease_project_id) == int(project_id):
+                return True
+    if directory is not None:
+        with suppress(OSError):
+            dir_resolved = directory.expanduser().resolve()
+            for key in ("repoPath", "worktreePath"):
+                raw_path = lease.get(key)
+                if isinstance(raw_path, str) and raw_path.strip():
+                    cand = Path(raw_path).expanduser().resolve()
+                    if (
+                        _same_directory(dir_resolved, cand)
+                        or dir_resolved.is_relative_to(cand)
+                        or cand.is_relative_to(dir_resolved)
+                    ):
+                        return True
+    return False
+
+
 def continue_delivery(*, session_factory, scheduler):
     """One startup scan; no timer, liveness polling, or historical failure retry."""
+    _reap_headless_slice_lease(session_factory)
     with managed_launch_lock, session_factory() as session:
         session.connection().exec_driver_sql("BEGIN IMMEDIATE")
         if ManagedUpgradeRepository(session).active():
@@ -4409,10 +4574,12 @@ def _reserve_delivery(session_factory, scheduler):
     """Reserve one slot under the existing launch lock, before job registration."""
     from stackos.repositories.projects import ProjectRepository
 
+    _reap_headless_slice_lease(session_factory)
     with managed_launch_lock, session_factory() as session:
         session.connection().exec_driver_sql("BEGIN IMMEDIATE")
         if ManagedUpgradeRepository(session).active():
             return None
+        headless_lease = _read_active_headless_lease(session)
         identity = _admission_id(scheduler)
         capacities = {
             row["project_id"]: row for row in delivery_capacity(session, scheduler)["projects"]
@@ -4432,6 +4599,18 @@ def _reserve_delivery(session_factory, scheduler):
                 continue
             state = (task.metadata_json or {})["delivery"]
             if not _delivery_active(task, state.get("handoff_id")):
+                continue
+            raw_project_dir = state.get("project_dir")
+            task_project_dir = (
+                Path(raw_project_dir).expanduser().resolve()
+                if isinstance(raw_project_dir, str) and raw_project_dir.strip()
+                else None
+            )
+            if _headless_lease_conflicts(
+                headless_lease,
+                project_id=task.project_id,
+                directory=task_project_dir,
+            ):
                 continue
             checkpoint = state.get("upgrade_checkpoint") or {}
             if (
@@ -5605,6 +5784,7 @@ def run_delivery(
                 else "delivery"
             )
             reporting_correction = None
+            schema_continuation: str | None = None
             while True:
                 schema = RESULT_SCHEMA
                 selected_role = (
@@ -5975,6 +6155,12 @@ def run_delivery(
                                 "phase": phase,
                                 **(
                                     {
+                                        "continuation": _schema_continuation_instruction(
+                                            schema_continuation, evidence["attempt"]
+                                        )
+                                    }
+                                    if schema_continuation and reporting_correction is None
+                                    else {
                                         "continuation": (
                                             "This session was interrupted. Check prior progress "
                                             "and the current workspace before continuing. "
@@ -6054,6 +6240,63 @@ def run_delivery(
                 # The shared schema owner also protects controlled/injected harnesses.
                 result = validate_agent_result(result, schema, host_key)
                 observed = evidence[phase]
+                prior_antigravity_result = (
+                    _prior_antigravity_thread_result(evidence, phase, result.thread_id)
+                    if host_key == "antigravity"
+                    and reporting_correction is None
+                    and resume_thread_id is not None
+                    and result.thread_id == resume_thread_id
+                    else None
+                )
+                stale_antigravity_replay = (
+                    prior_antigravity_result is not None
+                    and result.ok
+                    and result.result == prior_antigravity_result
+                )
+                already_continued = bool(schema_continuation) or any(
+                    isinstance(item, dict)
+                    and item.get("attempt") == evidence.get("attempt")
+                    and item.get("phase") == phase
+                    for item in evidence.get("schema_continuations", [])
+                )
+                continuation_reason: str | None = None
+                if (
+                    host_key == "antigravity"
+                    and not already_continued
+                    and reporting_correction is None
+                    and result.exit_code == 0
+                    and isinstance(result.thread_id, str)
+                    and result.thread_id.strip()
+                    and (resume_thread_id is None or result.thread_id == resume_thread_id)
+                    and sessions.get(phase, {}).get("thread_id") in {None, result.thread_id}
+                    and not (
+                        (other := sessions.get("review" if phase == "delivery" else "delivery"))
+                        and other["host_key"] == host_key
+                        and other["thread_id"] == result.thread_id
+                    )
+                    and not any(
+                        item.get("session", {}).get("host_key") == host_key
+                        and item.get("session", {}).get("thread_id") == result.thread_id
+                        for item in evidence.get("review_replacements", [])
+                    )
+                    and not invocation_cancelled()
+                ):
+                    if (
+                        result.error
+                        == "Invalid Antigravity result: missing native structured_output."
+                    ):
+                        continuation_reason = "missing_structured_output"
+                    elif stale_antigravity_replay:
+                        continuation_reason = "stale_structured_output_replay"
+                if stale_antigravity_replay:
+                    result = replace(
+                        result,
+                        result=None,
+                        error=(
+                            "Invalid Antigravity result: resumed session replayed stale "
+                            "structured_output from a prior attempt."
+                        ),
+                    )
                 if restart_of := observed.get("execution", {}).get("restart_of"):
                     previous = next(
                         (
@@ -6108,6 +6351,38 @@ def run_delivery(
                     "usage": final_usage,
                     "validated_outcome": None,
                 }
+                if continuation_reason is not None:
+                    continued = False
+                    with managed_launch_lock, session_factory() as session:
+                        repo = TrackerRepository(session)
+                        task = _task(repo, project_id, task_key)
+                        if not invocation_cancelled() and _delivery_active(task, handoff_id):
+                            schema_continuation = continuation_reason
+                            sessions[phase] = {
+                                **identity,
+                                "thread_id": result.thread_id,
+                                **session_snapshot,
+                            }
+                            evidence.setdefault("schema_continuations", []).append(
+                                {
+                                    "attempt": evidence["attempt"],
+                                    "phase": phase,
+                                    "thread_id": result.thread_id,
+                                    "invocation_id": observed.get("execution", {}).get(
+                                        "invocation_id"
+                                    ),
+                                    "reason": continuation_reason,
+                                    "tool_permission_denied": any(
+                                        d.get("code") == "tool_permission_denied"
+                                        for d in result.diagnostics
+                                    ),
+                                    "receipt": deepcopy(evidence[phase]),
+                                }
+                            )
+                            _save_evidence(repo, project_id, ticket_key, evidence)
+                            continued = True
+                    if continued:
+                        continue
                 value = result.result or {}
                 decision = value.get("status")
                 outputs = {}
@@ -6835,8 +7110,10 @@ def run_delivery(
                     evidence["candidate"] = rejected_archive or (
                         {"base_commit_sha": rejected_sha} if rejected_sha else {}
                     )
+                    schema_continuation = None
                     phase = "delivery"
                 elif phase == "delivery" and workflow_step is None:
+                    schema_continuation = None
                     phase = "review"
                 else:
                     break

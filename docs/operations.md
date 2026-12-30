@@ -1232,6 +1232,41 @@ commands. For direct REST, direct daemon MCP, or generic `ops call`, pass
 `response_mode: "raw"` or `"standard"` when the full diagnostic row payload is
 needed.
 
+### Headless delivery CLI
+
+Use `stackos headless` for zero-popup Linear-driven bounded-slice execution
+backed by the canonical `repos.yaml` registry (`~/.config/stackos/repos.yaml`
+or `STACKOS_REPOS_FILE`), SQLite project bindings, PID + `15s` heartbeat slice
+leases (`slice_leases.json`), write-scope jail enforcement, and the Carbon
+High / Triad structured-review arbiter:
+
+```bash
+stackos headless preflight --project mybrickstack
+stackos headless deliver MYB-325 --reviewer-mode single
+stackos headless watch --interval 60 --project mybrickstack
+```
+
+- `stackos headless preflight [--project <id|slug>] [--offline] [--json]`
+  validates canonical `repos.yaml` binding, repo-pinned preset versions and
+  SHA-256 digests (`PRESET_OK`, `REPO_PIN_BEHIND_LATEST`,
+  `PRESET_ACTIVATION_PENDING`, `PRESET_VERSION_DEPRECATED`,
+  `PRESET_VERSION_MISSING`, `PRESET_DIGEST_MISMATCH`), clean git base,
+  fail-closed slice lease health (reaping stale/dead PIDs to `interrupted`
+  once child process groups retire while preserving worktree receipts),
+  `LINEAR_API_KEY`, and `gh auth status`.
+- `stackos headless deliver <ISSUE_ID> [--project <id|slug>] [--reviewer-mode single|triad] [--max-files N] [--gate-cmd "..."] [--allow-glob "..."] [--dry-run] [--json]`
+  acquires and heartbeats the single-active-slice lease before creating or
+  resuming `.worktrees/<ISSUE_ID>`, injects a pre-computed Hoplon context pack,
+  enforces the deterministic proof gate and write-scope diff jail
+  (unconditionally denying `.codex/agents/*`, gitignored leaks, or protected
+  control-file drift), runs the structured-output fallback + arbiter review
+  gate, verifies the approved Git tree SHA on commit, and opens/updates a
+  `--draft` pull request or posts a `needs-owner` Decision Card to Linear.
+- `stackos headless watch [--interval 60] [--project <id|slug>] [--queue-label stackos] [--queue-state Todo] [--owner-label needs-owner] [--reviewer-mode single|triad] [--once] [--json]`
+  polls Linear via `LINEAR_API_KEY` for ready queue issues without
+  `needs-owner` and resumes parked worktrees once an authorized owner replies
+  (recording a durable consumption cursor) and clears `needs-owner`.
+
 ## Presets, extensions and readiness
 
 Agent preset setup reuses the same operation infrastructure. Use

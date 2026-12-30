@@ -523,7 +523,11 @@ operator-requested follow-up after closeout, use `tracker.reopen` with
 the linked lifecycle as needed. `runPlan.abort` aborts the workflow task and
 unfinished linked tickets. `tracker.rejectTask` is an operator rejection
 override aborting the task and all child tickets. Completed or failed plans
-cannot be rejected via tracker state.
+cannot be rejected via tracker state. Existing plans keep the template steps,
+action grants and schemas frozen at creation; after a workflow template upgrade,
+create a new `runPlan` (and abort or leave the older plan as history) whenever
+execution needs newly added grants, steps or schemas instead of reopening the
+old frozen plan.
 
 ### Board and status
 

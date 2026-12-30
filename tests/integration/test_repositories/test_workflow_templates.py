@@ -128,6 +128,7 @@ def test_builtin_templates_can_be_listed_and_described(session: Session) -> None
     assert described.spec.steps[0].id == "clarify-goal"
     assert [item.key for item in engineering_listing.templates] == [
         "engineering.bounded-slice",
+        "engineering.bounded-verification",
         "engineering.tracked-delivery",
     ]
     assert [item.key for item in branding_listing.templates] == [
@@ -1403,3 +1404,40 @@ def test_website_seo_analysis_has_public_fallback_and_evidence_contract(
     }
     assert {"action.execute", "browser.session.start"} <= map_tools
     assert "browser.cli.run" not in map_tools
+
+
+def test_bounded_slice_build_grants_comments_and_bounded_verification_validates(
+    session: Session, project_id: int
+) -> None:
+    loader = WorkflowTemplateLoader(session)
+    bounded_slice = loader.describe_template(
+        key="engineering.bounded-slice", plugin_slug="engineering", project_id=project_id
+    )
+    build_step = next(step for step in bounded_slice.spec.steps if step.id == "build")
+    assert "comments" in build_step.action_refs
+
+    repo = RunPlanRepository(session)
+    plan = repo.create(
+        project_id=project_id,
+        template_key="engineering.bounded-verification",
+        inputs_json={"goal": "ENG-123"},
+    ).data
+    run = repo.start(plan.id, project_id=project_id).data
+    for step, key, payload in (
+        (
+            "verify",
+            "candidate",
+            {
+                "issue_ref": "ref",
+                "status": "proved",
+                "brief": "Clean",
+                "tree": "b" * 40,
+                "evidence": "ok",
+            },
+        ),
+        ("review", "assessment", {"verdict": "PASS", "tree": "b" * 40, "evidence": "ok"}),
+        ("handoff", "receipt", {"outcome": "verified", "comment_ref": "c-1"}),
+    ):
+        scope = dict(run_plan_id=plan.id, run_id=run.run_id, step_id=step)
+        repo.claim_step(**scope)
+        repo.record_step(**scope, status=RunPlanStepStatus.SUCCESS, result_json={key: payload})

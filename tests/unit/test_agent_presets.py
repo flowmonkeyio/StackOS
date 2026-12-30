@@ -939,7 +939,7 @@ def test_sdlc_delegation_contracts_cover_handoffs_and_independent_acceptance() -
         "planning": "0.7.35",
         "architecture": "0.6.14",
         "test-designer": "0.6.19",
-        "delivery": "0.7.34",
+        "delivery": "0.7.35",
         "delivery-reviewer": "0.6.36",
         "rca-investigator": "0.1.2",
     }
@@ -1743,3 +1743,16 @@ def test_agent_preset_schema_rejects_secret_looking_values() -> None:
 
     assert result.valid is False
     assert "must not contain secrets" in result.errors[0].message
+
+
+def test_delivery_preset_allows_step_granted_external_provider_actions() -> None:
+    preset = AgentPresetLoader().describe_preset(key="stackos.sdlc.delivery").preset
+    must_not = " ".join(preset.prompt_contract.must_not_do)
+    assert "explicitly granted action.execute provider contracts" in must_not
+    assert "not StackOS task-lifecycle mutations" in task_delivery_boundary()
+
+
+def task_delivery_boundary() -> str:
+    from stackos.task_delivery import LAUNCH_AUTHORITY_BOUNDARY
+
+    return LAUNCH_AUTHORITY_BOUNDARY
