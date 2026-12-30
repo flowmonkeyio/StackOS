@@ -45,6 +45,36 @@ class _RepoLoader(yaml.SafeLoader):
         return mapping
 
 
+_OPTIONAL_REPO_KEYS = frozenset(
+    {
+        "path",
+        "baseBranch",
+        "base_branch",
+        "gateCommand",
+        "gate_command",
+        "allowedWriteGlobs",
+        "allowed_write_globs",
+        "maxFiles",
+        "max_files",
+        "projectId",
+        "project_id",
+    }
+)
+
+
+def _extract_repo_path(value: Any) -> str:
+    if isinstance(value, str) and value.strip():
+        return value
+    if isinstance(value, dict):
+        unknown = set(value) - _OPTIONAL_REPO_KEYS
+        if unknown:
+            raise ValueError(f"Unsupported repository configuration keys: {sorted(unknown)}")
+        raw_path = value.get("path")
+        if isinstance(raw_path, str) and raw_path.strip():
+            return raw_path
+    raise ValueError("Expected repository names and paths")
+
+
 def load_repos() -> dict[str, Path]:
     """Read one trusted file, resolving relative paths beside that file."""
     override = os.getenv("STACKOS_REPOS_FILE")
@@ -74,14 +104,10 @@ def load_repos() -> dict[str, Path]:
         raise ValueError("Expected a nonempty repository mapping")
     paths = {}
     for name, value in repos.items():
-        if (
-            not isinstance(name, str)
-            or not name.strip()
-            or not isinstance(value, str)
-            or not value.strip()
-        ):
+        if not isinstance(name, str) or not name.strip():
             raise ValueError("Expected repository names and paths")
-        paths[name] = config.parent / Path(value).expanduser()
+        raw_path = _extract_repo_path(value)
+        paths[name] = config.parent / Path(raw_path).expanduser()
     return paths
 
 

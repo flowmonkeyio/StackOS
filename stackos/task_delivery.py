@@ -4348,8 +4348,18 @@ def reconcile_delivery_holds(session_factory, scheduler):
             session.commit()
 
 
+def _reap_headless_slice_lease() -> None:
+    """Reap dead/post-sleep headless slice leases on daemon startup and ticket claim."""
+    with suppress(Exception):
+        from stackos.config import get_settings
+        from stackos.headless.lease import SliceLeaseManager
+
+        SliceLeaseManager(Path(get_settings().state_dir)).reap_if_stale()
+
+
 def continue_delivery(*, session_factory, scheduler):
     """One startup scan; no timer, liveness polling, or historical failure retry."""
+    _reap_headless_slice_lease()
     with managed_launch_lock, session_factory() as session:
         session.connection().exec_driver_sql("BEGIN IMMEDIATE")
         if ManagedUpgradeRepository(session).active():
@@ -4461,6 +4471,7 @@ def _reserve_delivery(session_factory, scheduler):
     """Reserve one slot under the existing launch lock, before job registration."""
     from stackos.repositories.projects import ProjectRepository
 
+    _reap_headless_slice_lease()
     with managed_launch_lock, session_factory() as session:
         session.connection().exec_driver_sql("BEGIN IMMEDIATE")
         if ManagedUpgradeRepository(session).active():
@@ -6983,10 +6994,10 @@ def run_delivery(
                     evidence["candidate"] = rejected_archive or (
                         {"base_commit_sha": rejected_sha} if rejected_sha else {}
                     )
-                    schema_continuation = False
+                    schema_continuation = None
                     phase = "delivery"
                 elif phase == "delivery" and workflow_step is None:
-                    schema_continuation = False
+                    schema_continuation = None
                     phase = "review"
                 else:
                     break

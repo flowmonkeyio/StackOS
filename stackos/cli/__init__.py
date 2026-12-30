@@ -82,6 +82,7 @@ from .doctor_commands import (
     mcp_host_status,
 )
 from .finance_recovery_commands import finance_recover
+from .headless_commands import headless_deliver, headless_preflight, headless_watch
 from .launchd import (
     _install_launchd_autostart,
     _launchctl,

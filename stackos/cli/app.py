@@ -67,6 +67,13 @@ backups_app = typer.Typer(
 )
 app.add_typer(backups_app, name="backups")
 
+headless_app = typer.Typer(
+    name="headless",
+    help="Native headless Linear delivery runner, preflight validator, and lease-hardened watcher.",
+    no_args_is_help=True,
+)
+app.add_typer(headless_app, name="headless")
+
 
 def _exit(code: int) -> None:
     """Exit via typer.Exit so context managers (e.g. uvicorn) unwind cleanly."""
@@ -105,6 +112,7 @@ __all__ = [
     "agent_requests_app",
     "app",
     "autostart_app",
+    "headless_app",
     "ops_app",
     "run_plans_app",
     "tracker_app",

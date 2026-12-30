@@ -238,6 +238,22 @@ def decode_result(
     return stream.result()
 
 
+def extract_terminal_response_text(text: str) -> str | None:
+    """Extract raw terminal response text from an Antigravity stream-json capture when present."""
+    stream = _Stream()
+    for line in text.splitlines():
+        stream.feed(line)
+    if stream.error is not None or stream.terminal is None:
+        return None
+    if stream.terminal.get("status") != "SUCCESS" or stream.terminal.get("error"):
+        return None
+    for key in ("response", "output", "text"):
+        candidate = stream.terminal.get(key)
+        if isinstance(candidate, str) and candidate.strip():
+            return candidate
+    return None
+
+
 def _session_settings(sandbox: AgentSandbox, home: Path) -> dict[str, Any]:
     # --settings overrides object-valued keys too. Carry existing approval/deny
     # rules explicitly rather than replacing them with our MCP allow list.
