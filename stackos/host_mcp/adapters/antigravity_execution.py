@@ -212,6 +212,8 @@ class _Stream:
             _terminal_response_text(terminal)
             if terminal is not None
             and self.error is None
+            and self.session is not None
+            and terminal.get("conversation_id") == self.session
             and terminal.get("status") == "SUCCESS"
             and not terminal.get("error")
             else None
@@ -260,7 +262,12 @@ def extract_terminal_response_text(text: str) -> str | None:
     stream = _Stream()
     for line in text.splitlines():
         stream.feed(line)
-    if stream.error is not None or stream.terminal is None:
+    if (
+        stream.error is not None
+        or stream.terminal is None
+        or stream.session is None
+        or stream.terminal.get("conversation_id") != stream.session
+    ):
         return None
     if stream.terminal.get("status") != "SUCCESS" or stream.terminal.get("error"):
         return None

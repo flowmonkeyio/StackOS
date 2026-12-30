@@ -713,6 +713,7 @@ def test_headless_deliver_watch_and_cli_preflight(
         "description": "Harden structured review fallback.",
         "url": "",
         "updatedAt": "2026-12-30T10:00:00Z",
+        "creator": {"id": "u-adi", "name": "Adi", "email": "adi@example.org"},
         "state": {"id": "st-todo", "name": "Todo", "type": "unstarted"},
         "team": {"id": "team-myb", "key": "MYB", "name": "MYB"},
         "project": {"id": "proj-17", "name": "myBrickStack"},
@@ -1541,6 +1542,91 @@ def test_round2_f02_f03_f11_f15_production_raw_text_p1_preservation_and_redactio
     )
     assert failed_proc_res.raw_text is None
 
+    # Exercise the FULL production _default_host_reviewer_factory -> host_mcp.run_agent ->
+    # antigravity_execution.run_agent -> execute_json_agent boundary!
+    import stackos.host_mcp.adapters.antigravity as ag_adapter
+    import stackos.host_mcp.adapters.antigravity_execution as ag_exec
+    import stackos.host_mcp.service as hmcp_service
+    from stackos.headless.config import RepoContract
+    from stackos.headless.lease import HeadlessExecutionFence
+    from stackos.headless.runner import _default_host_reviewer_factory
+
+    ag_home = tmp_path / "ag-home"
+    ag_settings = ag_home / ".gemini" / "antigravity-cli" / "settings.json"
+    ag_settings.parent.mkdir(parents=True)
+    ag_settings.write_text('{"permissions": {"allow": []}}', encoding="utf-8")
+    fake_agy_bin = tmp_path / "fake-agy"
+    fake_agy_bin.write_text(
+        f"#!{sys.executable}\n"
+        "import json, os, sys\n"
+        "if '--version' in sys.argv:\n"
+        "    print('1.5.14')\n"
+        "    sys.exit(0)\n"
+        "if 'models' in sys.argv:\n"
+        "    print('gemini-4-carbon-high\\tGemini 4 Carbon High')\n"
+        "    sys.exit(0)\n"
+        "cwd = os.getcwd()\n"
+        f"tree = {tree_sha!r}\n"
+        "print(json.dumps({'event': 'init', 'conversation_id': 'ag-full-1', "
+        "'init': {'cwd': cwd, 'permission_mode': 'proceed-in-sandbox'}}), flush=True)\n"
+        "resp = '```json\\n' + json.dumps({"
+        "'verdict': 'PASS', 'tree': tree, "
+        "'evidence': 'Full run_agent boundary verified.', 'findings': []"
+        "}) + '\\n```'\n"
+        "print(json.dumps({'event': 'result', 'result': {"
+        "'conversation_id': 'ag-full-1', 'status': 'SUCCESS', 'response': resp}}), flush=True)\n",
+        encoding="utf-8",
+    )
+    fake_agy_bin.chmod(0o755)
+    monkeypatch.setattr(ag_exec, "default_home", lambda: ag_home)
+    monkeypatch.setattr(hmcp_service, "default_home", lambda: ag_home)
+    monkeypatch.setattr(ag_exec, "resolve_antigravity_bin", lambda: str(fake_agy_bin))
+    monkeypatch.setattr(ag_adapter, "resolve_antigravity_bin", lambda: str(fake_agy_bin))
+
+    dummy_contract = RepoContract(
+        name="agRepo",
+        repo_path=tmp_path.resolve(),
+        config_path=tmp_path / "repos.yaml",
+        base_branch="main",
+        project_id=18,
+        project_slug="formabrick",
+        project_name="FormABrick",
+        workspace_binding_id=18,
+        git_remote_url=None,
+        gate_command=(sys.executable, "-c", "pass"),
+        allowed_write_globs=("**",),
+        max_files=5,
+        preset_pins=(),
+        delivery_config={
+            "agents": {
+                "review_agent": {
+                    "host_key": "antigravity",
+                    "model": "gemini-4-carbon-high",
+                }
+            }
+        },
+    )
+    full_fence_mgr = SliceLeaseManager(tmp_path / "f02-lease-state", wake_grace_seconds=0.0)
+    full_lease = full_fence_mgr.acquire(issue_id="MYB-F02", worktree_path=tmp_path, pid=os.getpid())
+    full_fence = HeadlessExecutionFence(full_fence_mgr, full_lease.leaseId)
+    callers = _default_host_reviewer_factory(
+        dummy_contract,
+        tmp_path.resolve(),
+        "single",
+        {"issue_id": "MYB-F02", "candidate_tree_sha": tree_sha},
+        execution_fence=full_fence,
+    )
+    full_recovered = execute_reviewer_with_fallback(
+        callers[0][0],
+        callers[0][1],
+        artifacts_dir=tmp_path / "f02-full-artifacts",
+        expected_tree=tree_sha,
+    )
+    full_fence_mgr.release(full_lease.leaseId)
+    assert full_recovered.outcome == "valid_verdict"
+    assert full_recovered.recovered_via_raw_json is True
+    assert full_recovered.verdict is not None and full_recovered.verdict.verdict == "PASS"
+
     # F03: Contradictory PASS with P1 finding forces BLOCK without retry or degraded override.
     attempts = 0
 
@@ -1839,6 +1925,54 @@ def test_round2_f07_f08_f09_f14_jail_owner_cursor_bindings_and_preset_digests(
         consumed_comment_ids={"cmt-owner-1"},
     )
     assert replayed_resume.ready_to_resume is False
+
+    # Fail closed when issue has neither creator/assignee nor STACKOS_LINEAR_OWNER_IDS.
+    ownerless_issue = {
+        "id": "iss-802",
+        "identifier": "MYB-802",
+        "labels": {"nodes": []},
+        "comments": {
+            "nodes": [
+                {
+                    "id": "cmt-anyone",
+                    "body": "Proceed",
+                    "createdAt": "2026-12-30T12:10:00+00:00",
+                    "user": {"id": "u-anyone", "name": "Anyone"},
+                }
+            ]
+        },
+    }
+    assert (
+        evaluate_parked_issue_resume(
+            ownerless_issue, parked_at_iso="2026-12-30T12:00:00+00:00"
+        ).ready_to_resume
+        is False
+    )
+
+    # Interrupted claim resumption: in-progress claim survives mid-delivery crash and resumes,
+    # then transitions to completed so subsequent polls never replay it.
+    from stackos.headless.runner import (
+        _claim_owner_reply,
+        _complete_owner_reply_claim,
+        _read_owner_reply_cursor,
+    )
+
+    claim_logs = tmp_path / "claim-logs"
+    _claim_owner_reply(
+        claim_logs,
+        issue_id="MYB-801",
+        comment_id="cmt-owner-1",
+        authorized_owner_id="owner-1",
+        reply_body="Approved scope change.",
+        lease_id="dead-lease-1",
+    )
+    mid_cursor = _read_owner_reply_cursor(claim_logs)
+    assert mid_cursor["active_claim"]["comment_id"] == "cmt-owner-1"
+    assert "cmt-owner-1" not in mid_cursor["consumed_comment_ids"]
+    _complete_owner_reply_claim(claim_logs, issue_id="MYB-801", comment_id="cmt-owner-1")
+    done_cursor = _read_owner_reply_cursor(claim_logs)
+    assert done_cursor["active_claim"] is None
+    assert "cmt-owner-1" in done_cursor["consumed_comment_ids"]
 
     # F09: Explicit projectId or name match with mismatched WorkspaceBinding fails closed.
     other_dir = tmp_path / "other-checkout"

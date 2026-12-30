@@ -282,9 +282,22 @@ def _authorized_owner_principals(
     return principals
 
 
+def _comment_author_principal(comment: dict[str, Any]) -> str | None:
+    user = comment.get("user")
+    if not isinstance(user, dict):
+        return None
+    uid = str(user.get("id") or "").strip()
+    if uid:
+        return uid
+    email = str(user.get("email") or "").strip().casefold()
+    return email or None
+
+
 def _comment_from_authorized_owner(
     comment: dict[str, Any], authorized_principals: set[str]
 ) -> bool:
+    if not authorized_principals:
+        return False
     user = comment.get("user")
     if not isinstance(user, dict):
         return False
@@ -292,9 +305,9 @@ def _comment_from_authorized_owner(
     email = str(user.get("email") or "").strip().casefold()
     if not uid and not email:
         return False
-    if not authorized_principals:
-        return bool(uid)
-    return uid in authorized_principals or (bool(email) and email in authorized_principals)
+    return (bool(uid) and uid in authorized_principals) or (
+        bool(email) and email in authorized_principals
+    )
 
 
 def evaluate_parked_issue_resume(
@@ -346,7 +359,7 @@ def evaluate_parked_issue_resume(
             reason="needs-owner cleared; waiting for unconsumed authorized owner reply",
         )
     latest = newer_replies[-1]
-    author_id = str((latest.get("user") or {}).get("id") or "") or None
+    author_id = _comment_author_principal(latest)
     return ParkedResumeCheck(
         ready_to_resume=True,
         owner_reply_body=latest["body"],

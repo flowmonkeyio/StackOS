@@ -48,6 +48,9 @@ from stackos.headless.lease import (
 from stackos.headless.linear_bus import (
     LinearBusError,
     LinearHeadlessClient,
+    _authorized_owner_principals,
+    _comment_author_principal,
+    _comment_from_authorized_owner,
     evaluate_parked_issue_resume,
 )
 from stackos.headless.presets import PresetResolutionResult, VersionedPresetResolver
@@ -902,6 +905,7 @@ def deliver_issue(
     dry_run: bool = False,
     owner_reply: str | None = None,
     owner_reply_id: str | None = None,
+    owner_author_id: str | None = None,
     owner_label: str = "needs-owner",
     settings: Settings | None = None,
     linear_client: LinearHeadlessClient | None = None,
@@ -989,12 +993,58 @@ def deliver_issue(
                 raise SliceLeaseConflictError(
                     f"Refusing parked resume for {issue_key}: label {owner_label!r} re-appeared"
                 )
-            if owner_reply_id in _read_consumed_owner_reply_ids(logs_dir):
+            authorized_principals = _authorized_owner_principals(refreshed_issue)
+            matched_comments = [
+                c
+                for c in (refreshed_issue.get("comments") or {}).get("nodes", [])
+                if isinstance(c, dict) and str(c.get("id") or "") == owner_reply_id
+            ]
+            if not matched_comments or not _comment_from_authorized_owner(
+                matched_comments[-1], authorized_principals
+            ):
+                lease_final_status = "parked"
+                raise SliceLeaseConflictError(
+                    f"Refusing parked resume for {issue_key}: comment {owner_reply_id!r} "
+                    "is missing or not from an authorized owner"
+                )
+            verified_author_id = _comment_author_principal(matched_comments[-1])
+            if not verified_author_id or (
+                owner_author_id is not None
+                and verified_author_id.casefold() != owner_author_id.strip().casefold()
+            ):
+                lease_final_status = "parked"
+                raise SliceLeaseConflictError(
+                    f"Refusing parked resume for {issue_key}: owner author mismatch "
+                    f"on {owner_reply_id!r}"
+                )
+            verified_body = str(matched_comments[-1].get("body") or owner_reply or "")
+            cursor = _read_owner_reply_cursor(logs_dir)
+            if owner_reply_id in cursor["consumed_comment_ids"]:
                 lease_final_status = "parked"
                 raise SliceLeaseConflictError(
                     f"Refusing duplicate replay of already-consumed owner reply {owner_reply_id}"
                 )
-            _record_consumed_owner_reply_id(logs_dir, owner_reply_id)
+            active_claim = cursor.get("active_claim")
+            if isinstance(active_claim, dict) and (
+                active_claim.get("comment_id") != owner_reply_id
+                or str(active_claim.get("issue_id") or "").upper() != issue_key
+                or str(active_claim.get("authorized_owner_id") or "").casefold()
+                != verified_author_id.casefold()
+            ):
+                lease_final_status = "parked"
+                raise SliceLeaseConflictError(
+                    f"Refusing parked resume for {issue_key}: conflicting active owner claim "
+                    f"{active_claim.get('comment_id')!r}"
+                )
+            _claim_owner_reply(
+                logs_dir,
+                issue_id=issue_key,
+                comment_id=owner_reply_id,
+                authorized_owner_id=verified_author_id,
+                reply_body=verified_body,
+                lease_id=lease.leaseId,
+            )
+            owner_reply = verified_body
             issue = refreshed_issue
 
         baseline_snapshot_path = logs_dir / "control-snapshot.json"
@@ -1300,6 +1350,11 @@ def deliver_issue(
                     issue,
                     **pub_kwargs,
                 )
+                if owner_reply_id is not None:
+                    _complete_owner_reply_claim(
+                        logs_dir, issue_id=issue_key, comment_id=owner_reply_id
+                    )
+                (logs_dir / "parked.json").unlink(missing_ok=True)
                 linear.transition_issue_state(issue, "In Review")
                 quorum_note = (
                     " (2-of-3 degraded quorum logged for audit)"
@@ -1313,7 +1368,6 @@ def deliver_issue(
                         f"independent review{quorum_note}.\nDraft PR opened: {pr_url}"
                     ),
                 )
-                (logs_dir / "parked.json").unlink(missing_ok=True)
                 lease_final_status = "completed"
                 lease_summary = {"pr_url": pr_url, "degraded_quorum": last_arbiter.degraded_quorum}
                 return DeliverOutcome(
@@ -1334,34 +1388,115 @@ def deliver_issue(
         lease_mgr.release(lease.leaseId, final_status=lease_final_status, summary=lease_summary)
 
 
-def _read_consumed_owner_reply_ids(logs_dir: Path) -> set[str]:
+def _read_owner_reply_cursor(logs_dir: Path) -> dict[str, Any]:
     cursor_path = logs_dir / "consumed-owner-replies.json"
+    default_state: dict[str, Any] = {
+        "issue_id": None,
+        "consumed_comment_ids": set(),
+        "active_claim": None,
+        "claims": {},
+    }
     if not cursor_path.is_file():
-        return set()
+        return default_state
     try:
         payload = json.loads(cursor_path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return set()
-    if not isinstance(payload, dict) or not isinstance(payload.get("consumed_comment_ids"), list):
-        return set()
-    return {str(cid) for cid in payload["consumed_comment_ids"] if cid}
+        return default_state
+    if not isinstance(payload, dict):
+        return default_state
+    raw_consumed = payload.get("consumed_comment_ids")
+    consumed_set = (
+        {str(cid) for cid in raw_consumed if cid} if isinstance(raw_consumed, list) else set()
+    )
+    raw_active = payload.get("active_claim")
+    active_claim = dict(raw_active) if isinstance(raw_active, dict) else None
+    raw_claims = payload.get("claims")
+    claims = (
+        {str(k): dict(v) for k, v in raw_claims.items() if isinstance(v, dict)}
+        if isinstance(raw_claims, dict)
+        else {}
+    )
+    return {
+        "issue_id": payload.get("issue_id"),
+        "consumed_comment_ids": consumed_set,
+        "active_claim": active_claim,
+        "claims": claims,
+    }
 
 
-def _record_consumed_owner_reply_id(logs_dir: Path, comment_id: str) -> None:
-    if not comment_id:
-        return
+def _write_owner_reply_cursor(logs_dir: Path, cursor: dict[str, Any]) -> None:
     logs_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-    existing = sorted(_read_consumed_owner_reply_ids(logs_dir) | {comment_id})
     cursor_path = logs_dir / "consumed-owner-replies.json"
+    serializable = {
+        "issue_id": cursor.get("issue_id"),
+        "consumed_comment_ids": sorted(
+            str(c) for c in cursor.get("consumed_comment_ids", set()) if c
+        ),
+        "active_claim": cursor.get("active_claim"),
+        "claims": cursor.get("claims", {}),
+    }
     with NamedTemporaryFile(
         "w", dir=logs_dir, prefix="consumed-replies.", suffix=".tmp", encoding="utf-8", delete=False
     ) as tmp:
-        json.dump({"consumed_comment_ids": existing}, tmp, indent=2, sort_keys=True)
+        json.dump(serializable, tmp, indent=2, sort_keys=True)
         tmp.flush()
         os.fsync(tmp.fileno())
         tmp_path = Path(tmp.name)
     os.chmod(tmp_path, 0o600)
     tmp_path.replace(cursor_path)
+
+
+def _read_consumed_owner_reply_ids(logs_dir: Path) -> set[str]:
+    consumed: set[str] = _read_owner_reply_cursor(logs_dir)["consumed_comment_ids"]
+    return consumed
+
+
+def _claim_owner_reply(
+    logs_dir: Path,
+    *,
+    issue_id: str,
+    comment_id: str,
+    authorized_owner_id: str,
+    reply_body: str,
+    lease_id: str,
+) -> dict[str, Any]:
+    cursor = _read_owner_reply_cursor(logs_dir)
+    now_iso = _utc_now_iso()
+    prior = cursor["claims"].get(comment_id) or {}
+    claim = {
+        "issue_id": issue_id,
+        "comment_id": comment_id,
+        "authorized_owner_id": authorized_owner_id,
+        "reply_body": reply_body,
+        "status": "in_progress",
+        "lease_id": lease_id,
+        "claimed_at": prior.get("claimed_at") or now_iso,
+        "updated_at": now_iso,
+    }
+    cursor["issue_id"] = issue_id
+    cursor["active_claim"] = claim
+    cursor["claims"][comment_id] = claim
+    _write_owner_reply_cursor(logs_dir, cursor)
+    return claim
+
+
+def _complete_owner_reply_claim(logs_dir: Path, *, issue_id: str, comment_id: str) -> None:
+    if not comment_id:
+        return
+    cursor = _read_owner_reply_cursor(logs_dir)
+    now_iso = _utc_now_iso()
+    cursor["issue_id"] = issue_id
+    cursor["consumed_comment_ids"] = set(cursor["consumed_comment_ids"]) | {comment_id}
+    claim = dict(cursor["claims"].get(comment_id) or {})
+    if claim:
+        claim["status"] = "completed"
+        claim["completed_at"] = now_iso
+        claim["updated_at"] = now_iso
+        cursor["claims"][comment_id] = claim
+    active = cursor.get("active_claim")
+    if isinstance(active, dict) and active.get("comment_id") == comment_id:
+        cursor["active_claim"] = None
+    _write_owner_reply_cursor(logs_dir, cursor)
 
 
 def _write_parked_state(
@@ -1384,6 +1519,12 @@ def _write_parked_state(
     (logs_dir / "parked.json").write_text(
         json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8"
     )
+    cursor = _read_owner_reply_cursor(logs_dir)
+    active = cursor.get("active_claim")
+    if isinstance(active, dict) and isinstance(active.get("comment_id"), str):
+        _complete_owner_reply_claim(
+            logs_dir, issue_id=issue_id, comment_id=str(active["comment_id"])
+        )
 
 
 def watch_once(
@@ -1438,20 +1579,66 @@ def watch_once(
             if not parked_at:
                 continue
             run_logs_dir = parked_file.parent
-            consumed_ids = _read_consumed_owner_reply_ids(run_logs_dir)
+            cursor = _read_owner_reply_cursor(run_logs_dir)
+            consumed_ids: set[str] = cursor["consumed_comment_ids"]
+            active_claim = cursor.get("active_claim")
             live_issue = linear.fetch_issue(issue_id)
-            resume_check = evaluate_parked_issue_resume(
-                live_issue,
-                parked_at_iso=parked_at,
-                owner_label=owner_label,
-                bot_comment_id=parked.get("bot_comment_id"),
-                consumed_comment_ids=consumed_ids,
-            )
-            if resume_check.ready_to_resume:
+
+            target_reply_id: str | None = None
+            target_author_id: str | None = None
+            target_reply_body: str | None = None
+
+            if isinstance(active_claim, dict) and (
+                str(active_claim.get("issue_id") or "").upper() == issue_id
+                and isinstance(active_claim.get("comment_id"), str)
+                and active_claim["comment_id"] not in consumed_ids
+            ):
+                # Interrupted claim exists on a vacant lease: verify labels + authorized owner.
+                live_labels = {
+                    str(lbl.get("name") or "").strip().casefold()
+                    for lbl in (live_issue.get("labels") or {}).get("nodes", [])
+                    if isinstance(lbl, dict)
+                }
+                if owner_label.strip().casefold() not in live_labels:
+                    claim_cid = str(active_claim["comment_id"])
+                    claim_owner = str(active_claim.get("authorized_owner_id") or "").strip()
+                    principals = _authorized_owner_principals(live_issue)
+                    matched = [
+                        c
+                        for c in (live_issue.get("comments") or {}).get("nodes", [])
+                        if isinstance(c, dict) and str(c.get("id") or "") == claim_cid
+                    ]
+                    if (
+                        matched
+                        and claim_owner
+                        and _comment_from_authorized_owner(matched[-1], principals)
+                        and (_comment_author_principal(matched[-1]) or "").casefold()
+                        == claim_owner.casefold()
+                    ):
+                        target_reply_id = claim_cid
+                        target_author_id = claim_owner
+                        target_reply_body = str(
+                            matched[-1].get("body") or active_claim.get("reply_body") or ""
+                        )
+
+            if target_reply_id is None:
+                resume_check = evaluate_parked_issue_resume(
+                    live_issue,
+                    parked_at_iso=parked_at,
+                    owner_label=owner_label,
+                    bot_comment_id=parked.get("bot_comment_id"),
+                    consumed_comment_ids=consumed_ids,
+                )
+                if resume_check.ready_to_resume:
+                    target_reply_id = resume_check.owner_reply_id
+                    target_author_id = resume_check.owner_author_id
+                    target_reply_body = resume_check.owner_reply_body
+
+            if target_reply_id is not None and target_author_id is not None:
                 resume_kwargs: dict[str, Any] = {
                     "project_selector": project_selector,
                     "reviewer_mode": reviewer_mode,
-                    "owner_reply": resume_check.owner_reply_body,
+                    "owner_reply": target_reply_body,
                     "settings": resolved_settings,
                     "linear_client": linear,
                     "cwd": cwd,
@@ -1462,9 +1649,21 @@ def watch_once(
                     p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
                 )
                 if accepts_var_kw or "owner_reply_id" in sig.parameters:
-                    resume_kwargs["owner_reply_id"] = resume_check.owner_reply_id
-                elif resume_check.owner_reply_id:
-                    _record_consumed_owner_reply_id(run_logs_dir, resume_check.owner_reply_id)
+                    resume_kwargs["owner_reply_id"] = target_reply_id
+                else:
+                    _claim_owner_reply(
+                        run_logs_dir,
+                        issue_id=issue_id,
+                        comment_id=target_reply_id,
+                        authorized_owner_id=target_author_id,
+                        reply_body=target_reply_body or "",
+                        lease_id="custom-deliver-fn",
+                    )
+                    _complete_owner_reply_claim(
+                        run_logs_dir, issue_id=issue_id, comment_id=target_reply_id
+                    )
+                if accepts_var_kw or "owner_author_id" in sig.parameters:
+                    resume_kwargs["owner_author_id"] = target_author_id
                 if accepts_var_kw or "owner_label" in sig.parameters:
                     resume_kwargs["owner_label"] = owner_label
                 outcome = deliver_fn(issue_id, **resume_kwargs)
