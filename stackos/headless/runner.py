@@ -7,15 +7,22 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import time
 from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import Any, Literal
 
+from sqlalchemy import and_, func, or_
+from sqlmodel import Session, col, select
+
 from stackos.config import Settings, get_settings
+from stackos.db.connection import make_engine
+from stackos.db.models import TrackerTask
 from stackos.headless.config import (
     RepoContract,
     _load_bounded_slice_module,
@@ -27,6 +34,7 @@ from stackos.headless.jail import DeterministicGateResult, run_deterministic_gat
 from stackos.headless.lease import (
     DEFAULT_HEARTBEAT_INTERVAL_SECONDS,
     LeaseHeartbeatMonitor,
+    SliceLeaseConflictError,
     SliceLeaseManager,
 )
 from stackos.headless.linear_bus import (
@@ -43,6 +51,7 @@ from stackos.headless.review import (
     arbitrate_reviews,
     execute_reviewer_with_fallback,
 )
+from stackos.repositories.tracker.utils import TERMINAL_TRACKER_STATUSES
 
 _ISSUE_ID_RE = re.compile(r"^[A-Z][A-Z0-9]*-[1-9][0-9]*$")
 _BUILDER_OUTPUT_SCHEMA: dict[str, Any] = {
@@ -135,6 +144,66 @@ def _check_github_cli_auth() -> dict[str, Any]:
         "provider": None,
         "error": "GitHub auth unavailable (run `gh auth login` or set GH_TOKEN)",
     }
+
+
+def _assert_no_active_daemon_delivery(contract: RepoContract, settings: Settings) -> None:
+    """Reject headless slice claim if daemon `task_delivery` or setup owns the project/repo."""
+    if not settings.db_path.is_file():
+        return
+    repo_resolved = contract.repo_path.resolve()
+    engine = make_engine(settings.db_path)
+    try:
+        with Session(engine) as session:
+            active_tasks = session.exec(
+                select(TrackerTask).where(
+                    or_(
+                        and_(
+                            col(TrackerTask.status).notin_(TERMINAL_TRACKER_STATUSES),
+                            func.json_extract(TrackerTask.metadata_json, "$.delivery.status").in_(
+                                ("queued", "running", "pausing", "manual")
+                            ),
+                        ),
+                        func.json_extract(TrackerTask.metadata_json, "$.delivery.slot_reserved")
+                        == 1,
+                    )
+                )
+            ).all()
+            for task in active_tasks:
+                delivery = (task.metadata_json or {}).get("delivery") or {}
+                raw_dir = delivery.get("project_dir")
+                same_dir = False
+                if isinstance(raw_dir, str) and raw_dir.strip():
+                    with suppress(OSError):
+                        p = Path(raw_dir).expanduser().resolve()
+                        same_dir = (
+                            p == repo_resolved
+                            or p.is_relative_to(repo_resolved)
+                            or repo_resolved.is_relative_to(p)
+                        )
+                if same_dir or (
+                    contract.project_id is not None and task.project_id == contract.project_id
+                ):
+                    raise SliceLeaseConflictError(
+                        f"Daemon task_delivery task {task.key!r} (project_id={task.project_id}, "
+                        f"status={delivery.get('status')}) currently owns {contract.name}"
+                    )
+            with suppress(Exception):
+                from stackos.project_setup_execution import setup_directories
+
+                for setup_dir in setup_directories(session):
+                    if not setup_dir:
+                        continue
+                    p = Path(setup_dir).expanduser().resolve()
+                    if (
+                        p == repo_resolved
+                        or p.is_relative_to(repo_resolved)
+                        or repo_resolved.is_relative_to(p)
+                    ):
+                        raise SliceLeaseConflictError(
+                            f"Active StackOS Project Setup owns {contract.name} ({setup_dir})"
+                        )
+    finally:
+        engine.dispose()
 
 
 @dataclass(frozen=True)
@@ -429,9 +498,14 @@ def _default_host_reviewer_factory(
         rev_cfg.get("instructions")
         or (
             "Independently review the exact candidate diff and proof in read-only mode. "
-            "Report any P0/P1 defect with exact file and line evidence."
+            "Include the exact candidate_tree_sha in `tree` and report any P0/P1 defect "
+            "with exact file and line evidence."
         )
     )
+    strict_schema = {
+        **REVIEW_VERDICT_JSON_SCHEMA,
+        "required": ["verdict", "tree", "evidence"],
+    }
 
     specs: list[tuple[str, str, str | None]] = [
         (
@@ -461,13 +535,13 @@ def _default_host_reviewer_factory(
                     worktree,
                     base_instructions,
                     json.dumps(payload),
-                    REVIEW_VERDICT_JSON_SCHEMA,
+                    strict_schema,
                     sandbox="normal" if hk == "antigravity" else "read-only",
                     model=mdl,
                 )
                 return RawReviewerInvocation(
                     structured_output=res.result if isinstance(res.result, dict) else None,
-                    raw_text=getattr(res, "raw_text", None),
+                    raw_text=res.raw_text,
                     error=res.error,
                     exit_code=res.exit_code if res.exit_code is not None else 1,
                     thread_id=res.thread_id,
@@ -477,6 +551,44 @@ def _default_host_reviewer_factory(
 
         callers.append((rev_id, _make_call()))
     return callers
+
+
+def _extract_url_from_output(output: str) -> str | None:
+    stripped = output.strip()
+    if stripped.startswith("{"):
+        with suppress(ValueError):
+            parsed = json.loads(stripped)
+            if isinstance(parsed, dict):
+                for key in ("html_url", "url", "pr_url"):
+                    val = parsed.get(key)
+                    if isinstance(val, str) and val.startswith("https://github.com/"):
+                        return val
+    for line in reversed(output.splitlines()):
+        candidate = line.strip()
+        if candidate.startswith("https://github.com/"):
+            return candidate
+    return None
+
+
+def _resolve_pr_publisher() -> tuple[Literal["gh", "gemini-gh"], str]:
+    gh_bin = shutil.which("gh")
+    if gh_bin:
+        with suppress(OSError):
+            auth = subprocess.run(
+                [gh_bin, "auth", "status"],
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
+            )
+            if auth.returncode == 0:
+                return "gh", gh_bin
+    gemini_gh = Path.home() / ".local" / "bin" / "gemini-gh"
+    if gemini_gh.is_file():
+        return "gemini-gh", str(gemini_gh)
+    if gh_bin:
+        return "gh", gh_bin
+    raise RuntimeError("Neither authenticated `gh` CLI nor `~/.local/bin/gemini-gh` is available")
 
 
 def _publish_draft_pr(
@@ -492,6 +604,7 @@ def _publish_draft_pr(
     bs = _load_bounded_slice_module()
     issue_key = str(issue["identifier"]).upper()
     branch = f"stackos/{issue_key}"
+    title = f"{issue_key}: {issue.get('title') or 'Headless delivery'}"
 
     bs.git(worktree, logs_dir, "add", "-A")
     status = bs.git(worktree, logs_dir, "status", "--porcelain")
@@ -504,11 +617,54 @@ def _publish_draft_pr(
             f"{issue_key}: {issue.get('title') or 'Implement slice'}",
         )
     head_sha = bs.git(worktree, logs_dir, "rev-parse", "HEAD")
-    bs.git(worktree, logs_dir, "push", "-u", "origin", f"HEAD:refs/heads/{branch}")
+    body = (
+        f"Closes {issue_key}\n\n"
+        f"- Base: `{base_sha[:12]}` (`{contract.base_branch}`)\n"
+        f"- Verified Commit: `{head_sha[:12]}` (tree `{tree_sha[:12]}`)\n"
+        "- Deterministic gate & StackOS independent review passed."
+    )
 
-    gh_bin = shutil.which("gh") or str(Path.home() / ".local" / "bin" / "gemini-gh")
+    provider, cli_path = _resolve_pr_publisher()
+    if provider == "gemini-gh":
+        with NamedTemporaryFile(
+            "w", dir=logs_dir, prefix="pr-body-", suffix=".md", encoding="utf-8", delete=False
+        ) as tmp:
+            tmp.write(body)
+            body_file = Path(tmp.name)
+        try:
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    cli_path,
+                    "push-and-pr",
+                    "--repo",
+                    str(worktree),
+                    "--base",
+                    contract.base_branch,
+                    "--head",
+                    branch,
+                    "--title",
+                    title,
+                    "--body-file",
+                    str(body_file),
+                    "--draft",
+                ],
+                cwd=worktree,
+                capture_output=True,
+                text=True,
+                timeout=90,
+                check=True,
+            )
+        finally:
+            body_file.unlink(missing_ok=True)
+        parsed_url = _extract_url_from_output(proc.stdout)
+        if parsed_url:
+            return parsed_url
+        raise RuntimeError("Draft PR created via gemini-gh, but GitHub URL could not be parsed")
+
+    bs.git(worktree, logs_dir, "push", "-u", "origin", f"HEAD:refs/heads/{branch}")
     view_proc = subprocess.run(
-        [gh_bin, "pr", "view", branch, "--json", "url"],
+        [cli_path, "pr", "view", branch, "--json", "url"],
         cwd=worktree,
         capture_output=True,
         text=True,
@@ -516,22 +672,13 @@ def _publish_draft_pr(
         check=False,
     )
     if view_proc.returncode == 0:
-        try:
-            existing_url = json.loads(view_proc.stdout).get("url")
-            if isinstance(existing_url, str) and existing_url.startswith("https://github.com/"):
-                return existing_url
-        except ValueError:
-            pass
+        existing_url = _extract_url_from_output(view_proc.stdout)
+        if existing_url:
+            return existing_url
 
-    body = (
-        f"Closes {issue_key}\n\n"
-        f"- Base: `{base_sha[:12]}` (`{contract.base_branch}`)\n"
-        f"- Verified Commit: `{head_sha[:12]}` (tree `{tree_sha[:12]}`)\n"
-        "- Deterministic gate & StackOS independent review passed."
-    )
     create_proc = subprocess.run(
         [
-            gh_bin,
+            cli_path,
             "pr",
             "create",
             "--draft",
@@ -540,7 +687,7 @@ def _publish_draft_pr(
             "--head",
             branch,
             "--title",
-            f"{issue_key}: {issue.get('title') or 'Headless delivery'}",
+            title,
             "--body",
             body,
         ],
@@ -550,10 +697,9 @@ def _publish_draft_pr(
         timeout=60,
         check=True,
     )
-    for line in reversed(create_proc.stdout.splitlines()):
-        candidate = line.strip()
-        if candidate.startswith("https://github.com/"):
-            return candidate
+    parsed_url = _extract_url_from_output(create_proc.stdout)
+    if parsed_url:
+        return parsed_url
     raise RuntimeError("Draft PR created, but GitHub URL could not be parsed from CLI output")
 
 
@@ -641,6 +787,9 @@ def deliver_issue(
     lease_mgr = SliceLeaseManager(Path(resolved_settings.state_dir))
     lease_mgr.reap_if_stale()
 
+    if not dry_run:
+        _assert_no_active_daemon_delivery(contract, resolved_settings)
+
     worktree, logs_dir, base_sha, resumed = prepare_or_resume_worktree(
         contract, issue_key, fetch_remote=fetch_remote
     )
@@ -671,6 +820,11 @@ def deliver_issue(
     lease_summary: dict[str, Any] = {}
 
     try:
+        try:
+            _assert_no_active_daemon_delivery(contract, resolved_settings)
+        except SliceLeaseConflictError:
+            lease_final_status = "conflict"
+            raise
         with LeaseHeartbeatMonitor(
             lease_mgr, lease.leaseId, interval_seconds=heartbeat_interval_seconds
         ) as hb:
@@ -876,7 +1030,7 @@ def deliver_issue(
                         continue
                     if last_arbiter.blocking_findings:
                         f0 = last_arbiter.blocking_findings[0]
-                        top_finding = f"{f0.severity} {f0.file}:{f0.line} — {f0.title}"
+                        top_finding = f"{f0.severity} {f0.file}:{f0.line} - {f0.title}"
                     else:
                         top_finding = last_arbiter.reason
                     comment_id, _ = linear.escalate_needs_owner(
@@ -1002,8 +1156,9 @@ def watch_once(
     linear = linear_client or LinearHeadlessClient()
     _, all_contracts = load_repo_contracts(settings=resolved_settings, cwd=cwd, home=home)
     contracts = filter_contracts_by_project(all_contracts, project_selector)
+    transport_blocked_issues: list[str] = []
 
-    # 1. Check parked `needs_owner` worktrees for owner reply after label removal.
+    # 1. Check parked worktrees (`needs_owner` or `review_transport_blocked`) for owner reply.
     for contract in contracts.values():
         runs_root = contract.repo_path / ".stackos" / "runs"
         if not runs_root.is_dir():
@@ -1013,9 +1168,14 @@ def watch_once(
                 parked = json.loads(parked_file.read_text(encoding="utf-8"))
             except (OSError, ValueError):
                 continue
-            if not isinstance(parked, dict) or parked.get("status") != "needs_owner":
+            if not isinstance(parked, dict):
+                continue
+            parked_status = parked.get("status")
+            if parked_status not in {"needs_owner", "review_transport_blocked"}:
                 continue
             issue_id = str(parked.get("issue_id") or parked_file.parent.name).upper()
+            if parked_status == "review_transport_blocked":
+                transport_blocked_issues.append(issue_id)
             parked_at = str(parked.get("parked_at") or "")
             if not parked_at:
                 continue
@@ -1041,6 +1201,7 @@ def watch_once(
                     "action": "resumed_parked",
                     "issue_id": issue_id,
                     "reaped": reap.reaped,
+                    "parked_transport_blocked": transport_blocked_issues,
                     "outcome": outcome.to_dict(),
                 }
 
@@ -1072,10 +1233,15 @@ def watch_once(
             "action": "claimed_queue",
             "issue_id": issue_id,
             "reaped": reap.reaped,
+            "parked_transport_blocked": transport_blocked_issues,
             "outcome": outcome.to_dict(),
         }
 
-    return {"action": "idle", "reaped": reap.reaped}
+    return {
+        "action": "idle",
+        "reaped": reap.reaped,
+        "parked_transport_blocked": transport_blocked_issues,
+    }
 
 
 def run_watch_loop(

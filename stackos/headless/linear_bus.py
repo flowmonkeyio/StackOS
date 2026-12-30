@@ -54,13 +54,13 @@ query StackOSHeadlessIssue($teamKey: String!, $number: Float!) {
         id
         name
       }
-      labels(first: 50) {
+      labels(first: 250) {
         nodes {
           id
           name
         }
       }
-      comments(first: 50) {
+      comments(first: 100) {
         nodes {
           id
           body
@@ -77,27 +77,44 @@ query StackOSHeadlessIssue($teamKey: String!, $number: Float!) {
 }
 """
 
+_ISSUE_LABELS_QUERY = """
+query StackOSHeadlessIssueLabels($id: String!) {
+  issue(id: $id) {
+    id
+    labels(first: 250) {
+      nodes {
+        id
+        name
+      }
+      pageInfo {
+        hasNextPage
+      }
+    }
+  }
+}
+"""
+
 _TEAM_STATES_AND_LABELS_QUERY = """
 query StackOSHeadlessTeamMeta($teamId: String!) {
   team(id: $teamId) {
     id
     key
     name
-    states(first: 50) {
+    states(first: 100) {
       nodes {
         id
         name
         type
       }
     }
-    labels(first: 100) {
+    labels(first: 250) {
       nodes {
         id
         name
       }
     }
   }
-  issueLabels(first: 100) {
+  issueLabels(first: 250) {
     nodes {
       id
       name
@@ -117,7 +134,7 @@ mutation StackOSHeadlessIssueUpdate($id: String!, $input: IssueUpdateInput!) {
         id
         name
       }
-      labels(first: 50) {
+      labels(first: 250) {
         nodes {
           id
           name
@@ -141,13 +158,11 @@ mutation StackOSHeadlessCommentCreate($issueId: String!, $body: String!) {
 """
 
 _QUEUE_ISSUES_QUERY = """
-query StackOSHeadlessQueue($first: Int!) {
+query StackOSHeadlessQueue($first: Int!, $filter: IssueFilter!) {
   issues(
     first: $first
     orderBy: updatedAt
-    filter: {
-      state: { type: { nin: ["completed", "canceled"] } }
-    }
+    filter: $filter
   ) {
     nodes {
       id
@@ -171,13 +186,13 @@ query StackOSHeadlessQueue($first: Int!) {
         id
         name
       }
-      labels(first: 50) {
+      labels(first: 250) {
         nodes {
           id
           name
         }
       }
-      comments(first: 25) {
+      comments(first: 50) {
         nodes {
           id
           body
@@ -299,8 +314,6 @@ class LinearHeadlessClient:
         self._timeout = timeout_seconds
 
     def _auth_header(self) -> str:
-        if self._api_key.lower().startswith("bearer "):
-            return self._api_key
         return self._api_key
 
     def graphql(self, query: str, variables: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -365,11 +378,34 @@ class LinearHeadlessClient:
         if len(exact) != 1:
             raise LinearBusError(f"Linear issue {team_key}-{number} not found or ambiguous")
         issue = dict(exact[0])
-        # Sort comments chronologically so newest owner guidance supersedes older drafts.
         comments = list((issue.get("comments") or {}).get("nodes") or [])
         comments.sort(key=lambda c: str(c.get("createdAt") or ""))
         issue["comments"] = {"nodes": comments}
         return issue
+
+    def _fetch_live_issue_label_ids(self, issue: dict[str, Any]) -> list[str]:
+        """Re-fetch current issue label IDs right before mutation to avoid stale overwrites."""
+        issue_uuid = str(issue["id"])
+        data = self.graphql(_ISSUE_LABELS_QUERY, {"id": issue_uuid})
+        live_issue = data.get("issue")
+        if isinstance(live_issue, dict) and isinstance(live_issue.get("labels"), dict):
+            labels_obj = live_issue["labels"]
+            page_info = labels_obj.get("pageInfo") or {}
+            if page_info.get("hasNextPage"):
+                raise LinearBusError(
+                    f"Issue {issue.get('identifier') or issue_uuid} has >250 labels; "
+                    "refusing non-atomic labelIds replacement"
+                )
+            return [
+                str(node["id"])
+                for node in (labels_obj.get("nodes") or [])
+                if isinstance(node, dict) and node.get("id")
+            ]
+        return [
+            str(node["id"])
+            for node in (issue.get("labels") or {}).get("nodes", [])
+            if isinstance(node, dict) and node.get("id")
+        ]
 
     def _team_meta(self, team_id: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         data = self.graphql(_TEAM_STATES_AND_LABELS_QUERY, {"teamId": team_id})
@@ -419,11 +455,7 @@ class LinearHeadlessClient:
         matches = [lbl for lbl in labels if str(lbl.get("name") or "").strip().casefold() == needle]
         if not matches:
             raise LinearBusError(f"Linear label {label_name!r} not found in workspace/team")
-        existing_ids = [
-            str(node["id"])
-            for node in (issue.get("labels") or {}).get("nodes", [])
-            if isinstance(node, dict) and node.get("id")
-        ]
+        existing_ids = self._fetch_live_issue_label_ids(issue)
         merged = list(dict.fromkeys([*existing_ids, str(matches[0]["id"])]))
         updated = self.graphql(
             _ISSUE_UPDATE_MUTATION,
@@ -464,9 +496,31 @@ class LinearHeadlessClient:
         queue_label: str | None = "stackos",
         queue_state: str | None = "Todo",
         owner_label: str = "needs-owner",
-        first: int = 25,
+        first: int = 50,
     ) -> list[dict[str, Any]]:
-        data = self.graphql(_QUEUE_ISSUES_QUERY, {"first": min(max(1, first), 50)})
+        # Push state and label predicates server-side into Linear's IssueFilter so active
+        # unrelated issues in the workspace cannot starve queued StackOS items.
+        state_filter: dict[str, Any] = {"type": {"nin": ["completed", "canceled"]}}
+        if queue_state and queue_state.strip():
+            state_filter["name"] = {"eqIgnoreCase": queue_state.strip()}
+
+        gql_filter: dict[str, Any] = {"state": state_filter}
+        and_clauses: list[dict[str, Any]] = []
+        if queue_label and queue_label.strip():
+            and_clauses.append(
+                {"labels": {"some": {"name": {"eqIgnoreCase": queue_label.strip()}}}}
+            )
+        if owner_label and owner_label.strip():
+            and_clauses.append(
+                {"not": {"labels": {"some": {"name": {"eqIgnoreCase": owner_label.strip()}}}}}
+            )
+        if and_clauses:
+            gql_filter["and"] = and_clauses
+
+        data = self.graphql(
+            _QUEUE_ISSUES_QUERY,
+            {"first": min(max(1, first), 100), "filter": gql_filter},
+        )
         nodes = (data.get("issues") or {}).get("nodes") or []
         owner_needle = owner_label.strip().casefold()
         label_needle = queue_label.strip().casefold() if queue_label else None
@@ -481,7 +535,7 @@ class LinearHeadlessClient:
                 for lbl in (node.get("labels") or {}).get("nodes", [])
                 if isinstance(lbl, dict)
             }
-            if owner_needle in label_names:
+            if owner_needle and owner_needle in label_names:
                 continue
             if label_needle and label_needle not in label_names:
                 continue

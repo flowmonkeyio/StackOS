@@ -235,7 +235,10 @@ def load_repo_entries(
         else:
             raise ValueError("Expected repository names and paths")
 
-        resolved_path = (config_path.parent / Path(raw_path).expanduser()).resolve()
+        candidate_repo_path = config_path.parent / Path(raw_path).expanduser()
+        if candidate_repo_path.is_symlink():
+            raise ValueError(f"Repository path for {name!r} must not be a symlink")
+        resolved_path = candidate_repo_path.resolve()
         entries[name] = RepoYamlEntry(
             name=name,
             repo_path=resolved_path,

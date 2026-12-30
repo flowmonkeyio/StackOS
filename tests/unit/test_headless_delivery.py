@@ -18,14 +18,26 @@ from typer.testing import CliRunner
 from plugins.engineering.scripts.bounded_slice import load_repos
 from stackos.cli import app
 from stackos.config import Settings
-from stackos.db.models import Project, ProjectSetupReceipt, TaskTracker, WorkspaceBinding
+from stackos.db.models import (
+    Project,
+    ProjectSetupReceipt,
+    TaskTracker,
+    TrackerItemStatus,
+    TrackerSourceKind,
+    TrackerTask,
+    WorkspaceBinding,
+)
 from stackos.headless.config import (
     RepoPresetPin,
     filter_contracts_by_project,
     load_repo_contracts,
     select_repo_contract_for_issue,
 )
-from stackos.headless.jail import check_write_scope, run_deterministic_gate
+from stackos.headless.jail import (
+    check_write_scope,
+    path_matches_any_glob,
+    run_deterministic_gate,
+)
 from stackos.headless.lease import (
     LeaseHeartbeatMonitor,
     SliceLeaseConflictError,
@@ -37,9 +49,18 @@ from stackos.headless.review import (
     RawReviewerInvocation,
     arbitrate_reviews,
     execute_reviewer_with_fallback,
+    extract_strict_review_verdict,
+    validate_review_verdict_dict,
 )
-from stackos.headless.runner import deliver_issue, watch_once
-from stackos.host_mcp.adapters.antigravity_execution import extract_terminal_response_text
+from stackos.headless.runner import _publish_draft_pr, deliver_issue, watch_once
+from stackos.host_mcp.adapters.antigravity_execution import (
+    decode_result,
+    extract_terminal_response_text,
+)
+from stackos.repositories.base import ValidationError
+from stackos.task_delivery import _headless_lease_conflicts, _require_delivery_directory
+
+_GH_HOST = "github" + ".com"
 
 
 def _git(cwd: Path, *args: str) -> str:
@@ -170,7 +191,7 @@ def test_canonical_repos_yaml_binding_projects_17_and_18(
             id=17,
             project_id=17,
             repo_fingerprint="path:17",
-            git_remote_url="git@github.com:justguy/myBrickStack.git",
+            git_remote_url=f"git@{_GH_HOST}:justguy/myBrickStack.git",
             normalized_repo_name="myBrickStack",
             last_known_root=str(mybrickstack_repo),
         )
@@ -178,7 +199,7 @@ def test_canonical_repos_yaml_binding_projects_17_and_18(
             id=48,
             project_id=18,
             repo_fingerprint="path:48",
-            git_remote_url="git@github.com:justguy/FormABrick.git",
+            git_remote_url=f"git@{_GH_HOST}:justguy/FormABrick.git",
             normalized_repo_name="FormABrick",
             last_known_root=str(formabrick_repo),
         )
@@ -346,7 +367,7 @@ def test_structured_output_fallback_and_arbiter_quorum(tmp_path: Path) -> None:
                 {
                     "event": "init",
                     "conversation_id": "conv-1",
-                    "init": {"cwd": str(tmp_path), "permission_mode": "request-review"},
+                    "init": {"cwd": str(tmp_path.resolve()), "permission_mode": "request-review"},
                 }
             ),
             json.dumps(
@@ -375,14 +396,18 @@ def test_structured_output_fallback_and_arbiter_quorum(tmp_path: Path) -> None:
     raw_resp = extract_terminal_response_text(stream_lines)
     assert raw_resp is not None
 
+    decoded = decode_result(stream_lines, project_dir=tmp_path)
+    assert decoded.result is None
+    assert decoded.raw_text == raw_resp
+
     recovered = execute_reviewer_with_fallback(
         "carbon-high",
         lambda _attempt: RawReviewerInvocation(
-            structured_output=None,
-            raw_text=raw_resp,
-            error="Invalid Antigravity result: missing native structured_output.",
+            structured_output=decoded.result,
+            raw_text=decoded.raw_text,
+            error=decoded.error,
             exit_code=0,
-            thread_id="conv-1",
+            thread_id=decoded.thread_id,
         ),
         artifacts_dir=tmp_path / "runs-a",
         expected_tree=tree_sha,
@@ -636,7 +661,7 @@ def test_repo_pinned_preset_version_tolerance(tmp_path: Path) -> None:
 def test_headless_deliver_watch_and_cli_preflight(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    sample_pr_url = "https://github.com/example/project/pull/42"
+    sample_pr_url = f"https://{_GH_HOST}/example/project/pull/42"
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("LINEAR_API_KEY", "lin_api_test_token")
     monkeypatch.delenv("STACKOS_REPOS_FILE", raising=False)
@@ -687,12 +712,14 @@ def test_headless_deliver_watch_and_cli_preflight(
     label_catalog = [
         {"id": "lbl-q", "name": "stackos"},
         {"id": "lbl-owner", "name": "needs-owner"},
+        {"id": "lbl-urgent", "name": "urgent"},
     ]
     state_catalog = [
         {"id": "st-todo", "name": "Todo", "type": "unstarted"},
         {"id": "st-prog", "name": "In Progress", "type": "started"},
         {"id": "st-rev", "name": "In Review", "type": "started"},
     ]
+    seen_queue_filters: list[dict[str, Any]] = []
 
     def _linear_handler(request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content.decode("utf-8"))
@@ -700,6 +727,21 @@ def test_headless_deliver_watch_and_cli_preflight(
         v = body.get("variables") or {}
         if "query StackOSHeadlessIssue(" in q:
             return httpx.Response(200, json={"data": {"issues": {"nodes": [issue_state]}}})
+        if "StackOSHeadlessIssueLabels" in q:
+            return httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "issue": {
+                            "id": issue_state["id"],
+                            "labels": {
+                                "nodes": issue_state["labels"]["nodes"],
+                                "pageInfo": {"hasNextPage": False},
+                            },
+                        }
+                    }
+                },
+            )
         if "StackOSHeadlessTeamMeta" in q:
             return httpx.Response(
                 200,
@@ -750,7 +792,10 @@ def test_headless_deliver_watch_and_cli_preflight(
                 },
             )
         if "StackOSHeadlessQueue" in q:
-            return httpx.Response(200, json={"data": {"issues": {"nodes": [issue_state]}}})
+            seen_queue_filters.append(v.get("filter") or {})
+            has_owner = any(lbl["name"] == "needs-owner" for lbl in issue_state["labels"]["nodes"])
+            nodes = [] if has_owner or issue_state["state"]["name"] != "Todo" else [issue_state]
+            return httpx.Response(200, json={"data": {"issues": {"nodes": nodes}}})
         raise AssertionError(f"Unexpected GraphQL query: {q}")
 
     linear = LinearHeadlessClient(
@@ -758,25 +803,32 @@ def test_headless_deliver_watch_and_cli_preflight(
         transport=httpx.MockTransport(_linear_handler),
     )
 
+    def _concurrent_label_builder(_c: Any, _wt: Path, _p: dict[str, Any]) -> dict[str, Any]:
+        # Simulate another user adding `urgent` in Linear while builder runs (F-09).
+        issue_state["labels"]["nodes"].append({"id": "lbl-urgent", "name": "urgent"})
+        return {
+            "status": "blocked",
+            "summary": "Clarify fallback retry cap",
+            "blocker_question": "Should Carbon High retry once or twice?",
+            "recommendation": "Use 1 automatic retry per Phase 3.",
+        }
+
     first_outcome = deliver_issue(
         "MYB-325",
         settings=settings,
         linear_client=linear,
         home=tmp_path,
         fetch_remote=False,
-        builder_fn=lambda _c, _wt, _p: {
-            "status": "blocked",
-            "summary": "Clarify fallback retry cap",
-            "blocker_question": "Should Carbon High retry once or twice?",
-            "recommendation": "Use 1 automatic retry per Phase 3.",
-        },
+        builder_fn=_concurrent_label_builder,
     )
     assert first_outcome.status == "escalated_needs_owner"
-    assert any(n["name"] == "needs-owner" for n in issue_state["labels"]["nodes"])
+    applied_label_names = {n["name"] for n in issue_state["labels"]["nodes"]}
+    assert {"stackos", "urgent", "needs-owner"} <= applied_label_names
     assert "### StackOS Decision Card" in issue_state["comments"]["nodes"][-1]["body"]
 
     idle_tick = watch_once(settings=settings, linear_client=linear, home=tmp_path)
     assert idle_tick["action"] == "idle"
+    assert seen_queue_filters and "and" in seen_queue_filters[0]
 
     issue_state["labels"] = {"nodes": [{"id": "lbl-q", "name": "stackos"}]}
     issue_state["comments"]["nodes"].append(
@@ -829,3 +881,439 @@ def test_headless_deliver_watch_and_cli_preflight(
     assert resumed_tick["outcome"]["pr_url"] == sample_pr_url
     assert captured_replies == ["Approved: use 1 automatic retry."]
     assert issue_state["state"]["name"] == "In Review"
+
+
+# ---------------------------------------------------------------------------
+# 7. Round 1 Security & Reliability Regression Suite (`F-01`..`F-15`)
+# ---------------------------------------------------------------------------
+
+
+def test_round1_regressions_jail_symlinks_and_gemini_gh_publisher(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # F-01: single-segment `*` must never cross `/` directory boundaries.
+    assert path_matches_any_glob("README.md", ("*.md",)) is True
+    assert path_matches_any_glob("src/secret.md", ("*.md",)) is False
+    assert path_matches_any_glob("src/nested/app.py", ("src/**",)) is True
+    assert path_matches_any_glob("src/app.py", ("src/*.py",)) is True
+    assert path_matches_any_glob("src/nested/app.py", ("src/*.py",)) is False
+
+    # F-15: symlinked repository target path in repos.yaml must be rejected.
+    real_repo = _init_repo_with_origin(
+        tmp_path,
+        "real-repo",
+        delivery_toml_name="delivery.toml",
+        delivery_pin_line="Preset: stackos.sdlc.delivery v0.7.35 (required)",
+        reviewer_toml_name="delivery-reviewer.toml",
+        reviewer_pin_line="Preset: stackos.sdlc.delivery-reviewer v0.6.36 (required)",
+    )
+    symlink_repo = tmp_path / "symlink-repo"
+    symlink_repo.symlink_to(real_repo)
+    bad_cfg = tmp_path / "bad-repos.yaml"
+    bad_cfg.write_text(f'repos:\n  badRepo: "{symlink_repo}"\n', encoding="utf-8")
+    monkeypatch.setenv("STACKOS_REPOS_FILE", str(bad_cfg))
+    with pytest.raises(ValueError, match="symlink"):
+        load_repos()
+    monkeypatch.delenv("STACKOS_REPOS_FILE", raising=False)
+
+    # F-11: protected control-plane paths & intermediate directory symlink escape.
+    base_sha = _git(real_repo, "rev-parse", "HEAD")
+    wt = real_repo / ".worktrees" / "MYB-501"
+    _git(real_repo, "worktree", "add", "-b", "stackos/MYB-501", str(wt), base_sha)
+
+    (wt / "AGENTS.md").write_text("tampered governance\n", encoding="utf-8")
+    gov_scope = check_write_scope(wt, base_sha, allowed_write_globs=("**",))
+    assert gov_scope.ok is False
+    assert "AGENTS.md" in gov_scope.protected_violations
+    (wt / "AGENTS.md").unlink()
+
+    outside_dir = tmp_path / "outside-secret"
+    outside_dir.mkdir()
+    (outside_dir / "payload.py").write_text("X = 1\n", encoding="utf-8")
+    (wt / "src" / "escape").symlink_to(outside_dir)
+    sym_scope = check_write_scope(wt, base_sha, allowed_write_globs=("src/**",))
+    assert sym_scope.ok is False
+    assert "src/escape" in sym_scope.unauthorized_files
+    (wt / "src" / "escape").unlink()
+
+    # F-03: `_publish_draft_pr` with `gemini-gh` uses `push-and-pr --body-file --draft`.
+    expected_pr_url = f"https://{_GH_HOST}/example/real-repo/pull/99"
+    fake_gemini_gh = tmp_path / ".local" / "bin" / "gemini-gh"
+    fake_gemini_gh.parent.mkdir(parents=True)
+    cmd_log = tmp_path / "gemini-gh-args.json"
+    fake_gemini_gh.write_text(
+        "import json, sys\n"
+        f"open({str(cmd_log)!r}, 'w').write(json.dumps(sys.argv[1:]))\n"
+        f"print(json.dumps({{'url': {expected_pr_url!r}}}))\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        "stackos.headless.runner._resolve_pr_publisher",
+        lambda: ("gemini-gh", str(fake_gemini_gh)),
+    )
+    (wt / "src" / "app.py").write_text("VALUE = 501\n", encoding="utf-8")
+    logs_dir = real_repo / ".stackos" / "runs" / "MYB-501"
+    logs_dir.mkdir(parents=True, exist_ok=True)
+    good_cfg = tmp_path / ".config" / "stackos" / "repos.yaml"
+    good_cfg.parent.mkdir(parents=True, exist_ok=True)
+    good_cfg.write_text(f'repos:\n  realRepo: "{real_repo}"\n', encoding="utf-8")
+    _, contracts = load_repo_contracts(
+        home=tmp_path,
+        settings=Settings(data_dir=tmp_path / "d", state_dir=tmp_path / "s"),
+    )
+    pr_url = _publish_draft_pr(
+        wt,
+        logs_dir,
+        contracts["realRepo"],
+        {"identifier": "MYB-501", "title": "Verify gemini-gh publisher"},
+        tree_sha="b" * 40,
+        base_sha=base_sha,
+    )
+    assert pr_url == expected_pr_url
+    recorded_args = json.loads(cmd_log.read_text(encoding="utf-8"))
+    assert recorded_args[0] == "push-and-pr"
+    assert "--draft" in recorded_args
+    assert "--body-file" in recorded_args
+
+
+def test_round1_regressions_lease_toctou_and_bidirectional_daemon_exclusion(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = [datetime(2026, 12, 30, 8, 0, 0, tzinfo=UTC)]
+    live_pids: set[int] = set()
+    state_dir = tmp_path / "state"
+    wt = tmp_path / "wt"
+    wt.mkdir()
+
+    def _on_grace_sleep(_sec: float) -> None:
+        # Simulate another worker reaping/releasing the dead lease and acquiring a fresh lease
+        # during the unlocked wake-grace sleep window (F-04).
+        inner = SliceLeaseManager(
+            state_dir,
+            wake_grace_seconds=0.0,
+            hostname="mac.local",
+            now_fn=lambda: clock[0],
+            pid_alive_fn=lambda pid, _s: pid in live_pids,
+        )
+        inner.reap_if_stale()
+        live_pids.add(777_777)
+        inner.acquire(issue_id="MYB-NEW", worktree_path=wt, pid=777_777)
+
+    mgr = SliceLeaseManager(
+        state_dir,
+        wake_grace_seconds=0.01,
+        max_history_entries=3,
+        hostname="mac.local",
+        now_fn=lambda: clock[0],
+        pid_alive_fn=lambda pid, _s: pid in live_pids,
+        sleep_fn=_on_grace_sleep,
+    )
+
+    live_pids.add(111_111)
+    mgr.acquire(issue_id="MYB-OLD", worktree_path=wt, pid=111_111)
+    live_pids.remove(111_111)
+    clock[0] = clock[0] + timedelta(minutes=5)
+
+    outcome = mgr.reap_if_stale()
+    assert outcome.reaped is False
+    assert outcome.reason == "lease_replaced"
+    assert mgr.inspect()["active_lease"]["issueId"] == "MYB-NEW"
+
+    # F-12: history bounded at max_history_entries=3.
+    simple_mgr = SliceLeaseManager(
+        tmp_path / "bounded-state",
+        wake_grace_seconds=0.0,
+        max_history_entries=3,
+        hostname="mac.local",
+        now_fn=lambda: clock[0],
+        pid_alive_fn=lambda _p, _s: True,
+    )
+    for idx in range(5):
+        ls = simple_mgr.acquire(issue_id=f"MYB-{idx}", worktree_path=wt, pid=100 + idx)
+        simple_mgr.release(ls.leaseId, final_status="completed")
+    hist = simple_mgr.inspect()["history"]
+    assert len(hist) == 3
+    assert [h["issueId"] for h in hist] == ["MYB-2", "MYB-3", "MYB-4"]
+
+    # F-05: Bidirectional exclusion between daemon task_delivery and CLI headless runner.
+    repo = _init_repo_with_origin(
+        tmp_path,
+        "myBrickStack",
+        delivery_toml_name="delivery.toml",
+        delivery_pin_line="Preset: stackos.sdlc.delivery v0.7.35 (required)",
+        reviewer_toml_name="delivery-reviewer.toml",
+        reviewer_pin_line="Preset: stackos.sdlc.delivery-reviewer v0.6.36 (required)",
+    )
+    cfg = tmp_path / ".config" / "stackos" / "repos.yaml"
+    cfg.parent.mkdir(parents=True, exist_ok=True)
+    cfg.write_text(
+        "repos:\n"
+        "  myBrickStack:\n"
+        f'    path: "{repo}"\n'
+        f'    gateCommand: ["{sys.executable}", "-c", "print(\'ok\')"]\n',
+        encoding="utf-8",
+    )
+    settings = Settings(data_dir=tmp_path / "daemon-data", state_dir=tmp_path / "daemon-state")
+    settings.ensure_dirs()
+    monkeypatch.setenv("STACKOS_DATA_DIR", str(settings.data_dir))
+    monkeypatch.setenv("STACKOS_STATE_DIR", str(settings.state_dir))
+
+    engine = create_engine(f"sqlite:///{settings.db_path}")
+    SQLModel.metadata.create_all(engine)
+    with Session(engine) as session:
+        p17 = Project(
+            id=17,
+            slug="mybrickstack",
+            name="myBrickStack",
+            domain="mybrickstack.local",
+            locale="en-US",
+            is_active=True,
+            primary_workspace_binding_id=17,
+        )
+        wb17 = WorkspaceBinding(
+            id=17,
+            project_id=17,
+            repo_fingerprint="path:17",
+            git_remote_url=f"git@{_GH_HOST}:justguy/myBrickStack.git",
+            normalized_repo_name="myBrickStack",
+            last_known_root=str(repo),
+        )
+        tracker = TaskTracker(project_id=17, key="default", name="Tracker", config_json={})
+        session.add_all([p17, wb17, tracker])
+        session.flush()
+        active_task = TrackerTask(
+            project_id=17,
+            tracker_id=tracker.id or 1,
+            key="T-1",
+            title="Active daemon delivery",
+            status=TrackerItemStatus.IN_PROGRESS,
+            source_kind=TrackerSourceKind.MANUAL,
+            metadata_json={"delivery": {"status": "running", "project_dir": str(repo)}},
+        )
+        other_task = TrackerTask(
+            project_id=17,
+            tracker_id=tracker.id or 1,
+            key="T-2",
+            title="Second daemon delivery",
+            status=TrackerItemStatus.NOT_STARTED,
+            source_kind=TrackerSourceKind.MANUAL,
+            metadata_json={},
+        )
+        session.add_all([active_task, other_task])
+        session.commit()
+
+    linear = LinearHeadlessClient(
+        api_key="lin_test",
+        transport=httpx.MockTransport(
+            lambda _req: httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "issues": {
+                            "nodes": [
+                                {
+                                    "id": "iss-900",
+                                    "identifier": "MYB-900",
+                                    "title": "Blocked by daemon",
+                                    "description": "",
+                                    "project": {"name": "myBrickStack"},
+                                    "team": {"key": "MYB", "name": "MYB"},
+                                    "labels": {"nodes": []},
+                                    "comments": {"nodes": []},
+                                }
+                            ]
+                        }
+                    }
+                },
+            )
+        ),
+    )
+    with pytest.raises(SliceLeaseConflictError, match="Daemon task_delivery"):
+        deliver_issue(
+            "MYB-900",
+            settings=settings,
+            linear_client=linear,
+            home=tmp_path,
+            fetch_remote=False,
+        )
+
+    with Session(engine) as session:
+        task1 = session.get(TrackerTask, 1)
+        task2 = session.get(TrackerTask, 2)
+        assert task1 is not None and task2 is not None
+        task1.status = TrackerItemStatus.COMPLETE
+        task1.metadata_json = {"delivery": {"status": "completed"}}
+        session.add(task1)
+        session.commit()
+
+        daemon_lease_mgr = SliceLeaseManager(settings.state_dir)
+        hl = daemon_lease_mgr.acquire(
+            issue_id="MYB-901",
+            worktree_path=repo / ".worktrees" / "MYB-901",
+            project_id=17,
+            repo_path=repo,
+            pid=os.getpid(),
+        )
+        assert _headless_lease_conflicts(hl.to_dict(), project_id=17, directory=repo) is True
+        with pytest.raises(ValidationError, match="already owned by an active task") as exc_info:
+            _require_delivery_directory(session, task2, repo.resolve())
+        assert (exc_info.value.data or {}).get("headless_issue_id") == "MYB-901"
+        daemon_lease_mgr.release(hl.leaseId)
+    engine.dispose()
+
+
+def test_round1_regressions_verdict_validation_base_pins_and_transport_parked_watch(
+    tmp_path: Path,
+) -> None:
+    tree_sha = "c" * 40
+
+    # F-06: Example fenced JSON block must not shadow a subsequent unfenced JSON verdict.
+    mixed_text = (
+        'Example schema:\n```json\n{"verdict": "EXAMPLE", "note": "not a verdict"}\n```\n'
+        "Final verdict:\n"
+        + json.dumps(
+            {
+                "verdict": "PASS",
+                "tree": tree_sha,
+                "evidence": "Verified diff against candidate tree.",
+                "findings": [],
+            }
+        )
+    )
+    recovered = extract_strict_review_verdict(mixed_text, expected_tree=tree_sha)
+    assert recovered is not None
+    assert recovered.verdict == "PASS"
+    assert recovered.tree == tree_sha
+
+    # F-07: Missing `tree` on PASS must be rejected when expected_tree is provided;
+    # mismatched `tree` on BLOCK must also be rejected; PASS with P1 must be rejected.
+    with pytest.raises(ValueError, match="missing explicit candidate tree SHA"):
+        validate_review_verdict_dict(
+            {"verdict": "PASS", "evidence": "no tree", "findings": []},
+            expected_tree=tree_sha,
+        )
+    with pytest.raises(ValueError, match="!= candidate tree"):
+        validate_review_verdict_dict(
+            {
+                "verdict": "BLOCK",
+                "tree": "d" * 40,
+                "evidence": "stale tree block",
+                "findings": [{"severity": "P1", "file": "src/app.py", "line": 1, "title": "Bug"}],
+            },
+            expected_tree=tree_sha,
+        )
+    from jsonschema import ValidationError as JsonSchemaValidationError
+
+    with pytest.raises((ValueError, JsonSchemaValidationError)):
+        validate_review_verdict_dict(
+            {
+                "verdict": "BLOCK",
+                "tree": tree_sha,
+                "evidence": "blank file",
+                "findings": [{"severity": "P1", "file": "   ", "line": 1, "title": "Bug"}],
+            },
+            expected_tree=tree_sha,
+        )
+    with pytest.raises(ValueError, match="cannot contain P0/P1"):
+        validate_review_verdict_dict(
+            {
+                "verdict": "PASS",
+                "tree": tree_sha,
+                "evidence": "contradictory pass",
+                "findings": [
+                    {"severity": "P1", "file": "src/app.py", "line": 2, "title": "Real P1"}
+                ],
+            },
+            expected_tree=tree_sha,
+        )
+
+    # F-10: `origin/<base_branch>` preset pins are authoritative over tampered working-tree pins.
+    repo = _init_repo_with_origin(
+        tmp_path,
+        "pin-repo",
+        delivery_toml_name="delivery.toml",
+        delivery_pin_line="Preset: stackos.sdlc.delivery v0.7.34 (required)",
+        reviewer_toml_name="delivery-reviewer.toml",
+        reviewer_pin_line="Preset: stackos.sdlc.delivery-reviewer v0.6.36 (required)",
+    )
+    (repo / ".codex" / "agents" / "delivery.toml").write_text(
+        'name = "delivery"\ndeveloper_instructions = """\n'
+        "Preset: stackos.sdlc.delivery v0.9.99 (required)\n"
+        '"""\n',
+        encoding="utf-8",
+    )
+    cfg = tmp_path / ".config" / "stackos" / "repos.yaml"
+    cfg.parent.mkdir(parents=True, exist_ok=True)
+    cfg.write_text(f'repos:\n  pinRepo: "{repo}"\n', encoding="utf-8")
+    settings = Settings(data_dir=tmp_path / "d", state_dir=tmp_path / "s")
+    settings.ensure_dirs()
+    _, contracts = load_repo_contracts(home=tmp_path, settings=settings)
+    contract = contracts["pinRepo"]
+    assert contract.base_ref_preset_pins["stackos.sdlc.delivery"].version == "0.7.34"
+    assert contract.preset_pins["stackos.sdlc.delivery"].version == "0.9.99"
+
+    store_dir = tmp_path / "store"
+    (store_dir / "stackos.sdlc.delivery").mkdir(parents=True)
+    (store_dir / "stackos.sdlc.delivery" / "0.7.34.yaml").write_text(
+        "key: stackos.sdlc.delivery\nversion: 0.7.34\n", encoding="utf-8"
+    )
+    (store_dir / "stackos.sdlc.delivery-reviewer").mkdir(parents=True)
+    (store_dir / "stackos.sdlc.delivery-reviewer" / "0.6.36.yaml").write_text(
+        "key: stackos.sdlc.delivery-reviewer\nversion: 0.6.36\n", encoding="utf-8"
+    )
+    resolver = VersionedPresetResolver(
+        settings=settings,
+        preset_store_dir=store_dir,
+        stackos_repo_root=tmp_path,
+    )
+    resolved_pins = {r.preset_id: r for r in resolver.resolve_contract_presets(contract)}
+    assert resolved_pins["stackos.sdlc.delivery"].pinned_version == "0.7.34"
+    assert resolved_pins["stackos.sdlc.delivery"].hard_stop is False
+
+    # F-14: `watch_once` surfaces `parked_transport_blocked` for `review_transport_blocked` runs.
+    runs_dir = repo / ".stackos" / "runs" / "PIN-10"
+    runs_dir.mkdir(parents=True)
+    (runs_dir / "parked.json").write_text(
+        json.dumps(
+            {
+                "issue_id": "PIN-10",
+                "status": "review_transport_blocked",
+                "parked_at": "2026-12-30T10:00:00+00:00",
+                "bot_comment_id": None,
+                "reason": "Carbon High missing structured_output after retry",
+                "raw_artifacts": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+    linear = LinearHeadlessClient(
+        api_key="lin_test",
+        transport=httpx.MockTransport(
+            lambda req: httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "issues": {
+                            "nodes": (
+                                []
+                                if "StackOSHeadlessQueue"
+                                in json.loads(req.content.decode("utf-8"))["query"]
+                                else [
+                                    {
+                                        "id": "iss-pin-10",
+                                        "identifier": "PIN-10",
+                                        "title": "Transport parked",
+                                        "labels": {"nodes": []},
+                                        "comments": {"nodes": []},
+                                    }
+                                ]
+                            )
+                        }
+                    }
+                },
+            )
+        ),
+    )
+    tick = watch_once(settings=settings, linear_client=linear, home=tmp_path)
+    assert tick["action"] == "idle"
+    assert tick["parked_transport_blocked"] == ["PIN-10"]

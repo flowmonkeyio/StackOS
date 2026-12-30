@@ -1,18 +1,20 @@
-"""CLI subcommands for `stackos headless` (`preflight`, `deliver`, `watch`)."""
+"""CLI subcommands for `stackos headless` (`preflight`, `deliver`, `watch`).
+
+Imports from `stackos.headless.*` stay inside command bodies so `stackos --help`
+and CLI app startup never eagerly load plugin manifests or heavy delivery runtimes.
+"""
 
 from __future__ import annotations
 
 import json
 import shlex
-from typing import Annotated
+from typing import Annotated, Literal
 
 import typer
 
-from stackos.headless.linear_bus import LinearBusError
-from stackos.headless.review import ReviewerMode
-from stackos.headless.runner import deliver_issue, run_preflight, run_watch_loop
-
 from .app import headless_app
+
+HeadlessReviewerMode = Literal["single", "triad"]
 
 
 @headless_app.command("preflight")
@@ -31,6 +33,8 @@ def headless_preflight(
     ] = False,
 ) -> None:
     """Validate canonical repos.yaml binding, preset pins, git base, lease health, and auth."""
+    from stackos.headless.runner import run_preflight
+
     try:
         report = run_preflight(project_selector=project, skip_network=offline)
     except (OSError, RuntimeError, ValueError) as exc:
@@ -84,7 +88,7 @@ def headless_deliver(
         typer.Option("--project", "-p", help="Optional StackOS project ID, slug, or repo name."),
     ] = None,
     reviewer_mode: Annotated[
-        ReviewerMode,
+        HeadlessReviewerMode,
         typer.Option("--reviewer-mode", help="Review quorum mode: single (Carbon High) or triad."),
     ] = "single",
     max_files: Annotated[
@@ -109,6 +113,9 @@ def headless_deliver(
     ] = False,
 ) -> None:
     """Deliver one Linear issue in an isolated worktree with lease heartbeat and review arbiter."""
+    from stackos.headless.linear_bus import LinearBusError
+    from stackos.headless.runner import deliver_issue
+
     parsed_gate = tuple(shlex.split(gate_cmd)) if gate_cmd else None
     parsed_globs = tuple(allow_glob) if allow_glob else None
     try:
@@ -165,7 +172,7 @@ def headless_watch(
         typer.Option("--owner-label", help="Escalation label blocking auto-claim until cleared."),
     ] = "needs-owner",
     reviewer_mode: Annotated[
-        ReviewerMode,
+        HeadlessReviewerMode,
         typer.Option("--reviewer-mode", help="Review quorum mode: single or triad."),
     ] = "single",
     once: Annotated[
@@ -178,6 +185,8 @@ def headless_watch(
     ] = False,
 ) -> None:
     """Poll Linear via LINEAR_API_KEY and auto-resume cleared needs-owner worktrees."""
+    from stackos.headless.linear_bus import LinearBusError
+    from stackos.headless.runner import run_watch_loop
 
     def _emit(tick: dict[str, object]) -> None:
         if json_output:

@@ -15,6 +15,7 @@ missing from all local preset sources. Surfaces machine-readable preflight codes
 
 from __future__ import annotations
 
+import re
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
@@ -205,6 +206,7 @@ class VersionedPresetResolver:
             "plugins/engineering/agent-presets/sdlc.yaml",
             "plugins/engineering/skill-presets/sdlc.yaml",
         )
+        version_regex = rf"version:\s*['\"]?v?{re.escape(version)}['\"]?"
         for rel_file in preset_files:
             try:
                 log_proc = subprocess.run(
@@ -212,10 +214,10 @@ class VersionedPresetResolver:
                         "git",
                         "log",
                         "-n",
-                        "12",
+                        "64",
                         "--format=%H",
-                        "-S",
-                        f"version: {version}",
+                        "-G",
+                        version_regex,
                         "--",
                         rel_file,
                     ],
@@ -402,7 +404,10 @@ class VersionedPresetResolver:
         session: Session | None = None,
         sdlc_only: bool = True,
     ) -> list[PresetResolutionResult]:
-        # Prefer base_ref_preset_pins (e.g. origin/main) over dirty working-tree pins.
+        # Headless worktrees branch from `origin/<base_branch>`, so `base_ref_preset_pins`
+        # is authoritative whenever present (preserving intentional base-branch rollbacks
+        # and preventing dirty root feature-branch bumps from overriding base), falling back
+        # to working-tree `preset_pins` only when `base_ref_preset_pins` has no entry.
         effective_pins: dict[str, RepoPresetPin] = {
             k: v
             for k, v in contract.preset_pins.items()
@@ -411,9 +416,7 @@ class VersionedPresetResolver:
         for preset_id, base_pin in contract.base_ref_preset_pins.items():
             if sdlc_only and not preset_id.startswith("stackos.sdlc."):
                 continue
-            wt_pin = effective_pins.get(preset_id)
-            if wt_pin is None or parse_semver(base_pin.version) > parse_semver(wt_pin.version):
-                effective_pins[preset_id] = base_pin
+            effective_pins[preset_id] = base_pin
 
         results: list[PresetResolutionResult] = []
         for preset_id in sorted(effective_pins):

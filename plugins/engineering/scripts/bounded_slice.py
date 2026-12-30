@@ -107,7 +107,10 @@ def load_repos() -> dict[str, Path]:
         if not isinstance(name, str) or not name.strip():
             raise ValueError("Expected repository names and paths")
         raw_path = _extract_repo_path(value)
-        paths[name] = config.parent / Path(raw_path).expanduser()
+        candidate = config.parent / Path(raw_path).expanduser()
+        if candidate.is_symlink():
+            raise ValueError(f"Repository path for {name!r} must not be a symlink")
+        paths[name] = candidate
     return paths
 
 

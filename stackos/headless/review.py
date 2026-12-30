@@ -15,7 +15,7 @@ from typing import Any, Literal
 
 from jsonschema import ValidationError as JsonSchemaValidationError
 from jsonschema import validate as jsonschema_validate
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from pydantic import ValidationError as PydanticValidationError
 
 SeverityLevel = Literal["P0", "P1", "P2", "P3"]
@@ -40,9 +40,9 @@ REVIEW_VERDICT_JSON_SCHEMA: dict[str, Any] = {
                 "required": ["severity", "file", "line", "title"],
                 "properties": {
                     "severity": {"type": "string", "enum": ["P0", "P1", "P2", "P3"]},
-                    "file": {"type": "string", "minLength": 1},
+                    "file": {"type": "string", "minLength": 1, "pattern": r"\S"},
                     "line": {"type": "integer", "minimum": 1},
-                    "title": {"type": "string", "minLength": 1},
+                    "title": {"type": "string", "minLength": 1, "pattern": r"\S"},
                     "detail": {"type": "string"},
                     "suggested_fix": {"type": ["string", "null"]},
                 },
@@ -63,6 +63,13 @@ class ReviewFinding(BaseModel):
     title: str = Field(min_length=1)
     detail: str = ""
     suggested_fix: str | None = None
+
+    @field_validator("file", "title")
+    @classmethod
+    def _require_non_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("must be non-blank")
+        return value.strip()
 
     @property
     def is_blocking_severity(self) -> bool:
@@ -120,7 +127,10 @@ def _normalize_candidate_dict(raw: dict[str, Any]) -> dict[str, Any]:
 
 
 def validate_review_verdict_dict(
-    payload: dict[str, Any], *, expected_tree: str | None = None
+    payload: dict[str, Any],
+    *,
+    expected_tree: str | None = None,
+    require_explicit_tree: bool = True,
 ) -> ReviewVerdict:
     normalized = _normalize_candidate_dict(payload)
     if normalized.get("tree") is None:
@@ -130,11 +140,19 @@ def validate_review_verdict_dict(
     verdict = ReviewVerdict.model_validate(normalized)
     if not verdict.evidence.strip():
         raise ValueError("Review evidence must be non-blank")
-    if verdict.verdict == "PASS" and expected_tree is not None:
-        if verdict.tree is None:
+    if verdict.verdict == "PASS" and any(f.is_blocking_severity for f in verdict.findings):
+        raise ValueError("PASS verdict cannot contain P0/P1 blocking findings")
+    if expected_tree is not None:
+        if verdict.tree is not None and verdict.tree != expected_tree:
+            raise ValueError(
+                f"Reviewer verdict tree {verdict.tree} != candidate tree {expected_tree}"
+            )
+        if verdict.verdict == "PASS" and verdict.tree is None:
+            if require_explicit_tree:
+                raise ValueError(
+                    "Reviewer PASS verdict is missing explicit candidate tree SHA binding"
+                )
             verdict = verdict.model_copy(update={"tree": expected_tree})
-        elif verdict.tree != expected_tree:
-            raise ValueError(f"Reviewer PASS tree {verdict.tree} != candidate tree {expected_tree}")
     return verdict
 
 
@@ -161,7 +179,10 @@ def _extract_balanced_json_dicts(text: str) -> list[dict[str, Any]]:
 
 
 def extract_strict_review_verdict(
-    raw_text: str, *, expected_tree: str | None = None
+    raw_text: str,
+    *,
+    expected_tree: str | None = None,
+    require_explicit_tree: bool = True,
 ) -> ReviewVerdict:
     """Strictly extract and validate a single unambiguous ReviewVerdict JSON block from raw text."""
     if not isinstance(raw_text, str) or not raw_text.strip():
@@ -169,34 +190,54 @@ def extract_strict_review_verdict(
 
     stripped = raw_text.strip()
     candidates: list[dict[str, Any]] = []
+    seen_Payloads: set[str] = set()
+
+    def _add_candidate(obj: dict[str, Any]) -> None:
+        try:
+            digest = json.dumps(obj, sort_keys=True)
+        except TypeError:
+            return
+        if digest not in seen_Payloads:
+            seen_Payloads.add(digest)
+            candidates.append(obj)
 
     # 1. Exact whole-response JSON object.
     if stripped.startswith("{") and stripped.endswith("}"):
         try:
             whole = json.loads(stripped)
             if isinstance(whole, dict):
-                return validate_review_verdict_dict(whole, expected_tree=expected_tree)
+                return validate_review_verdict_dict(
+                    whole,
+                    expected_tree=expected_tree,
+                    require_explicit_tree=require_explicit_tree,
+                )
         except (ValueError, JsonSchemaValidationError, PydanticValidationError):
             pass
 
-    # 2. Fenced ```json ... ``` blocks.
+    # 2. Always collect both fenced ```json ... ``` blocks AND balanced JSON objects
+    # so unrelated fenced examples cannot shadow the real verdict.
     for match in _FENCED_JSON_RE.finditer(raw_text):
         try:
             parsed = json.loads(match.group(1))
             if isinstance(parsed, dict):
-                candidates.append(parsed)
+                _add_candidate(parsed)
         except ValueError:
             continue
 
-    # 3. Balanced top-level JSON objects in prose.
-    if not candidates:
-        candidates.extend(_extract_balanced_json_dicts(raw_text))
+    for balanced in _extract_balanced_json_dicts(raw_text):
+        _add_candidate(balanced)
 
     valid_verdicts: list[ReviewVerdict] = []
     errors: list[str] = []
     for item in candidates:
         try:
-            valid_verdicts.append(validate_review_verdict_dict(item, expected_tree=expected_tree))
+            valid_verdicts.append(
+                validate_review_verdict_dict(
+                    item,
+                    expected_tree=expected_tree,
+                    require_explicit_tree=require_explicit_tree,
+                )
+            )
         except (ValueError, JsonSchemaValidationError, PydanticValidationError) as exc:
             errors.append(str(exc))
 
@@ -204,7 +245,7 @@ def extract_strict_review_verdict(
         detail = errors[0] if errors else "no JSON object found"
         raise ValueError(f"Could not extract valid ReviewVerdict from raw response: {detail}")
 
-    # Fail closed if multiple extracted blocks disagree on verdict or blocking findings.
+    # Fail closed if multiple extracted blocks disagree on verdict, tree, or findings.
     canonical_signatures = {
         (
             v.verdict,
@@ -251,6 +292,7 @@ def execute_reviewer_with_fallback(
     *,
     artifacts_dir: Path,
     expected_tree: str | None = None,
+    require_explicit_tree: bool = True,
     max_retries: int = 1,
 ) -> ReviewerExecutionResult:
     """Run one reviewer role with native structured_output -> raw JSON schema repair -> 1 retry."""
@@ -268,7 +310,9 @@ def execute_reviewer_with_fallback(
         if call.exit_code == 0 and isinstance(call.structured_output, dict):
             try:
                 verdict = validate_review_verdict_dict(
-                    call.structured_output, expected_tree=expected_tree
+                    call.structured_output,
+                    expected_tree=expected_tree,
+                    require_explicit_tree=require_explicit_tree,
                 )
                 return ReviewerExecutionResult(
                     reviewer_id=reviewer_id,
@@ -285,7 +329,11 @@ def execute_reviewer_with_fallback(
         # 2. Schema-repair fallback on raw response text when native structured_output is missing.
         if call.exit_code == 0 and call.raw_text:
             try:
-                verdict = extract_strict_review_verdict(call.raw_text, expected_tree=expected_tree)
+                verdict = extract_strict_review_verdict(
+                    call.raw_text,
+                    expected_tree=expected_tree,
+                    require_explicit_tree=require_explicit_tree,
+                )
                 artifact = (
                     artifacts_dir / f"review-{reviewer_id}-attempt-{attempt_num}.recovered.txt"
                 )
@@ -303,7 +351,7 @@ def execute_reviewer_with_fallback(
             except ValueError as exc:
                 last_error = f"{call.error or 'missing native structured_output'} ({exc})"
         else:
-            last_error = call.error or f"Reviewer exited with code {call.exit_code}"
+            last_error = last_error or call.error or f"Reviewer exited with code {call.exit_code}"
 
         # Persist malformed/missing raw artifact for audit before retry or parking.
         artifact_path = artifacts_dir / f"review-{reviewer_id}-attempt-{attempt_num}.raw.json"
@@ -395,16 +443,15 @@ def arbitrate_reviews(
         if res.outcome == "transport_or_schema_error" or res.verdict is None:
             transport_failures.append(res)
             continue
-        reviewer_p0_p1 = [
-            f for f in res.verdict.findings if f.is_blocking_severity and f.has_file_line_evidence
-        ]
+        reviewer_p0_p1 = [f for f in res.verdict.findings if f.is_blocking_severity]
         blocking_findings.extend(reviewer_p0_p1)
         if res.verdict.verdict == "BLOCK" or reviewer_p0_p1:
             explicit_blockers.append(res.reviewer_id)
         else:
             clean_passes.append(res)
 
-    # Rule 1: Any valid P0/P1 finding with file/line evidence (or explicit BLOCK) -> BLOCK.
+    # Rule 1: Any valid P0/P1 finding (all validated with non-blank file and line >= 1)
+    # or explicit BLOCK verdict -> BLOCK.
     if blocking_findings or explicit_blockers:
         can_fix = fix_iteration < max_fix_iterations
         return ArbiterDecision(

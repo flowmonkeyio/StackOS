@@ -25,6 +25,7 @@ from uuid import uuid4
 DEFAULT_HEARTBEAT_INTERVAL_SECONDS = 15.0
 DEFAULT_STALE_THRESHOLD_MS = 120_000
 DEFAULT_WAKE_GRACE_SECONDS = 0.25
+DEFAULT_MAX_HISTORY_ENTRIES = 200
 
 
 def _utc_now() -> datetime:
@@ -43,12 +44,13 @@ def _parse_iso_ms(value: str) -> int:
 
 
 def inspect_pid_start_signature(pid: int) -> str | None:
-    """Return OS process start timestamp (`ps -p <pid> -o lstart=`) to detect PID recycling."""
+    """Return locale/TZ-stable OS process start timestamp (`ps -p <pid> -o lstart=`)."""
     if pid <= 0 or os.name != "posix":
         return None
     try:
         proc = subprocess.run(
             ["ps", "-p", str(pid), "-o", "lstart="],
+            env={**os.environ, "LC_ALL": "C", "TZ": "UTC"},
             capture_output=True,
             text=True,
             timeout=2,
@@ -189,6 +191,7 @@ class SliceLeaseManager:
         *,
         stale_threshold_ms: int = DEFAULT_STALE_THRESHOLD_MS,
         wake_grace_seconds: float = DEFAULT_WAKE_GRACE_SECONDS,
+        max_history_entries: int = DEFAULT_MAX_HISTORY_ENTRIES,
         hostname: str | None = None,
         now_fn: Callable[[], datetime] = _utc_now,
         pid_alive_fn: Callable[[int, str | None], bool] | None = None,
@@ -199,6 +202,7 @@ class SliceLeaseManager:
         self.lock_path = self.state_dir / "slice_leases.lock"
         self.stale_threshold_ms = stale_threshold_ms
         self.wake_grace_seconds = wake_grace_seconds
+        self.max_history_entries = max(1, max_history_entries)
         self.hostname = hostname or socket.gethostname()
         self._now_fn = now_fn
         self._pid_alive_fn = pid_alive_fn or (
@@ -230,6 +234,13 @@ class SliceLeaseManager:
         if not isinstance(payload.get("history"), list):
             payload["history"] = []
         return payload
+
+    def _append_bounded_history(self, data: dict[str, Any], receipt: dict[str, Any]) -> None:
+        history = list(data.get("history") or [])
+        history.append(receipt)
+        if len(history) > self.max_history_entries:
+            history = history[-self.max_history_entries :]
+        data["history"] = history
 
     def _write_unlocked(self, payload: dict[str, Any]) -> None:
         self.state_dir.mkdir(parents=True, exist_ok=True)
@@ -267,6 +278,8 @@ class SliceLeaseManager:
                 if isinstance(loaded, list):
                     existing = loaded
             existing.append(receipt)
+            if len(existing) > self.max_history_entries:
+                existing = existing[-self.max_history_entries :]
             with NamedTemporaryFile(
                 "w", dir=runs_dir, prefix="lease.", suffix=".tmp", encoding="utf-8", delete=False
             ) as tmp:
@@ -279,11 +292,8 @@ class SliceLeaseManager:
     def reap_if_stale(self) -> ReapOutcome:
         """Deterministic lease reaper checking `os.kill(pid, 0)` AND staleness (> 120_000 ms).
 
-        Accounts for wake-from-sleep wall-clock jumps via a grace re-check.
-        A live PID on the same host is NEVER reaped. A dead PID (or unreachable-host
-        lease stale after the grace re-check) transitions explicitly to `interrupted`,
-        records `git status --porcelain` + `HEAD` SHA from the worktree in the receipt,
-        preserves history and the worktree, and releases the active-slice lock.
+        Accounts for wake-from-sleep wall-clock jumps via a grace re-check and guards
+        against TOCTOU lease replacement across the unlocked grace sleep via `leaseId`.
         """
         if not self.store_path.is_file():
             return ReapOutcome(reaped=False, reason=None, active_lease=None)
@@ -310,10 +320,11 @@ class SliceLeaseManager:
                     active_lease=lease,
                 )
 
+            initial_lease_id = lease.leaseId
             initial_hb = lease.heartbeatAt
 
         # Wake-from-sleep grace re-check outside the file lock before reaping a stale lease
-        # when either host differs or heartbeat was recent.
+        # when either host differs or heartbeat was stale.
         if self.wake_grace_seconds > 0 and (not same_host or is_stale):
             self._sleep_fn(self.wake_grace_seconds)
 
@@ -323,6 +334,10 @@ class SliceLeaseManager:
             if not isinstance(raw_active, dict):
                 return ReapOutcome(reaped=False, reason=None, active_lease=None)
             lease = SliceLease.from_dict(raw_active)
+            # TOCTOU guard: if the lease was released and replaced during the sleep window,
+            # never reap the newly acquired lease.
+            if lease.leaseId != initial_lease_id:
+                return ReapOutcome(reaped=False, reason="lease_replaced", active_lease=lease)
             same_host = lease.host == self.hostname
             alive = (
                 self._pid_alive_fn(lease.pid, lease.processStartSignature) if same_host else False
@@ -358,7 +373,7 @@ class SliceLeaseManager:
                 "worktreeHeadSha": git_state["headSha"],
                 "worktreeGitStatus": git_state["gitStatusPorcelain"],
             }
-            data["history"].append(receipt)
+            self._append_bounded_history(data, receipt)
             data["active_lease"] = None
             self._write_unlocked(data)
             self._persist_worktree_run_receipt(lease, receipt)
@@ -394,9 +409,7 @@ class SliceLeaseManager:
                     f"(pid={active.pid}, host={active.host}, heartbeatAt={active.heartbeatAt})"
                 )
             now_iso = _iso_utc(self._now_fn())
-            sig = inspect_pid_start_signature(owner_pid) if owner_pid == os.getpid() else None
-            if sig is None and os.name == "posix":
-                sig = inspect_pid_start_signature(owner_pid)
+            sig = inspect_pid_start_signature(owner_pid) if os.name == "posix" else None
             lease = SliceLease(
                 pid=owner_pid,
                 host=self.hostname,
@@ -463,7 +476,7 @@ class SliceLeaseManager:
                 "worktreeGitStatus": git_state["gitStatusPorcelain"],
                 **({"summary": summary} if summary else {}),
             }
-            data["history"].append(receipt)
+            self._append_bounded_history(data, receipt)
             data["active_lease"] = None
             self._write_unlocked(data)
             self._persist_worktree_run_receipt(lease, receipt)

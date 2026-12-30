@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import fnmatch
 import json
 import os
 import re
@@ -20,8 +19,17 @@ DEFAULT_PROTECTED_PATH_PREFIXES = (
     ".codex/config.toml",
     ".git/",
     ".github/workflows/",
+    ".stackos/",
+    ".gemini/",
 )
-DEFAULT_PROTECTED_EXACT_NAMES = frozenset({"repos.yaml", ".codex/config.toml"})
+DEFAULT_PROTECTED_EXACT_NAMES = frozenset(
+    {
+        "repos.yaml",
+        ".codex/config.toml",
+        "AGENTS.md",
+        "CLAUDE.md",
+    }
+)
 
 
 @dataclass(frozen=True)
@@ -75,12 +83,13 @@ def _glob_to_regex(pattern: str) -> re.Pattern[str]:
 
 
 def path_matches_any_glob(rel_posix_path: str, globs: tuple[str, ...] | list[str]) -> bool:
+    """Match a POSIX repo-relative path strictly (`*` and `?` never cross `/`)."""
     clean = _clean_rel(rel_posix_path)
     for pattern in globs:
         pat = _clean_rel(pattern)
         if not pat:
             continue
-        if _glob_to_regex(pat).match(clean) or fnmatch.fnmatchcase(clean, pat):
+        if _glob_to_regex(pat).match(clean):
             return True
     return False
 
@@ -98,10 +107,14 @@ def _is_protected_path(rel_posix_path: str) -> bool:
 def _explicitly_authorizes_protected_path(
     rel_posix_path: str, allowed_globs: tuple[str, ...] | list[str] | None
 ) -> bool:
-    """Require an explicit narrow prefix rather than `*` or `**` to unlock protected paths."""
+    """Require an explicit narrow prefix/name rather than `*` or `**` to unlock protected paths."""
     if not allowed_globs:
         return False
     clean = _clean_rel(rel_posix_path)
+    if clean == "repos.yaml" or PurePosixPath(clean).name == "repos.yaml":
+        return False
+    if clean == ".git" or clean.startswith(".git/") or clean.startswith(".stackos/"):
+        return False
     for raw in allowed_globs:
         pat = _clean_rel(raw)
         if pat in {"*", "**", "**/*"}:
@@ -112,7 +125,7 @@ def _explicitly_authorizes_protected_path(
             and path_matches_any_glob(clean, (pat,))
         ):
             return True
-        if clean == ".codex/config.toml" and pat == ".codex/config.toml":
+        if clean in {".codex/config.toml", "AGENTS.md", "CLAUDE.md"} and pat == clean:
             return True
         if (
             clean.startswith(".github/workflows/")
@@ -120,6 +133,31 @@ def _explicitly_authorizes_protected_path(
             and path_matches_any_glob(clean, (pat,))
         ):
             return True
+        if (
+            clean.startswith(".gemini/")
+            and pat.startswith(".gemini/")
+            and path_matches_any_glob(clean, (pat,))
+        ):
+            return True
+    return False
+
+
+def _has_escaping_symlink_component(wt_root: Path, rel_posix_path: str) -> bool:
+    """Detect leaf or intermediate directory symlinks whose target escapes `wt_root`."""
+    cur = wt_root
+    for part in PurePosixPath(_clean_rel(rel_posix_path)).parts:
+        if part in {"", "."}:
+            continue
+        if part == "..":
+            return True
+        cur = cur / part
+        if cur.is_symlink():
+            try:
+                target = (cur.parent / os.readlink(cur)).resolve()
+            except OSError:
+                return True
+            if not target.is_relative_to(wt_root):
+                return True
     return False
 
 
@@ -156,7 +194,7 @@ def check_write_scope(
     allow_protected_writes: bool = False,
     require_non_empty: bool = False,
 ) -> WriteScopeCheckResult:
-    """Enforce write-scope globs, protected `.codex/agents/*` jail, and file budget."""
+    """Enforce write-scope globs, protected control-file jail, and file budget."""
     wt_root = worktree_path.resolve(strict=True)
     touched = list_touched_worktree_files(wt_root, base_ref)
 
@@ -172,12 +210,9 @@ def check_write_scope(
     unauthorized: list[str] = []
 
     for rel in touched:
-        candidate = wt_root / rel
-        if candidate.is_symlink():
-            target = (candidate.parent / os.readlink(candidate)).resolve()
-            if not target.is_relative_to(wt_root):
-                unauthorized.append(rel)
-                continue
+        if _has_escaping_symlink_component(wt_root, rel):
+            unauthorized.append(rel)
+            continue
 
         if _is_protected_path(rel) and not (
             allow_protected_writes

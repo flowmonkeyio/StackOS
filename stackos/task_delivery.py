@@ -2648,6 +2648,20 @@ def _require_delivery_directory(session, task, directory):
             "The working directory is already owned by an active task",
             data={"project_dir": str(directory), "next_operations": ["tracker.get"]},
         )
+    headless_lease = _read_active_headless_lease(session)
+    if _headless_lease_conflicts(
+        headless_lease,
+        project_id=getattr(task, "project_id", None),
+        directory=directory,
+    ):
+        raise ValidationError(
+            "The working directory is already owned by an active task",
+            data={
+                "project_dir": str(directory),
+                "headless_issue_id": (headless_lease or {}).get("issueId"),
+                "next_operations": ["tracker.get"],
+            },
+        )
 
 
 def _queue_delivery(session: Session, repo: TrackerRepository, project_id, task_key, **changes):
@@ -4348,18 +4362,110 @@ def reconcile_delivery_holds(session_factory, scheduler):
             session.commit()
 
 
-def _reap_headless_slice_lease() -> None:
+def _headless_state_dir_for_session(session: Session | None = None) -> Path | None:
+    """Resolve headless lease state_dir for `session` without leaking host paths into tmp tests."""
+    import os
+
+    from stackos.config import get_settings
+
+    settings = get_settings()
+    if os.environ.get("STACKOS_STATE_DIR", "").strip():
+        return Path(settings.state_dir)
+    if session is not None:
+        bind = session.get_bind()
+        db_file = getattr(getattr(bind, "url", None), "database", None)
+        if isinstance(db_file, str) and db_file and db_file != ":memory:":
+            with suppress(OSError):
+                db_resolved = Path(db_file).expanduser().resolve()
+                if db_resolved == Path(settings.db_path).expanduser().resolve():
+                    return Path(settings.state_dir)
+                sibling_state = db_resolved.parent.parent / "state"
+                if (sibling_state / "slice_leases.json").is_file():
+                    return sibling_state
+    return None
+
+
+def _reap_headless_slice_lease(
+    session_factory: Callable[[], Session] | None = None,
+) -> None:
     """Reap dead/post-sleep headless slice leases on daemon startup and ticket claim."""
-    with suppress(Exception):
-        from stackos.config import get_settings
+    import logging
+
+    try:
         from stackos.headless.lease import SliceLeaseManager
 
-        SliceLeaseManager(Path(get_settings().state_dir)).reap_if_stale()
+        state_dir: Path | None = None
+        if session_factory is not None:
+            with session_factory() as probe_session:
+                state_dir = _headless_state_dir_for_session(probe_session)
+        else:
+            state_dir = _headless_state_dir_for_session(None)
+        if state_dir is not None:
+            SliceLeaseManager(state_dir).reap_if_stale()
+    except Exception:
+        logging.getLogger(__name__).debug("Headless slice lease reap failed", exc_info=True)
+
+
+def _read_active_headless_lease(session: Session) -> dict[str, Any] | None:
+    """Fast non-sleeping read of any live headless slice lease matching `session`."""
+    import logging
+
+    try:
+        from stackos.headless.lease import SliceLeaseManager, is_pid_alive
+
+        state_dir = _headless_state_dir_for_session(session)
+        if state_dir is None:
+            return None
+        mgr = SliceLeaseManager(state_dir)
+        raw = mgr.inspect().get("active_lease")
+        if not isinstance(raw, dict):
+            return None
+        if raw.get("host") == mgr.hostname:
+            pid = int(raw.get("pid") or 0)
+            sig = raw.get("processStartSignature")
+            if not is_pid_alive(
+                pid, expected_start_signature=sig if isinstance(sig, str) else None
+            ):
+                return None
+        return raw
+    except Exception:
+        logging.getLogger(__name__).debug("Headless slice lease read failed", exc_info=True)
+        return None
+
+
+def _headless_lease_conflicts(
+    lease: dict[str, Any] | None,
+    *,
+    project_id: int | None,
+    directory: Path | None,
+) -> bool:
+    """Return True when an active headless slice lease owns `project_id` or `directory`."""
+    if not isinstance(lease, dict):
+        return False
+    lease_project_id = lease.get("projectId")
+    if project_id is not None and lease_project_id is not None:
+        with suppress(TypeError, ValueError):
+            if int(lease_project_id) == int(project_id):
+                return True
+    if directory is not None:
+        with suppress(OSError):
+            dir_resolved = directory.expanduser().resolve()
+            for key in ("repoPath", "worktreePath"):
+                raw_path = lease.get(key)
+                if isinstance(raw_path, str) and raw_path.strip():
+                    cand = Path(raw_path).expanduser().resolve()
+                    if (
+                        _same_directory(dir_resolved, cand)
+                        or dir_resolved.is_relative_to(cand)
+                        or cand.is_relative_to(dir_resolved)
+                    ):
+                        return True
+    return False
 
 
 def continue_delivery(*, session_factory, scheduler):
     """One startup scan; no timer, liveness polling, or historical failure retry."""
-    _reap_headless_slice_lease()
+    _reap_headless_slice_lease(session_factory)
     with managed_launch_lock, session_factory() as session:
         session.connection().exec_driver_sql("BEGIN IMMEDIATE")
         if ManagedUpgradeRepository(session).active():
@@ -4471,11 +4577,12 @@ def _reserve_delivery(session_factory, scheduler):
     """Reserve one slot under the existing launch lock, before job registration."""
     from stackos.repositories.projects import ProjectRepository
 
-    _reap_headless_slice_lease()
+    _reap_headless_slice_lease(session_factory)
     with managed_launch_lock, session_factory() as session:
         session.connection().exec_driver_sql("BEGIN IMMEDIATE")
         if ManagedUpgradeRepository(session).active():
             return None
+        headless_lease = _read_active_headless_lease(session)
         identity = _admission_id(scheduler)
         capacities = {
             row["project_id"]: row for row in delivery_capacity(session, scheduler)["projects"]
@@ -4495,6 +4602,18 @@ def _reserve_delivery(session_factory, scheduler):
                 continue
             state = (task.metadata_json or {})["delivery"]
             if not _delivery_active(task, state.get("handoff_id")):
+                continue
+            raw_project_dir = state.get("project_dir")
+            task_project_dir = (
+                Path(raw_project_dir).expanduser().resolve()
+                if isinstance(raw_project_dir, str) and raw_project_dir.strip()
+                else None
+            )
+            if _headless_lease_conflicts(
+                headless_lease,
+                project_id=task.project_id,
+                directory=task_project_dir,
+            ):
                 continue
             checkpoint = state.get("upgrade_checkpoint") or {}
             if (
