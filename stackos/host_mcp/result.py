@@ -128,6 +128,7 @@ class AgentRunResult:
     usage: dict[str, Any] | None = None
     model_observation: ModelObservation | None = None
     diagnostics: list[NativeDiagnostic] = field(default_factory=list)
+    raw_text: str | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "diagnostics", normalize_native_diagnostics(self.diagnostics))

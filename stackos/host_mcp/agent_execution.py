@@ -347,5 +347,12 @@ def execute_json_agent(
             if process.returncode
             else None
         ),
+        raw_text=None
+        if (
+            process_error is not None
+            or diagnostic_error is not None
+            or process.returncode not in (0, None)
+        )
+        else native.raw_text,
     )
     return validate_agent_result(result, schema, host)

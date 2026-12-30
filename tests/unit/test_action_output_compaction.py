@@ -1,6 +1,42 @@
 from stackos.operations.actions import _approval_ref_for_action, _compact_action_output
 
 
+def test_inline_requires_one_read_contract_per_resolved_key() -> None:
+    from stackos.operations.actions.execution import _prefers_inline_read
+
+    action = "linear.issues.get"
+    first = {"key": "first", "action_ref": action}
+    second = {"key": "second", "action_ref": action}
+    read = {
+        "key": "first",
+        "risk_level": "read",
+        "config_json": {"default_output_policy_json": {"mode": "inline"}},
+    }
+    other = {**read, "key": "second"}
+    grants = {"resolved_action_contracts": [first, second], "action_contracts": [read, other]}
+    assert _prefers_inline_read(grants, action)
+    for contracts in (
+        [read],
+        [read, read],
+        [read, other, other],
+        [read, {**other, "risk_level": "write"}],
+        [read, {**other, "key": []}],
+        [read, {**other, "config_json": None}],
+        None,
+        1,
+    ):
+        assert not _prefers_inline_read({**grants, "action_contracts": contracts}, action)
+    for resolved in (
+        [first, first],
+        [first, second, {**first, "action_ref": "other"}],
+        [first, {"action_ref": action}],
+        [first, {"key": "second"}],
+        [first, {**second, "key": ""}],
+        1,
+    ):
+        assert not _prefers_inline_read({**grants, "resolved_action_contracts": resolved}, action)
+
+
 def test_approval_ref_for_action_resolves_template_contract_refs() -> None:
     grant_snapshot = {
         "template_plugin_slug": "branding",

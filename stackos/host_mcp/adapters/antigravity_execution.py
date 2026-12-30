@@ -208,6 +208,16 @@ class _Stream:
         if self.session is None:
             error = error or "Invalid Antigravity result: missing conversation identity."
         value = terminal.get("structured_output") if terminal is not None else None
+        raw_text = (
+            _terminal_response_text(terminal)
+            if terminal is not None
+            and self.error is None
+            and self.session is not None
+            and terminal.get("conversation_id") == self.session
+            and terminal.get("status") == "SUCCESS"
+            and not terminal.get("error")
+            else None
+        )
         if not isinstance(value, dict):
             error = error or "Invalid Antigravity result: missing native structured_output."
             value = None
@@ -226,7 +236,16 @@ class _Stream:
             ]
             if self.tool_denials
             else [],
+            raw_text=raw_text,
         )
+
+
+def _terminal_response_text(terminal: dict[str, Any]) -> str | None:
+    for key in ("response", "output", "text"):
+        candidate = terminal.get(key)
+        if isinstance(candidate, str) and candidate.strip():
+            return candidate
+    return None
 
 
 def decode_result(
@@ -236,6 +255,23 @@ def decode_result(
     for line in text.splitlines():
         stream.feed(line)
     return stream.result()
+
+
+def extract_terminal_response_text(text: str) -> str | None:
+    """Extract raw terminal response text from an Antigravity stream-json capture when present."""
+    stream = _Stream()
+    for line in text.splitlines():
+        stream.feed(line)
+    if (
+        stream.error is not None
+        or stream.terminal is None
+        or stream.session is None
+        or stream.terminal.get("conversation_id") != stream.session
+    ):
+        return None
+    if stream.terminal.get("status") != "SUCCESS" or stream.terminal.get("error"):
+        return None
+    return _terminal_response_text(stream.terminal)
 
 
 def _session_settings(sandbox: AgentSandbox, home: Path) -> dict[str, Any]:

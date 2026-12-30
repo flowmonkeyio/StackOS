@@ -1059,12 +1059,40 @@ agent environment, then `~/.config/stackos/repos.yaml`, then an untracked
 For example, `service-a: ~/projects/service-a` maps one name. Relative paths
 resolve from the configuration file. Only map authorized repositories.
 
+Use a standalone `Repo: service-a` line in the issue to select one registered
+name explicitly. Otherwise the helper matches the Linear project name exactly,
+ignoring case. Team fallback requires an explicit null project. Refetch an
+incomplete issue before routing. Duplicate YAML keys stop setup. Register
+the project name in the mapping or add the explicit line if the two names differ.
+Unknown, conflicting or ambiguous selections stop before checkout. Mentions
+in prose, labels and links cannot choose a repository.
+
+This workflow requests inline Linear reads for agents without access to daemon
+output files. Use `response_mode=raw` for the full sanitized result, filter it
+before display, and respect any explicit output policy. On interrupted calls,
+inspect the existing receipt before retrying.
+
 The first step checks the mappings before contacting Linear. Project workflow
 defaults can select the base branch, lower the five-file limit and name the
 working state, review state and owner label. Inspect the private proof and
 Git logs under `.stackos/runs/<issue>/` before recovering a stopped attempt.
-The host needs filesystem permission for the worktree. The owner reviews
-and merges the resulting pull request.
+The host needs filesystem permission for the worktree. Pass the current
+step's `--run-plan-id RUN_PLAN_ID` to `prepare` on initial checkout.
+The owner reviews and merges the resulting pull request.
+
+On a repairable rejection the reviewer saves the rejected tree and findings
+on both tickets and reopens the build once. The builder runs
+`repair GOAL --limit MAX_FILES --rejected TREE` before editing the existing
+checkout. The helper compares the working files and index against the
+original proof and records the rejection. Run `prove` again for the changed
+tree. The first proof stays intact and the new files use the `proof-repair`
+prefix. From the bound root, `seal GOAL --limit MAX_FILES` uses
+`stackos ops call` to read the workspace binding, current run plan and accepted
+build and review tickets. Both successful results must identify the proved
+tree and include evidence from distinct agents and sessions. A checkout
+without a saved run plan requires reconciliation before publication.
+An exhausted repair, a blocked build or a defect outside scope goes to the
+owner. Uncertain effects require reconciliation before continuing.
 
 ### Call individual operations
 
@@ -1203,6 +1231,41 @@ commands. For direct REST, direct daemon MCP, or generic `ops call`, pass
 `response_mode: "compact"` when the caller wants the compact shape and
 `response_mode: "raw"` or `"standard"` when the full diagnostic row payload is
 needed.
+
+### Headless delivery CLI
+
+Use `stackos headless` for zero-popup Linear-driven bounded-slice execution
+backed by the canonical `repos.yaml` registry (`~/.config/stackos/repos.yaml`
+or `STACKOS_REPOS_FILE`), SQLite project bindings, PID + `15s` heartbeat slice
+leases (`slice_leases.json`), write-scope jail enforcement, and the Carbon
+High / Triad structured-review arbiter:
+
+```bash
+stackos headless preflight --project mybrickstack
+stackos headless deliver MYB-325 --reviewer-mode single
+stackos headless watch --interval 60 --project mybrickstack
+```
+
+- `stackos headless preflight [--project <id|slug>] [--offline] [--json]`
+  validates canonical `repos.yaml` binding, repo-pinned preset versions and
+  SHA-256 digests (`PRESET_OK`, `REPO_PIN_BEHIND_LATEST`,
+  `PRESET_ACTIVATION_PENDING`, `PRESET_VERSION_DEPRECATED`,
+  `PRESET_VERSION_MISSING`, `PRESET_DIGEST_MISMATCH`), clean git base,
+  fail-closed slice lease health (reaping stale/dead PIDs to `interrupted`
+  once child process groups retire while preserving worktree receipts),
+  `LINEAR_API_KEY`, and `gh auth status`.
+- `stackos headless deliver <ISSUE_ID> [--project <id|slug>] [--reviewer-mode single|triad] [--max-files N] [--gate-cmd "..."] [--allow-glob "..."] [--dry-run] [--json]`
+  acquires and heartbeats the single-active-slice lease before creating or
+  resuming `.worktrees/<ISSUE_ID>`, injects a pre-computed Hoplon context pack,
+  enforces the deterministic proof gate and write-scope diff jail
+  (unconditionally denying `.codex/agents/*`, gitignored leaks, or protected
+  control-file drift), runs the structured-output fallback + arbiter review
+  gate, verifies the approved Git tree SHA on commit, and opens/updates a
+  `--draft` pull request or posts a `needs-owner` Decision Card to Linear.
+- `stackos headless watch [--interval 60] [--project <id|slug>] [--queue-label stackos] [--queue-state Todo] [--owner-label needs-owner] [--reviewer-mode single|triad] [--once] [--json]`
+  polls Linear via `LINEAR_API_KEY` for ready queue issues without
+  `needs-owner` and resumes parked worktrees once an authorized owner replies
+  (recording a durable consumption cursor) and clears `needs-owner`.
 
 ## Presets, extensions and readiness
 

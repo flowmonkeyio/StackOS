@@ -121,6 +121,13 @@ evidence. Complete verified work or explicitly requeue it through its owner.
 Resolve unfinished required children before resuming an interrupted workflow
 step. Leave the terminal idle before returning control.
 
+When manual work reopens the workflow entry step, resume can hand the pending
+step back to the queue. The controller validates the saved authority and advances
+its checkpoint in the same transaction that claims that step. The checkpoint
+retains the entry ticket context and contract even before ticket selection.
+A different reopen, changed claim identity or changes to the task contract,
+grants or approvals prevent launch.
+
 Resume revalidates the directory, frozen settings, candidate and retained
 phase. An unchanged interruption can continue in its original session.
 Accepted tickets stay accepted and consumed repairs stay counted. If the

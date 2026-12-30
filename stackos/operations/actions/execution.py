@@ -147,7 +147,8 @@ async def action_execute(
         context_ref=inp.context_ref,
         provider_context_json=inp.provider_context_json,
         output_policy_json=inp.output_policy_json,
-        default_external_file_output=_default_external_file_output(ctx),
+        default_external_file_output=_default_external_file_output(ctx)
+        and not _prefers_inline_read(plan.grant_snapshot_json, action_ref),
         allow_transient_response=_raw_action_response_requested(inp.response_mode, ctx),
         derived_workflow_idempotency=inp.idempotency_key is None,
         credential_ref=inp.credential_ref,
@@ -169,6 +170,47 @@ async def action_execute(
         data=env.data,
         run_id=env.run_id,
         project_id=env.project_id,
+    )
+
+
+def _prefers_inline_read(grants: dict[str, Any] | None, action_ref: str | None) -> bool:
+    """Change only the transport fallback, below explicit, context and manifest policies."""
+    if not isinstance(grants, dict) or not action_ref:
+        return False
+
+    def by_key(rows: Any) -> dict[str, dict[str, Any]]:
+        if not isinstance(rows, list):
+            return {}
+        index = {}
+        for item in rows:
+            key = item.get("key") if isinstance(item, dict) else None
+            if not isinstance(key, str) or not key.strip() or key in index:
+                return {}
+            index[key] = item
+        return index
+
+    resolved = by_key(grants.get("resolved_action_contracts"))
+    contracts = by_key(grants.get("action_contracts"))
+    if any(
+        not isinstance(ref := item.get("action_ref"), str) or not ref.strip()
+        for item in resolved.values()
+    ):
+        return False
+    keys = {key for key, item in resolved.items() if item["action_ref"] == action_ref}
+    # Explicit actions, including short names, must have frozen resolutions.
+    # A truncated list could otherwise hide a non-inline contract.
+    if any(
+        ("action" in item and key not in resolved)
+        or (item.get("action") == action_ref and key not in keys)
+        for key, item in contracts.items()
+    ):
+        return False
+    return bool(keys) and all(
+        key in contracts
+        and contracts[key].get("risk_level") == "read"
+        and isinstance(config := contracts[key].get("config_json"), dict)
+        and config.get("default_output_policy_json") == {"mode": "inline"}
+        for key in keys
     )
 
 

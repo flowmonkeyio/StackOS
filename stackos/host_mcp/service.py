@@ -1289,7 +1289,9 @@ def _run_agent_once(
         if call is not None and call.session_error is not None:
             # Keep rejected native IDs out of terminal-only recovery fallback.
             # Hosts with no early-ID event never set this rejection.
-            result = replace(result, thread_id=None, error=call.session_error, usage=None)
+            result = replace(
+                result, thread_id=None, error=call.session_error, usage=None, raw_text=None
+            )
         elif (
             call is not None and call.thread_id is not None and (result.thread_id != call.thread_id)
         ):
@@ -1299,6 +1301,7 @@ def _run_agent_once(
                 if request_id is not None
                 else "Native session identity mismatch",
                 usage=None,
+                raw_text=None,
             )
     finally:
         if call is not None and registered:
@@ -1318,7 +1321,9 @@ def _run_agent_once(
                 outcome = retire_invocation(call, cancel=not bool(result and result.ok))
                 if result is not None and outcome == "unconfirmed":
                     result = replace(
-                        result, error=result.error or "Native process retirement is unconfirmed"
+                        result,
+                        error=result.error or "Native process retirement is unconfirmed",
+                        raw_text=None,
                     )
             elif call.process_retirement is not None:
                 # A concurrent cancellation's stop may finish before its registry
@@ -1351,7 +1356,7 @@ def _run_agent_once(
                 _unregister(call)
     assert result is not None
     if request_id is not None and call is not None and call.cancelled.is_set():
-        return replace(result, error="Native request invocation cancelled")
+        return replace(result, error="Native request invocation cancelled", raw_text=None)
     if resume_thread_id is not None and result.thread_id != resume_thread_id:
         return AgentRunResult(
             result.exit_code,

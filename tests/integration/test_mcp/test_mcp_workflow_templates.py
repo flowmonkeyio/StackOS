@@ -465,6 +465,7 @@ outputs:
     engineering_listing_data = engineering_listing
     assert [item["key"] for item in engineering_listing_data["templates"]] == [
         "engineering.bounded-slice",
+        "engineering.bounded-verification",
         "engineering.tracked-delivery",
     ]
     intake_described = _operation_data(

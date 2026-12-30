@@ -10312,3 +10312,368 @@ def test_native_stream_exception_persists_primary_final_without_replay(
     else:
         assert receipt["exit_code"] is None
         assert receipt["usage"]["measured"] is None
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["recovers", "exhausted", "tool_denied_recovers", "tool_denied_fails_closed"],
+)
+def test_antigravity_missing_structured_output_resumes_same_session_at_most_once(
+    session, project_id, tmp_path, monkeypatch, case
+):
+    from stackos import task_delivery
+    from stackos.host_mcp.result import AgentRunResult, usage_snapshot
+
+    prepared_task(session, project_id)
+    scheduler = QueuedScheduler()
+    review_calls = []
+
+    def run_agent(
+        selected_host,
+        directory,
+        instructions,
+        prompt,
+        schema,
+        *,
+        sandbox,
+        resume_thread_id=None,
+        **selection,
+    ):
+        packet = json.loads(prompt)
+        key = packet["brief"]["ticket"]["key"]
+        if sandbox == "workspace-write":
+            return scenario_result(
+                0,
+                thread_id=f"{key}-delivery",
+                result={
+                    "status": "complete",
+                    "commit_sha": commit(tmp_path, key),
+                    "summary": "Built",
+                },
+            )
+        review_calls.append((key, resume_thread_id, packet.get("continuation")))
+        thread_id = f"{key}-agy-review"
+        has_denial = case.startswith("tool_denied")
+        if resume_thread_id is None or case == "exhausted":
+            diagnostics = (
+                [{"code": "tool_permission_denied", "source": "antigravity.tool", "count": 1}]
+                if has_denial
+                else []
+            )
+            return AgentRunResult(
+                0,
+                thread_id=thread_id,
+                result=None,
+                error="Invalid Antigravity result: missing native structured_output.",
+                usage=usage_snapshot("antigravity.turn", "invocation", 400, 100)
+                if resume_thread_id is None
+                else None,
+                diagnostics=diagnostics,
+            )
+        if case == "tool_denied_fails_closed" and key == "first":
+            return scenario_result(
+                0,
+                thread_id=thread_id,
+                result={
+                    "status": "blocked",
+                    "commit_sha": packet["candidate"]["commit_sha"],
+                    "followups": [],
+                    "summary": "Blocked: required verification fixture denied by sandbox",
+                },
+            )
+        return scenario_result(
+            0,
+            thread_id=thread_id,
+            result={
+                "decision": "approve",
+                "commit_sha": packet["candidate"]["commit_sha"],
+                "followups": [],
+                "summary": "Reviewed on resumed turn",
+            },
+        )
+
+    monkeypatch.setattr(task_delivery, "run_agent", run_agent)
+    review = {
+        "name": "reviewer",
+        "instructions": "Independent review only",
+        "host_key": "antigravity",
+    }
+    submit(session, project_id, tmp_path, scheduler, review_agent=review)
+    scheduler.run()
+    session.expire_all()
+    repo = TrackerRepository(session)
+    first = repo.brief(project_id=project_id, ticket_key="first").ticket
+    evidence = first.completion_evidence_json["automatic_delivery"]
+    entry = evidence["schema_continuations"][0]
+    assert entry["reason"] == "missing_structured_output"
+    assert entry["tool_permission_denied"] is case.startswith("tool_denied")
+    assert entry["receipt"]["usage"]["measured"]["total"] == 500
+    assert first.agent_stats.reported_usage.total == 500
+    assert first.agent_stats.launch_attempts == 3  # 1 delivery + 2 review turns on "first"
+    assert review_calls[0] == ("first", None, None)
+    assert review_calls[1][:2] == ("first", "first-agy-review")
+    assert "without emitting native structured_output" in review_calls[1][2]
+    assert "Fail closed" in review_calls[1][2]
+    if case in {"recovers", "tool_denied_recovers"}:
+        assert first.status.value == "complete"
+        assert len(evidence["schema_continuations"]) == 1
+    elif case == "tool_denied_fails_closed":
+        assert first.status.value == "in-progress"
+        assert "denied by sandbox" in (first.blocker_reason or "")
+        assert evidence["review"]["validated_outcome"] == "blocked"
+        assert len(review_calls) == 2
+        assert len(evidence["schema_continuations"]) == 1
+    else:
+        assert first.status.value == "failed"
+        assert len(review_calls) == 2
+        assert len(evidence["schema_continuations"]) == 1
+
+
+@pytest.mark.parametrize("case", ["recovers", "blocked_on_denial", "exhausted_replay"])
+def test_antigravity_resumed_session_stale_structured_output_replay_recovers_or_fails_closed(
+    session, project_id, tmp_path, monkeypatch, case
+):
+    from stackos import task_delivery
+    from stackos.host_mcp.result import AgentRunResult, usage_snapshot
+
+    plans = RunPlanRepository(session)
+    plan = plans.create(
+        project_id=project_id,
+        run_plan_json={
+            "schema_version": "stackos.run-plan.v1",
+            "key": "bounded-review-replay",
+            "title": "Bounded review replay",
+            "steps": [
+                {"id": "build", "title": "Build"},
+                {
+                    "id": "review",
+                    "title": "Review",
+                    "depends_on": ["build"],
+                    "metadata_json": {"agent_assignment": "review_agent"},
+                    "output_refs": ["assessment"],
+                    "expected_outputs": {
+                        "assessment": {
+                            "required": True,
+                            "type": "object",
+                            "schema_json": {
+                                "type": "object",
+                                "required": ["verdict", "evidence"],
+                                "properties": {
+                                    "verdict": {"enum": ["PASS", "BLOCK"]},
+                                    "evidence": {"type": "string"},
+                                    "tree": {"type": "string"},
+                                },
+                            },
+                        }
+                    },
+                },
+                {"id": "handoff", "title": "Handoff", "depends_on": ["build", "review"]},
+            ],
+        },
+    ).data
+    started = plans.start(plan.id, project_id=project_id)
+    plans.claim_step(run_plan_id=plan.id, run_id=started.run_id, step_id="build")
+    task_key = f"workflow-{plan.id}"
+    review_key = f"{task_key}-review"
+    attempt_1_stale = generic_result(
+        "success",
+        outputs={
+            "assessment": {
+                "verdict": "BLOCK",
+                "evidence": "Attempt 1 build candidate was blocked with 0 changed files.",
+            }
+        },
+        summary="BLOCK on attempt 1 blocked build candidate",
+    )
+    build_calls = 0
+    review_calls = []
+
+    def launch(
+        selected_host,
+        directory,
+        instructions,
+        prompt,
+        schema,
+        *,
+        sandbox,
+        resume_thread_id=None,
+        **selection,
+    ):
+        nonlocal build_calls
+        packet = json.loads(prompt)
+        step_id = packet["workflow_step"]["step_id"]
+        if step_id == "build":
+            build_calls += 1
+            candidate = (
+                {"status": "blocked", "evidence": "0 changed files"}
+                if build_calls == 1
+                else {"status": "proved", "tree": "a" * 40, "evidence": "proved"}
+            )
+            return AgentRunResult(
+                0,
+                thread_id="build-thread",
+                result=generic_result("success", outputs={"candidate": candidate}),
+            )
+        if step_id == "handoff":
+            return AgentRunResult(
+                0,
+                thread_id="handoff-thread",
+                result=generic_result("success", outputs={"outcome": "published"}),
+            )
+        assert selected_host == "antigravity"
+        review_calls.append(
+            (packet["occurrence"]["attempt"], resume_thread_id, packet.get("continuation"))
+        )
+        if len(review_calls) == 1:
+            return AgentRunResult(
+                0,
+                thread_id="agy-review-thread",
+                usage=usage_snapshot("antigravity.turn", "invocation", 300, 50),
+                result=deepcopy(attempt_1_stale),
+            )
+        if len(review_calls) == 2 or case == "exhausted_replay":
+            # Simulates Antigravity --conversation echoing Attempt 1's saved
+            # structured_output when Turn 2 exits 0 without a fresh structured_output call.
+            return AgentRunResult(
+                0,
+                thread_id="agy-review-thread",
+                result=deepcopy(attempt_1_stale),
+                diagnostics=[
+                    {"code": "tool_permission_denied", "source": "antigravity.tool", "count": 1}
+                ],
+            )
+        if case == "blocked_on_denial":
+            return AgentRunResult(
+                0,
+                thread_id="agy-review-thread",
+                result=generic_result(
+                    "blocked",
+                    outputs={
+                        "assessment": {
+                            "verdict": "BLOCK",
+                            "evidence": "Attempt 2 diff read denied by sandbox.",
+                        }
+                    },
+                    summary="Blocked on attempt 2: required diff inspection was denied",
+                ),
+            )
+        return AgentRunResult(
+            0,
+            thread_id="agy-review-thread",
+            result=generic_result(
+                "success",
+                outputs={
+                    "assessment": {
+                        "verdict": "PASS",
+                        "tree": "a" * 40,
+                        "evidence": "Verified proved tree on attempt 2.",
+                    }
+                },
+                summary="PASS on attempt 2 for proved tree",
+            ),
+        )
+
+    monkeypatch.setattr(task_delivery, "run_agent", launch)
+    scheduler = QueuedScheduler()
+    review_agent = {
+        "name": "reviewer",
+        "instructions": "Independent review only",
+        "host_key": "antigravity",
+    }
+    scope = {
+        "task_key": task_key,
+        "run_plan_id": plan.id,
+        "step_id": "build",
+        "review_agent": review_agent,
+    }
+    submit(session, project_id, tmp_path, scheduler, **scope)
+    scheduler.run()
+    session.expire_all()
+    assert plans.get(plan.id).status == "completed"
+    assert plans.get_step(plan.id, "review").result_json == {
+        "assessment": {
+            "verdict": "BLOCK",
+            "evidence": "Attempt 1 build candidate was blocked with 0 changed files.",
+        }
+    }
+
+    # Reopen from build (as after Attempt 1 blocked -> Attempt 2 proved) and rerun.
+    plans.reopen(
+        run_plan_id=plan.id,
+        project_id=project_id,
+        step_id="build",
+        reason="Re-run with proved candidate",
+    )
+    plans.claim_step(run_plan_id=plan.id, run_id=started.run_id, step_id="build")
+    submit(session, project_id, tmp_path, scheduler, **scope)
+    scheduler.run()
+    session.expire_all()
+
+    repo = TrackerRepository(session)
+    review_ticket = repo.brief(project_id=project_id, ticket_key=review_key).ticket
+    evidence = review_ticket.completion_evidence_json["automatic_delivery"]
+    assert len(review_calls) == 3
+    assert review_calls[1] == (2, "agy-review-thread", None)
+    assert review_calls[2][0] == 2
+    assert review_calls[2][1] == "agy-review-thread"
+    assert "prior attempt's retained structured_output verbatim" in review_calls[2][2]
+    assert "attempt 2" in review_calls[2][2]
+    assert len(evidence["schema_continuations"]) == 1
+    continuation = evidence["schema_continuations"][0]
+    assert continuation["attempt"] == 2
+    assert continuation["reason"] == "stale_structured_output_replay"
+    assert continuation["tool_permission_denied"] is True
+    assert continuation["receipt"]["result"] is None
+    assert "replayed stale structured_output" in continuation["receipt"]["error"]
+
+    if case == "recovers":
+        assert plans.get(plan.id).status == "completed"
+        assert plans.get_step(plan.id, "review").result_json == {
+            "assessment": {
+                "verdict": "PASS",
+                "tree": "a" * 40,
+                "evidence": "Verified proved tree on attempt 2.",
+            }
+        }
+        assert review_ticket.status.value == "complete"
+    elif case == "blocked_on_denial":
+        assert plans.get_step(plan.id, "review").status == RunPlanStepStatus.BLOCKED
+        assert plans.get_step(plan.id, "handoff").status == RunPlanStepStatus.PENDING
+        assert evidence["review"]["validated_outcome"] == "blocked"
+    else:
+        assert plans.get_step(plan.id, "review").status == RunPlanStepStatus.FAILED
+        assert plans.get_step(plan.id, "handoff").status == RunPlanStepStatus.PENDING
+        assert review_ticket.status.value == "failed"
+        assert evidence["review"]["validated_outcome"] is None
+        assert evidence["review"]["result"] is None
+        assert "replayed stale structured_output" in evidence["review"]["error"]
+
+        # Even if a 3rd attempt runs after Attempt 2 failed with result=None,
+        # Attempt 1's cached structured_output is still recognized as stale.
+        plans.reopen(
+            run_plan_id=plan.id,
+            project_id=project_id,
+            step_id="review",
+            reason="Retry review on attempt 3",
+        )
+        plans.claim_step(run_plan_id=plan.id, run_id=started.run_id, step_id="review")
+        submit(
+            session,
+            project_id,
+            tmp_path,
+            scheduler,
+            task_key=task_key,
+            run_plan_id=plan.id,
+            step_id="review",
+            review_agent=review_agent,
+        )
+        scheduler.run()
+        session.expire_all()
+        attempt_3 = repo.brief(
+            project_id=project_id, ticket_key=review_key
+        ).ticket.completion_evidence_json["automatic_delivery"]
+        assert len(review_calls) == 5
+        assert len(attempt_3["schema_continuations"]) == 2
+        assert attempt_3["schema_continuations"][1]["attempt"] == 3
+        assert attempt_3["review"]["validated_outcome"] is None
+        assert plans.get_step(plan.id, "review").status == RunPlanStepStatus.FAILED
