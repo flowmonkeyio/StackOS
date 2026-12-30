@@ -7,9 +7,11 @@ This helper has no provider or model clients and cannot publish a candidate.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 from datetime import UTC, datetime
@@ -116,7 +118,14 @@ def resolve_repo(repos: dict[str, Path], issue: dict[str, Any]) -> Path:
 _PR = re.compile(r"https://github\.com/[\w.-]+/[\w.-]+/pull/[1-9][0-9]*")
 
 
-def summary(url: str | None) -> str:
+def summary(url: str | None, *, verified: bool = False) -> str:
+    if verified:
+        if url:
+            raise ValueError("Verified unchanged checkout has no pull request")
+        return (
+            "The unchanged checkout passed checks and independent review.\n"
+            "Ready for owner sign-off."
+        )
     if not url:
         return "The change needs owner attention.\nCheck the build and review evidence."
     if not _PR.fullmatch(url):
@@ -156,9 +165,70 @@ def prepare(
     git(repo, logs, "fetch", "origin", f"refs/heads/{base}:{ref}")
     start = git(repo, logs, "rev-parse", ref)
     git(repo, logs, "worktree", "add", "-b", f"stackos/{logs.name}", str(tree), start)
+    _seed_node_modules(repo, tree)
     receipt = {"repo": str(repo), "base": start, "run_plan_id": run_plan_id}
     (logs / "checkout.json").write_text(json.dumps(receipt))
     return tree
+
+
+def _seed_node_modules(repo: Path, tree: Path) -> None:
+    """Clone verified gitignored node_modules offline without leaking branch caches."""
+    source = repo / "node_modules"
+    target = tree / "node_modules"
+    repo_lock = repo / "package-lock.json"
+    tree_lock = tree / "package-lock.json"
+    if (
+        target.exists()
+        or target.is_symlink()
+        or not source.is_dir()
+        or source.is_symlink()
+        or not repo_lock.is_file()
+        or repo_lock.is_symlink()
+        or not tree_lock.is_file()
+        or tree_lock.is_symlink()
+    ):
+        return
+    try:
+        if (
+            hashlib.sha256(repo_lock.read_bytes()).digest()
+            != hashlib.sha256(tree_lock.read_bytes()).digest()
+        ):
+            return
+        ignored = subprocess.run(
+            ["git", "check-ignore", "-q", "node_modules/"],
+            cwd=tree,
+            env=command_env(),
+            capture_output=True,
+            timeout=10,
+        )
+        if ignored.returncode != 0:
+            return
+        source_root = source.resolve(strict=True)
+        for dirpath, dirnames, filenames in os.walk(source, followlinks=False):
+            current = Path(dirpath)
+            for entry in (*dirnames, *filenames):
+                candidate_path = current / entry
+                if candidate_path.is_symlink():
+                    resolved = (candidate_path.parent / os.readlink(candidate_path)).resolve()
+                    if not resolved.is_relative_to(source_root):
+                        return
+        copied = False
+        if sys.platform == "darwin":
+            clone = subprocess.run(
+                ["cp", "-cR", str(source), str(target)],
+                env=command_env(),
+                capture_output=True,
+                timeout=120,
+            )
+            copied = clone.returncode == 0
+            if not copied:
+                shutil.rmtree(target, ignore_errors=True)
+        if not copied:
+            shutil.copytree(source, target, symlinks=True)
+        for cache_name in (".cache", ".vite", ".parcel-cache", ".turbo"):
+            shutil.rmtree(target / cache_name, ignore_errors=True)
+    except (OSError, subprocess.SubprocessError):
+        shutil.rmtree(target, ignore_errors=True)
 
 
 def candidate(tree: Path, logs: Path, base: str, limit: int, *, stage: bool = True) -> str:
@@ -206,7 +276,15 @@ def _utc_timestamp(value: object) -> datetime:
         raise ValueError("Handoff timestamp outside UTC range") from exc
 
 
-def _verify_handoff(issue: str, run_plan_id: int, snapshot: str, rejected_tree: str | None) -> None:
+def _verify_handoff(
+    issue: str,
+    run_plan_id: int,
+    snapshot: str,
+    rejected_tree: str | None,
+    *,
+    template_key: str = "engineering.bounded-slice",
+    build_step: str = "build",
+) -> None:
     """Read the current run and receipts from their owners, never from the builder."""
     root = str(Path.cwd())
     scope = _read_operation("workspace.resolve", cwd=root)
@@ -223,7 +301,7 @@ def _verify_handoff(issue: str, run_plan_id: int, snapshot: str, rejected_tree: 
     if (
         plan["id"] != run_plan_id
         or plan["project_id"] != project
-        or plan["template_key"] != "engineering.bounded-slice"
+        or plan["template_key"] != template_key
         or plan["inputs_json"]["goal"].upper() != issue
         or plan["status"] != "started"
         or steps["handoff"]["status"] != "running"
@@ -235,13 +313,13 @@ def _verify_handoff(issue: str, run_plan_id: int, snapshot: str, rejected_tree: 
         "tracker.get",
         project_id=project,
         task_key=task,
-        ticket_keys=[f"{task}-build", f"{task}-review"],
+        ticket_keys=[f"{task}-{build_step}", f"{task}-review"],
         include_graph=False,
     )
     tickets = {ticket["key"]: ticket for ticket in records["tickets"]}
     agents, sessions = set(), set()
     for name, phase, output, field, expected in (
-        ("build", "delivery", "candidate", "status", "proved"),
+        (build_step, "delivery", "candidate", "status", "proved"),
         ("review", "review", "assessment", "verdict", "PASS"),
     ):
         step = steps[name]
@@ -377,10 +455,85 @@ def verify(
     return commit
 
 
+def _unchanged_tree(tree: Path, logs: Path, base: str) -> str:
+    if (
+        git(tree, logs, "rev-parse", "HEAD") != base
+        or git(tree, logs, "branch", "--show-current") != f"stackos/{logs.name}"
+    ):
+        raise ValueError("Unexpected commit or branch")
+    if git(tree, logs, "status", "--porcelain", "--untracked-files=all"):
+        raise ValueError("Verification worktree must remain unchanged")
+    return git(tree, logs, "rev-parse", f"{base}^{{tree}}")
+
+
+def verify_unchanged(
+    logs: Path,
+    repos: dict[str, Path],
+    *,
+    proof: list[str] | None = None,
+) -> str:
+    checkout = json.loads((logs / "checkout.json").read_text())
+    repo, base = Path(checkout["repo"]), checkout["base"]
+    if repo not in (p.resolve() for p in repos.values()):
+        raise ValueError("Repository is no longer mapped")
+    tree = repo / ".worktrees" / logs.name
+    if tree.resolve(strict=True) != tree or not (tree / ".git").is_file():
+        raise ValueError("Invalid worktree")
+    snapshot = _unchanged_tree(tree, logs, base)
+    receipt = logs / "proof-unchanged.json"
+    expected = {"tree": snapshot, "base": base, "unchanged": True}
+    if proof:
+        if receipt.exists() and json.loads(receipt.read_text()) == expected:
+            raise FileExistsError("Candidate already proved")
+        with NamedTemporaryFile(
+            dir=logs, prefix="proof-unchanged.attempt-", suffix=".log", delete=False
+        ) as output:
+            subprocess.run(
+                proof,
+                cwd=tree,
+                env=command_env(),
+                stdout=output,
+                stderr=subprocess.STDOUT,
+                timeout=1800,
+                check=True,
+            )
+        if _unchanged_tree(tree, logs, base) != snapshot:
+            raise ValueError("Proof modified the verification worktree")
+        with NamedTemporaryFile("w", dir=logs, delete=False) as saved:
+            json.dump(expected, saved)
+        Path(output.name).replace(logs / "proof-unchanged.log")
+        Path(saved.name).replace(receipt)
+        return snapshot
+
+    if json.loads(receipt.read_text()) != expected:
+        raise ValueError("Candidate does not match proof and independent review")
+    _verify_handoff(
+        logs.name,
+        checkout["run_plan_id"],
+        snapshot,
+        None,
+        template_key="engineering.bounded-verification",
+        build_step="verify",
+    )
+    if _unchanged_tree(tree, logs, base) != snapshot:
+        raise ValueError("Candidate changed during review verification")
+    return base
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "operation", choices=["check", "prepare", "repair", "prove", "seal", "summary"]
+        "operation",
+        choices=[
+            "check",
+            "prepare",
+            "repair",
+            "prove",
+            "prove-unchanged",
+            "seal",
+            "verify-unchanged",
+            "summary",
+        ],
     )
     parser.add_argument("issue", type=str.upper)
     parser.add_argument("--base")
@@ -388,6 +541,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--run-plan-id", type=int)
     parser.add_argument("--rejected")
     parser.add_argument("--url")
+    parser.add_argument("--verified", action="store_true")
     split = argv.index("--") if "--" in argv else len(argv)
     options, proof = argv[:split], argv[split + 1 :]
     args = parser.parse_args(options)
@@ -396,7 +550,7 @@ def main(argv: list[str]) -> int:
     logs = Path.cwd() / ".stackos" / "runs" / args.issue
     try:
         if args.operation == "summary":
-            print(summary(args.url))
+            print(summary(args.url, verified=args.verified))
             return 0
         repos = load_repos()
         if args.operation == "check":
@@ -409,8 +563,12 @@ def main(argv: list[str]) -> int:
             print(verify(logs, repos, args.limit, rejected=args.rejected))
         elif args.operation == "prove" and args.limit and proof:
             print(verify(logs, repos, args.limit, proof=proof))
+        elif args.operation == "prove-unchanged" and proof:
+            print(verify_unchanged(logs, repos, proof=proof))
         elif args.operation == "seal" and args.limit:
             print(verify(logs, repos, args.limit))
+        elif args.operation == "verify-unchanged":
+            print(verify_unchanged(logs, repos))
         else:
             return 1
     except (
@@ -423,7 +581,7 @@ def main(argv: list[str]) -> int:
         subprocess.SubprocessError,
         yaml.YAMLError,
     ):
-        if args.operation == "seal":
+        if args.operation in {"seal", "verify-unchanged"}:
             print(
                 "Could not seal the change. Inspect the checkout, proof and current "
                 "StackOS build and independent review receipts before retrying.",

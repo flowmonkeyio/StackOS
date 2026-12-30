@@ -81,6 +81,9 @@ from stackos.workflows.run_plan_schema import (
 
 LAUNCH_AUTHORITY_BOUNDARY = (
     "Use only explicitly assigned operations, subject to normal native approval. "
+    "Explicitly granted workflow-step action.execute provider calls declared on the "
+    "current frozen step contract are authorized external actions, not StackOS "
+    "task-lifecycle mutations. "
     "Assigned planning may materialize contract-declared child tickets and dependencies "
     "only in the current task/run and declared attachment steps, then inspect the graph "
     "and return outputs. This grants no claim/record/accept/dispatch authority. "
@@ -5605,6 +5608,7 @@ def run_delivery(
                 else "delivery"
             )
             reporting_correction = None
+            schema_continuation = False
             while True:
                 schema = RESULT_SCHEMA
                 selected_role = (
@@ -5976,6 +5980,15 @@ def run_delivery(
                                 **(
                                     {
                                         "continuation": (
+                                            "This native session completed its prior turn without "
+                                            "emitting native structured_output. Return required "
+                                            "JSON-schema output for your completed assessment now "
+                                            "without repeating completed mutations."
+                                        )
+                                    }
+                                    if schema_continuation and reporting_correction is None
+                                    else {
+                                        "continuation": (
                                             "This session was interrupted. Check prior progress "
                                             "and the current workspace before continuing. "
                                             "Preserve unrelated edits and verify completed actions "
@@ -6054,6 +6067,43 @@ def run_delivery(
                 # The shared schema owner also protects controlled/injected harnesses.
                 result = validate_agent_result(result, schema, host_key)
                 observed = evidence[phase]
+                if (
+                    host_key == "antigravity"
+                    and not schema_continuation
+                    and reporting_correction is None
+                    and result.exit_code == 0
+                    and result.error
+                    == "Invalid Antigravity result: missing native structured_output."
+                    and isinstance(result.thread_id, str)
+                    and result.thread_id.strip()
+                    and sessions.get(phase, {}).get("thread_id") in {None, result.thread_id}
+                    and not (
+                        (other := sessions.get("review" if phase == "delivery" else "delivery"))
+                        and other["host_key"] == host_key
+                        and other["thread_id"] == result.thread_id
+                    )
+                    and not any(
+                        d.get("code") == "tool_permission_denied" for d in result.diagnostics
+                    )
+                    and not invocation_cancelled()
+                ):
+                    schema_continuation = True
+                    sessions[phase] = {
+                        **identity,
+                        "thread_id": result.thread_id,
+                        **session_snapshot,
+                    }
+                    evidence.setdefault("schema_continuations", []).append(
+                        {
+                            "attempt": evidence["attempt"],
+                            "phase": phase,
+                            "thread_id": result.thread_id,
+                            "invocation_id": observed.get("execution", {}).get("invocation_id"),
+                        }
+                    )
+                    with managed_launch_lock, session_factory() as session:
+                        _save_evidence(TrackerRepository(session), project_id, ticket_key, evidence)
+                    continue
                 if restart_of := observed.get("execution", {}).get("restart_of"):
                     previous = next(
                         (
@@ -6835,8 +6885,10 @@ def run_delivery(
                     evidence["candidate"] = rejected_archive or (
                         {"base_commit_sha": rejected_sha} if rejected_sha else {}
                     )
+                    schema_continuation = False
                     phase = "delivery"
                 elif phase == "delivery" and workflow_step is None:
+                    schema_continuation = False
                     phase = "review"
                 else:
                     break

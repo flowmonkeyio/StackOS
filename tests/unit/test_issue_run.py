@@ -349,3 +349,108 @@ def test_summary_contains_no_untrusted_output():
     assert max(len(summary(url).splitlines()) for url in (LINK, None)) <= 5
     with pytest.raises(ValueError):
         summary(LINK + "\ntrace: deadbeef")
+
+
+def test_prepare_seeds_gitignored_node_modules_and_strips_caches(tmp_path):
+    git(tmp_path, "init", "--bare", "-b", "main", "origin-nm.git")
+    git(tmp_path, "init", "-b", "main", "js-app")
+    repo = tmp_path / "js-app"
+    git(repo, "config", "user.name", "Test")
+    git(repo, "config", "user.email", "test@example.org")
+    git(repo, "remote", "add", "origin", str(tmp_path / "origin-nm.git"))
+    (repo / ".gitignore").write_text("node_modules/\n")
+    (repo / "package-lock.json").write_text('{"name":"js-app","lockfileVersion":3}\n')
+    git(repo, "add", ".")
+    git(repo, "commit", "-m", "init")
+    git(repo, "push", "origin", "main")
+
+    # Populate gitignored node_modules with an internal .bin symlink and branch caches
+    pkg_bin = repo / "node_modules" / "pkg" / "cli.js"
+    pkg_bin.parent.mkdir(parents=True)
+    pkg_bin.write_text("console.log('ok')\n")
+    dot_bin = repo / "node_modules" / ".bin"
+    dot_bin.mkdir()
+    os.symlink("../pkg/cli.js", dot_bin / "pkg")
+    (repo / "node_modules" / ".cache" / "babel").mkdir(parents=True)
+    (repo / "node_modules" / ".cache" / "babel" / "stale.json").write_text("{}")
+    (repo / "node_modules" / ".vite").mkdir()
+
+    (tmp_path / "repos.yaml").write_text("repos:\n  js-app: js-app\n")
+    issue = dict(ISSUE, description="Repo: js-app")
+    logs = tmp_path / ".stackos" / "runs" / "ENG-201"
+    tree = prepare(logs, load_repos(), dict(issue, identifier="ENG-201"), "main", 51)
+    assert (tree / "node_modules" / "pkg" / "cli.js").is_file()
+    assert (tree / "node_modules" / ".bin" / "pkg").is_symlink()
+    assert not (tree / "node_modules" / ".cache").exists()
+    assert not (tree / "node_modules" / ".vite").exists()
+    assert git(tree, "status", "--porcelain", "--untracked-files=all") == ""
+
+    # Mismatched outer package-lock.json or escaping symlink must skip seeding cleanly
+    (repo / "package-lock.json").write_text('{"name":"js-app","lockfileVersion":2}\n')
+    logs2 = tmp_path / ".stackos" / "runs" / "ENG-202"
+    tree2 = prepare(logs2, load_repos(), dict(issue, identifier="ENG-202"), "main", 52)
+    assert not (tree2 / "node_modules").exists()
+
+    (repo / "package-lock.json").write_text('{"name":"js-app","lockfileVersion":3}\n')
+    outside = tmp_path / "outside-secret.txt"
+    outside.write_text("secret")
+    os.symlink(str(outside), repo / "node_modules" / "escape")
+    logs3 = tmp_path / ".stackos" / "runs" / "ENG-203"
+    tree3 = prepare(logs3, load_repos(), dict(issue, identifier="ENG-203"), "main", 53)
+    assert not (tree3 / "node_modules").exists()
+
+
+def test_unchanged_verification_flow_and_summary(worktree, monkeypatch):
+    logs, _repos, tree = worktree
+    accepted = set()
+
+    def require_verification_approval(
+        issue,
+        plan,
+        snapshot,
+        rejected_tree,
+        *,
+        template_key="engineering.bounded-slice",
+        build_step="build",
+    ):
+        assert (issue, plan, rejected_tree) == (TICKET, 42, None)
+        assert (template_key, build_step) == ("engineering.bounded-verification", "verify")
+        if snapshot not in accepted:
+            raise ValueError("Missing independent review")
+
+    monkeypatch.setattr(bounded_slice, "_verify_handoff", require_verification_approval)
+
+    # Dirty checkout or mutating proof command is rejected
+    (tree / "untracked").write_text("dirty")
+    assert main(["prove-unchanged", TICKET, "--", sys.executable, "-V"]) == 1
+    (tree / "untracked").unlink()
+    assert (
+        main(
+            [
+                "prove-unchanged",
+                TICKET,
+                "--",
+                sys.executable,
+                "-c",
+                "from pathlib import Path; Path('mutated').write_text('no')",
+            ]
+        )
+        == 1
+    )
+    assert not (logs / "proof-unchanged.json").exists()
+    (tree / "mutated").unlink()
+
+    # Clean unchanged checkout passes prove-unchanged and verify-unchanged after approval
+    assert (
+        main(["prove-unchanged", TICKET, "--", sys.executable, "-c", "print('verified ok')"]) == 0
+    )
+    saved = json.loads((logs / "proof-unchanged.json").read_text())
+    assert saved["unchanged"] is True
+    assert "verified ok" in (logs / "proof-unchanged.log").read_text()
+    assert main(["verify-unchanged", TICKET]) == 1
+    accepted.add(saved["tree"])
+    assert main(["verify-unchanged", TICKET]) == 0
+
+    assert "Ready for owner sign-off." in summary(None, verified=True)
+    with pytest.raises(ValueError):
+        summary(LINK, verified=True)

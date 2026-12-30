@@ -10312,3 +10312,93 @@ def test_native_stream_exception_persists_primary_final_without_replay(
     else:
         assert receipt["exit_code"] is None
         assert receipt["usage"]["measured"] is None
+
+
+@pytest.mark.parametrize("case", ["recovers", "exhausted", "tool_denied"])
+def test_antigravity_missing_structured_output_resumes_same_session_at_most_once(
+    session, project_id, tmp_path, monkeypatch, case
+):
+    from stackos import task_delivery
+    from stackos.host_mcp.result import AgentRunResult
+
+    prepared_task(session, project_id)
+    scheduler = QueuedScheduler()
+    review_calls = []
+
+    def run_agent(
+        selected_host,
+        directory,
+        instructions,
+        prompt,
+        schema,
+        *,
+        sandbox,
+        resume_thread_id=None,
+        **selection,
+    ):
+        packet = json.loads(prompt)
+        key = packet["brief"]["ticket"]["key"]
+        if sandbox == "workspace-write":
+            return scenario_result(
+                0,
+                thread_id=f"{key}-delivery",
+                result={
+                    "status": "complete",
+                    "commit_sha": commit(tmp_path, key),
+                    "summary": "Built",
+                },
+            )
+        review_calls.append((key, resume_thread_id, packet.get("continuation")))
+        thread_id = f"{key}-agy-review"
+        if len(review_calls) == 1 or case == "exhausted":
+            diagnostics = (
+                [{"code": "tool_permission_denied", "source": "antigravity.tool", "count": 1}]
+                if case == "tool_denied"
+                else []
+            )
+            return AgentRunResult(
+                0,
+                thread_id=thread_id,
+                result=None,
+                error="Invalid Antigravity result: missing native structured_output.",
+                diagnostics=diagnostics,
+            )
+        return scenario_result(
+            0,
+            thread_id=thread_id,
+            result={
+                "decision": "approve",
+                "commit_sha": packet["candidate"]["commit_sha"],
+                "followups": [],
+                "summary": "Reviewed on resumed turn",
+            },
+        )
+
+    monkeypatch.setattr(task_delivery, "run_agent", run_agent)
+    review = {
+        "name": "reviewer",
+        "instructions": "Independent review only",
+        "host_key": "antigravity",
+    }
+    submit(session, project_id, tmp_path, scheduler, review_agent=review)
+    scheduler.run()
+    session.expire_all()
+    repo = TrackerRepository(session)
+    first = repo.brief(project_id=project_id, ticket_key="first").ticket
+    evidence = first.completion_evidence_json["automatic_delivery"]
+    if case == "recovers":
+        assert first.status.value == "complete"
+        assert review_calls[0] == ("first", None, None)
+        assert review_calls[1][0] == "first"
+        assert review_calls[1][1] == "first-agy-review"
+        assert "without emitting native structured_output" in review_calls[1][2]
+        assert len(evidence["schema_continuations"]) == 1
+    elif case == "exhausted":
+        assert first.status.value == "failed"
+        assert len(review_calls) == 2
+        assert review_calls[1][1] == "first-agy-review"
+        assert len(evidence["schema_continuations"]) == 1
+    else:
+        assert first.status.value == "failed"
+        assert len(review_calls) == 1
+        assert "schema_continuations" not in evidence
