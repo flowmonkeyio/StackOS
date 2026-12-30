@@ -8,7 +8,7 @@ import subprocess
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import suppress
 from copy import deepcopy
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import UTC, datetime
 from functools import partial
 from hashlib import sha256
@@ -261,6 +261,55 @@ def _report_correction_instruction(correction: dict[str, Any]) -> str:
         "Key-only diagnostics do not establish that content is harmless. Return the complete "
         "strict result envelope once."
     )
+
+
+def _schema_continuation_instruction(reason: str, attempt: int) -> str:
+    fail_closed = (
+        "Fail closed: if any required inspection, file read, or proof check was "
+        "blocked by a tool permission denial or missing access, return status "
+        "'blocked' (and workflow verdict 'BLOCK' where declared) naming the denied "
+        "check instead of guessing or claiming unverified checks passed."
+    )
+    if reason == "stale_structured_output_replay":
+        return (
+            "This resumed native session returned a prior attempt's retained "
+            "structured_output verbatim instead of emitting a fresh structured_output "
+            f"for attempt {attempt}. Inspect the current candidate and accepted "
+            f"receipts, then emit a fresh native structured_output for attempt {attempt} "
+            f"whose summary explicitly cites attempt {attempt} without repeating "
+            f"completed mutations. {fail_closed}"
+        )
+    return (
+        "This native session completed its prior turn without emitting native "
+        "structured_output. Return required JSON-schema output for your completed "
+        f"assessment now without repeating completed mutations. {fail_closed}"
+    )
+
+
+def _prior_antigravity_thread_result(
+    evidence: dict[str, Any], phase: str, thread_id: str | None
+) -> dict[str, Any] | None:
+    """Return the latest prior attempt's structured result retained on this Antigravity thread."""
+    if not isinstance(thread_id, str) or not thread_id.strip():
+        return None
+    current_attempt = evidence.get("attempt")
+    for prior_attempt in reversed(evidence.get("attempts", [])):
+        if not isinstance(prior_attempt, dict):
+            continue
+        if (
+            isinstance(current_attempt, int)
+            and isinstance(prior_attempt.get("attempt"), int)
+            and prior_attempt["attempt"] >= current_attempt
+        ):
+            continue
+        prior_receipt = prior_attempt.get(phase)
+        if (
+            isinstance(prior_receipt, dict)
+            and prior_receipt.get("thread_id") == thread_id
+            and isinstance(prior_receipt.get("result"), dict)
+        ):
+            return prior_receipt["result"]
+    return None
 
 
 def _reporting_basis(
@@ -5608,7 +5657,7 @@ def run_delivery(
                 else "delivery"
             )
             reporting_correction = None
-            schema_continuation = False
+            schema_continuation: str | None = None
             while True:
                 schema = RESULT_SCHEMA
                 selected_role = (
@@ -5979,11 +6028,8 @@ def run_delivery(
                                 "phase": phase,
                                 **(
                                     {
-                                        "continuation": (
-                                            "This native session completed its prior turn without "
-                                            "emitting native structured_output. Return required "
-                                            "JSON-schema output for your completed assessment now "
-                                            "without repeating completed mutations."
+                                        "continuation": _schema_continuation_instruction(
+                                            schema_continuation, evidence["attempt"]
                                         )
                                     }
                                     if schema_continuation and reporting_correction is None
@@ -6067,15 +6113,34 @@ def run_delivery(
                 # The shared schema owner also protects controlled/injected harnesses.
                 result = validate_agent_result(result, schema, host_key)
                 observed = evidence[phase]
+                prior_antigravity_result = (
+                    _prior_antigravity_thread_result(evidence, phase, result.thread_id)
+                    if host_key == "antigravity"
+                    and reporting_correction is None
+                    and resume_thread_id is not None
+                    and result.thread_id == resume_thread_id
+                    else None
+                )
+                stale_antigravity_replay = (
+                    prior_antigravity_result is not None
+                    and result.ok
+                    and result.result == prior_antigravity_result
+                )
+                already_continued = bool(schema_continuation) or any(
+                    isinstance(item, dict)
+                    and item.get("attempt") == evidence.get("attempt")
+                    and item.get("phase") == phase
+                    for item in evidence.get("schema_continuations", [])
+                )
+                continuation_reason: str | None = None
                 if (
                     host_key == "antigravity"
-                    and not schema_continuation
+                    and not already_continued
                     and reporting_correction is None
                     and result.exit_code == 0
-                    and result.error
-                    == "Invalid Antigravity result: missing native structured_output."
                     and isinstance(result.thread_id, str)
                     and result.thread_id.strip()
+                    and (resume_thread_id is None or result.thread_id == resume_thread_id)
                     and sessions.get(phase, {}).get("thread_id") in {None, result.thread_id}
                     and not (
                         (other := sessions.get("review" if phase == "delivery" else "delivery"))
@@ -6083,27 +6148,28 @@ def run_delivery(
                         and other["thread_id"] == result.thread_id
                     )
                     and not any(
-                        d.get("code") == "tool_permission_denied" for d in result.diagnostics
+                        item.get("session", {}).get("host_key") == host_key
+                        and item.get("session", {}).get("thread_id") == result.thread_id
+                        for item in evidence.get("review_replacements", [])
                     )
                     and not invocation_cancelled()
                 ):
-                    schema_continuation = True
-                    sessions[phase] = {
-                        **identity,
-                        "thread_id": result.thread_id,
-                        **session_snapshot,
-                    }
-                    evidence.setdefault("schema_continuations", []).append(
-                        {
-                            "attempt": evidence["attempt"],
-                            "phase": phase,
-                            "thread_id": result.thread_id,
-                            "invocation_id": observed.get("execution", {}).get("invocation_id"),
-                        }
+                    if (
+                        result.error
+                        == "Invalid Antigravity result: missing native structured_output."
+                    ):
+                        continuation_reason = "missing_structured_output"
+                    elif stale_antigravity_replay:
+                        continuation_reason = "stale_structured_output_replay"
+                if stale_antigravity_replay:
+                    result = replace(
+                        result,
+                        result=None,
+                        error=(
+                            "Invalid Antigravity result: resumed session replayed stale "
+                            "structured_output from a prior attempt."
+                        ),
                     )
-                    with managed_launch_lock, session_factory() as session:
-                        _save_evidence(TrackerRepository(session), project_id, ticket_key, evidence)
-                    continue
                 if restart_of := observed.get("execution", {}).get("restart_of"):
                     previous = next(
                         (
@@ -6158,6 +6224,38 @@ def run_delivery(
                     "usage": final_usage,
                     "validated_outcome": None,
                 }
+                if continuation_reason is not None:
+                    continued = False
+                    with managed_launch_lock, session_factory() as session:
+                        repo = TrackerRepository(session)
+                        task = _task(repo, project_id, task_key)
+                        if not invocation_cancelled() and _delivery_active(task, handoff_id):
+                            schema_continuation = continuation_reason
+                            sessions[phase] = {
+                                **identity,
+                                "thread_id": result.thread_id,
+                                **session_snapshot,
+                            }
+                            evidence.setdefault("schema_continuations", []).append(
+                                {
+                                    "attempt": evidence["attempt"],
+                                    "phase": phase,
+                                    "thread_id": result.thread_id,
+                                    "invocation_id": observed.get("execution", {}).get(
+                                        "invocation_id"
+                                    ),
+                                    "reason": continuation_reason,
+                                    "tool_permission_denied": any(
+                                        d.get("code") == "tool_permission_denied"
+                                        for d in result.diagnostics
+                                    ),
+                                    "receipt": deepcopy(evidence[phase]),
+                                }
+                            )
+                            _save_evidence(repo, project_id, ticket_key, evidence)
+                            continued = True
+                    if continued:
+                        continue
                 value = result.result or {}
                 decision = value.get("status")
                 outputs = {}
