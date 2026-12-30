@@ -634,10 +634,20 @@ def test_repo_pinned_preset_version_tolerance(tmp_path: Path) -> None:
     assert r_34.resolved_version == "0.7.34"
 
     r_33 = resolver.resolve_pin(
-        RepoPresetPin("stackos.sdlc.delivery", "0.7.33", ".codex/agents/formabrick-delivery.toml")
+        RepoPresetPin("stackos.sdlc.delivery", "0.7.33", ".codex/agents/formabrick-delivery.toml"),
+        project_id=18,
     )
     assert r_33.hard_stop is False
     assert r_33.resolved_from == "project_setup_receipt"
+
+    r_33_other_proj = resolver.resolve_pin(
+        RepoPresetPin(
+            "stackos.sdlc.delivery", "0.7.33", ".codex/agents/mybrickstack-delivery.toml"
+        ),
+        project_id=17,
+    )
+    assert r_33_other_proj.hard_stop is True
+    assert r_33_other_proj.code == "PRESET_VERSION_MISSING"
 
     r_deprecated = resolver.resolve_pin(
         RepoPresetPin("stackos.sdlc.delivery", "0.2.9", ".codex/agents/old.toml")
@@ -898,7 +908,8 @@ def test_round1_regressions_jail_symlinks_and_gemini_gh_publisher(
     assert path_matches_any_glob("src/app.py", ("src/*.py",)) is True
     assert path_matches_any_glob("src/nested/app.py", ("src/*.py",)) is False
 
-    # F-15: symlinked repository target path in repos.yaml must be rejected.
+    # Backward compatibility: symlinked repository paths in repos.yaml remain supported
+    # and canonicalize cleanly to the real checkout root.
     real_repo = _init_repo_with_origin(
         tmp_path,
         "real-repo",
@@ -909,11 +920,11 @@ def test_round1_regressions_jail_symlinks_and_gemini_gh_publisher(
     )
     symlink_repo = tmp_path / "symlink-repo"
     symlink_repo.symlink_to(real_repo)
-    bad_cfg = tmp_path / "bad-repos.yaml"
-    bad_cfg.write_text(f'repos:\n  badRepo: "{symlink_repo}"\n', encoding="utf-8")
-    monkeypatch.setenv("STACKOS_REPOS_FILE", str(bad_cfg))
-    with pytest.raises(ValueError, match="symlink"):
-        load_repos()
+    sym_cfg = tmp_path / "symlink-repos.yaml"
+    sym_cfg.write_text(f'repos:\n  symRepo: "{symlink_repo}"\n', encoding="utf-8")
+    monkeypatch.setenv("STACKOS_REPOS_FILE", str(sym_cfg))
+    loaded_sym = load_repos()
+    assert loaded_sym["symRepo"].resolve(strict=True) == real_repo.resolve(strict=True)
     monkeypatch.delenv("STACKOS_REPOS_FILE", raising=False)
 
     # F-11: protected control-plane paths & intermediate directory symlink escape.

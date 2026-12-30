@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import importlib.util
 import json
-import os
 import re
 import subprocess
 from dataclasses import dataclass, field
@@ -18,7 +17,6 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any
 
-import yaml
 from sqlmodel import Session, select
 
 import stackos
@@ -36,22 +34,6 @@ _PIN_PATTERNS = (
         r"`(stackos\.[a-z0-9_.-]+)`\s+v?([0-9]+\.[0-9]+\.[0-9]+)"
         r"(?:,\s*SHA-256\s+`?([0-9a-f]{64})`?)?"
     ),
-)
-
-_OPTIONAL_REPO_KEYS = frozenset(
-    {
-        "path",
-        "baseBranch",
-        "base_branch",
-        "gateCommand",
-        "gate_command",
-        "allowedWriteGlobs",
-        "allowed_write_globs",
-        "maxFiles",
-        "max_files",
-        "projectId",
-        "project_id",
-    }
 )
 
 
@@ -128,126 +110,30 @@ class RepoContract:
 
 
 def resolve_repos_config_path(*, cwd: Path | None = None, home: Path | None = None) -> Path:
-    """Resolve the single trusted repos.yaml path using bounded_slice precedence."""
+    """Resolve the single trusted repos.yaml path directly via bounded_slice."""
     bs = _load_bounded_slice_module()
-    override = os.getenv("STACKOS_REPOS_FILE")
-    resolved_home = home if home is not None else Path.home()
-    resolved_cwd = cwd if cwd is not None else Path.cwd()
-    config = resolved_home / ".config/stackos/repos.yaml"
-    if override is not None:
-        config = Path(override).expanduser()
-        if config.is_symlink() or not config.is_file():
-            raise ValueError("Missing local configuration")
-        return config
-    if config.exists():
-        if config.is_symlink() or not config.is_file():
-            raise ValueError("Missing local configuration")
-        return config
-    config = resolved_cwd / "repos.yaml"
-    if config.is_symlink() or not config.is_file():
-        raise ValueError("Missing local configuration")
-    if any((parent / ".git").exists() for parent in config.parents):
-        tracked = subprocess.run(
-            ["git", "ls-files", "--", "repos.yaml"],
-            cwd=resolved_cwd,
-            env=bs.command_env(),
-            capture_output=True,
-            check=True,
-            timeout=10,
-        )
-        if tracked.stdout:
-            raise ValueError("Tracked repository configuration")
-    return config
-
-
-def _normalize_command(raw: Any) -> tuple[str, ...] | None:
-    if raw is None:
-        return None
-    if isinstance(raw, str) and raw.strip():
-        import shlex
-
-        parts = tuple(shlex.split(raw.strip()))
-        return parts or None
-    if isinstance(raw, list) and raw and all(isinstance(x, str) and x.strip() for x in raw):
-        return tuple(x.strip() for x in raw)
-    raise ValueError("gateCommand must be a non-empty string or string list")
-
-
-def _normalize_globs(raw: Any) -> tuple[str, ...] | None:
-    if raw is None:
-        return None
-    if isinstance(raw, list) and all(isinstance(x, str) and x.strip() for x in raw):
-        return tuple(x.strip() for x in raw)
-    raise ValueError("allowedWriteGlobs must be a list of glob strings")
+    resolved: Path = bs.resolve_repos_config_path(cwd=cwd, home=home)
+    return resolved
 
 
 def load_repo_entries(
     *, cwd: Path | None = None, home: Path | None = None
 ) -> tuple[Path, dict[str, RepoYamlEntry]]:
-    """Load canonical repos.yaml via bounded_slice._RepoLoader + load_repos validation."""
+    """Load canonical repos.yaml directly via bounded_slice.load_repo_specs."""
     bs = _load_bounded_slice_module()
-    config_path = resolve_repos_config_path(cwd=cwd, home=home)
-    settings = yaml.load(config_path.read_text(encoding="utf-8"), Loader=bs._RepoLoader)
-    if not isinstance(settings, dict):
-        raise ValueError("Expected a repository mapping")
-    repos = settings.get("repos", settings)
-    if not isinstance(repos, dict) or not repos:
-        raise ValueError("Expected a nonempty repository mapping")
-
+    config_path, specs = bs.load_repo_specs(cwd=cwd, home=home)
     entries: dict[str, RepoYamlEntry] = {}
-    for name, value in repos.items():
-        if not isinstance(name, str) or not name.strip():
-            raise ValueError("Expected repository names and paths")
-        base_branch: str | None = None
-        gate_command: tuple[str, ...] | None = None
-        allowed_globs: tuple[str, ...] | None = None
-        max_files: int | None = None
-        project_id: int | None = None
-        if isinstance(value, str) and value.strip():
-            raw_path = value
-        elif isinstance(value, dict):
-            unknown = set(value) - _OPTIONAL_REPO_KEYS
-            if unknown:
-                raise ValueError(f"Unsupported repository configuration keys: {sorted(unknown)}")
-            candidate_path = value.get("path")
-            if not isinstance(candidate_path, str) or not candidate_path.strip():
-                raise ValueError("Expected repository names and paths")
-            raw_path = candidate_path
-            raw_branch = value.get("baseBranch", value.get("base_branch"))
-            if raw_branch is not None:
-                if not isinstance(raw_branch, str) or not raw_branch.strip():
-                    raise ValueError("baseBranch must be a non-empty string")
-                base_branch = raw_branch.strip()
-            gate_command = _normalize_command(value.get("gateCommand", value.get("gate_command")))
-            allowed_globs = _normalize_globs(
-                value.get("allowedWriteGlobs", value.get("allowed_write_globs"))
-            )
-            raw_max = value.get("maxFiles", value.get("max_files"))
-            if raw_max is not None:
-                if type(raw_max) is not int or raw_max < 1:
-                    raise ValueError("maxFiles must be a positive integer")
-                max_files = raw_max
-            raw_pid = value.get("projectId", value.get("project_id"))
-            if raw_pid is not None:
-                if type(raw_pid) is not int or raw_pid < 1:
-                    raise ValueError("projectId must be a positive integer")
-                project_id = raw_pid
-        else:
-            raise ValueError("Expected repository names and paths")
-
-        candidate_repo_path = config_path.parent / Path(raw_path).expanduser()
-        if candidate_repo_path.is_symlink():
-            raise ValueError(f"Repository path for {name!r} must not be a symlink")
-        resolved_path = candidate_repo_path.resolve()
+    for name, spec in specs.items():
+        resolved_path = Path(spec["path"]).resolve()
         entries[name] = RepoYamlEntry(
             name=name,
             repo_path=resolved_path,
             config_path=config_path,
-            base_branch=base_branch,
-            gate_command=gate_command,
-            allowed_write_globs=allowed_globs,
-            max_files=max_files,
-            configured_project_id=project_id,
+            base_branch=spec["base_branch"],
+            gate_command=spec["gate_command"],
+            allowed_write_globs=spec["allowed_write_globs"],
+            max_files=spec["max_files"],
+            configured_project_id=spec["project_id"],
         )
     return config_path, entries
 
@@ -400,66 +286,133 @@ def _derive_default_gate_command(repo_path: Path) -> tuple[str, ...] | None:
     return None
 
 
+def _canonical_binding_root(raw_root: str | None) -> str | None:
+    if not raw_root or not raw_root.strip():
+        return None
+    try:
+        return str(Path(raw_root).expanduser().resolve())
+    except OSError:
+        return None
+
+
+def _verified_project_binding_for_path(
+    session: Session, project: Project, normalized_target: str
+) -> WorkspaceBinding | None:
+    """Return an active project's WorkspaceBinding only if its canonical root matches target."""
+    if not project.is_active or project.id is None:
+        return None
+    project_bindings = session.exec(
+        select(WorkspaceBinding).where(WorkspaceBinding.project_id == project.id)
+    ).all()
+    if project.primary_workspace_binding_id is not None:
+        primary = session.get(WorkspaceBinding, project.primary_workspace_binding_id)
+        if (
+            primary is not None
+            and primary.project_id == project.id
+            and _canonical_binding_root(primary.last_known_root) == normalized_target
+        ):
+            return primary
+    for row in project_bindings:
+        if _canonical_binding_root(row.last_known_root) == normalized_target:
+            return row
+    return None
+
+
 def _resolve_project_binding(
     session: Session, entry: RepoYamlEntry
 ) -> tuple[Project | None, WorkspaceBinding | None, dict[str, Any], str | None, int | None]:
-    """Match a repos.yaml entry to StackOS SQLite Project + WorkspaceBinding + workflow defaults."""
+    """Match a repos.yaml entry to an active Project with a verified canonical WorkspaceBinding."""
     normalized_target = str(entry.repo_path.resolve())
     project: Project | None = None
     binding: WorkspaceBinding | None = None
+    entry_key = entry.name.strip().casefold()
 
     if entry.configured_project_id is not None:
-        project = session.get(Project, entry.configured_project_id)
-        if project is not None and project.primary_workspace_binding_id is not None:
-            binding = session.get(WorkspaceBinding, project.primary_workspace_binding_id)
-
-    if project is None:
+        candidate = session.get(Project, entry.configured_project_id)
+        if candidate is None or not candidate.is_active:
+            raise ValueError(
+                f"Configured projectId={entry.configured_project_id} for {entry.name!r} "
+                "does not exist or is inactive"
+            )
+        verified = _verified_project_binding_for_path(session, candidate, normalized_target)
+        if verified is None:
+            raise ValueError(
+                f"Configured projectId={entry.configured_project_id} ({candidate.slug}) "
+                f"workspace binding does not match canonical repository path {normalized_target}"
+            )
+        project = candidate
+        binding = verified
+    else:
         bindings = session.exec(select(WorkspaceBinding)).all()
-        matching_bindings: list[WorkspaceBinding] = []
+        primary_matches: list[tuple[Project, WorkspaceBinding]] = []
+        secondary_matches: list[tuple[Project, WorkspaceBinding]] = []
+        seen_primary_ids: set[int] = set()
+        seen_secondary_ids: set[int] = set()
+
         for row in bindings:
-            if not row.last_known_root:
+            if _canonical_binding_root(row.last_known_root) != normalized_target:
                 continue
-            try:
-                candidate_root = str(Path(row.last_known_root).expanduser().resolve())
-            except OSError:
-                candidate_root = row.last_known_root
-            if candidate_root == normalized_target:
-                matching_bindings.append(row)
-
-        # Prefer primary_workspace_binding_id match first.
-        for candidate_binding in matching_bindings:
-            owner = session.get(Project, candidate_binding.project_id)
-            if (
-                owner is not None
-                and owner.is_active
-                and owner.primary_workspace_binding_id == candidate_binding.id
-            ):
-                project = owner
-                binding = candidate_binding
-                break
-        if project is None and matching_bindings:
-            for candidate_binding in matching_bindings:
-                owner = session.get(Project, candidate_binding.project_id)
-                if owner is not None and owner.is_active:
-                    project = owner
-                    binding = candidate_binding
-                    break
-
-    if project is None:
-        key = entry.name.strip().casefold()
-        for candidate_project in session.exec(select(Project)).all():
-            if not candidate_project.is_active:
+            owner = session.get(Project, row.project_id)
+            if owner is None or not owner.is_active or owner.id is None:
                 continue
-            if (
-                candidate_project.name.strip().casefold() == key
-                or candidate_project.slug.strip().casefold() == key
-            ):
-                project = candidate_project
-                if candidate_project.primary_workspace_binding_id is not None:
-                    binding = session.get(
-                        WorkspaceBinding, candidate_project.primary_workspace_binding_id
+            if owner.primary_workspace_binding_id == row.id:
+                if owner.id not in seen_primary_ids:
+                    seen_primary_ids.add(owner.id)
+                    primary_matches.append((owner, row))
+            elif owner.id not in seen_secondary_ids:
+                seen_secondary_ids.add(owner.id)
+                secondary_matches.append((owner, row))
+
+        def _disambiguate(
+            candidates: list[tuple[Project, WorkspaceBinding]],
+        ) -> tuple[Project, WorkspaceBinding]:
+            if len(candidates) == 1:
+                return candidates[0]
+            named = [
+                pair
+                for pair in candidates
+                if pair[0].name.strip().casefold() == entry_key
+                or pair[0].slug.strip().casefold() == entry_key
+            ]
+            if len(named) == 1:
+                return named[0]
+            slugs = ", ".join(sorted(f"{p.slug}(id={p.id})" for p, _ in candidates))
+            raise ValueError(
+                f"Ambiguous active StackOS projects bound to {normalized_target} "
+                f"for {entry.name!r}: {slugs}"
+            )
+
+        if primary_matches:
+            project, binding = _disambiguate(primary_matches)
+        elif secondary_matches:
+            project, binding = _disambiguate(secondary_matches)
+        else:
+            # Check if an active project matches by name/slug; never bind across mismatched paths.
+            name_matches = [
+                p
+                for p in session.exec(select(Project)).all()
+                if p.is_active
+                and (
+                    p.name.strip().casefold() == entry_key or p.slug.strip().casefold() == entry_key
+                )
+            ]
+            for named_proj in name_matches:
+                if named_proj.id is None:
+                    continue
+                existing_bindings = session.exec(
+                    select(WorkspaceBinding).where(WorkspaceBinding.project_id == named_proj.id)
+                ).all()
+                roots = [
+                    _canonical_binding_root(b.last_known_root)
+                    for b in existing_bindings
+                    if _canonical_binding_root(b.last_known_root) is not None
+                ]
+                if roots:
+                    raise ValueError(
+                        f"Active StackOS project {named_proj.slug!r} (id={named_proj.id}) "
+                        f"matches {entry.name!r} by name, but its workspace binding "
+                        f"({roots[0]}) does not match {normalized_target}"
                     )
-                break
 
     delivery_cfg: dict[str, Any] = {}
     ext_base_branch: str | None = None

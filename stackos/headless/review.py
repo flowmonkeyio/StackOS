@@ -7,8 +7,10 @@ weakening strict `P0`/`P1` blocking or single-reviewer fail-closed guarantees.
 from __future__ import annotations
 
 import json
+import os
 import re
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Literal
@@ -17,6 +19,8 @@ from jsonschema import ValidationError as JsonSchemaValidationError
 from jsonschema import validate as jsonschema_validate
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from pydantic import ValidationError as PydanticValidationError
+
+from stackos.artifacts import redact_secret_text
 
 SeverityLevel = Literal["P0", "P1", "P2", "P3"]
 VerdictKind = Literal["PASS", "BLOCK"]
@@ -52,6 +56,9 @@ REVIEW_VERDICT_JSON_SCHEMA: dict[str, Any] = {
 }
 
 _FENCED_JSON_RE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.DOTALL | re.IGNORECASE)
+_PROSE_BLOCK_SIGNAL_RE = re.compile(
+    r"(?im)(?:^|\b)(?:verdict|disposition)\s*[:=]\s*\*{0,2}\s*BLOCK\b"
+)
 
 
 class ReviewFinding(BaseModel):
@@ -92,7 +99,6 @@ class ReviewVerdict(BaseModel):
 def _normalize_candidate_dict(raw: dict[str, Any]) -> dict[str, Any]:
     """Unwrap StackOS launcher or assessment envelopes into canonical ReviewVerdict shape."""
     candidate = dict(raw)
-    # Unwrap task_delivery envelope carrying JSON-encoded `outputs`.
     if "outputs" in candidate and "verdict" not in candidate:
         raw_outputs = candidate["outputs"]
         parsed_outputs: Any = None
@@ -112,7 +118,6 @@ def _normalize_candidate_dict(raw: dict[str, Any]) -> dict[str, Any]:
     if isinstance(candidate.get("assessment"), dict) and "verdict" not in candidate:
         candidate = dict(candidate["assessment"])
 
-    # Normalize camelCase suggestedFix -> suggested_fix on findings if present.
     if isinstance(candidate.get("findings"), list):
         norm_findings: list[Any] = []
         for item in candidate["findings"]:
@@ -124,6 +129,35 @@ def _normalize_candidate_dict(raw: dict[str, Any]) -> dict[str, Any]:
                 norm_findings.append(item)
         candidate["findings"] = norm_findings
     return candidate
+
+
+def extract_candidate_bound_blocking_findings(
+    payload: dict[str, Any], *, expected_tree: str | None = None
+) -> list[ReviewFinding]:
+    """Extract valid P0/P1 findings bound to `expected_tree` across malformed envelopes."""
+    normalized = _normalize_candidate_dict(payload)
+    cand_tree = normalized.get("tree")
+    if (
+        expected_tree is not None
+        and isinstance(cand_tree, str)
+        and cand_tree.strip()
+        and cand_tree.strip() != expected_tree
+    ):
+        return []
+    raw_findings = normalized.get("findings")
+    if not isinstance(raw_findings, list):
+        return []
+    extracted: list[ReviewFinding] = []
+    for item in raw_findings:
+        if not isinstance(item, dict):
+            continue
+        try:
+            finding = ReviewFinding.model_validate(item)
+        except PydanticValidationError:
+            continue
+        if finding.is_blocking_severity and finding.has_file_line_evidence:
+            extracted.append(finding)
+    return extracted
 
 
 def validate_review_verdict_dict(
@@ -156,9 +190,9 @@ def validate_review_verdict_dict(
     return verdict
 
 
-def _extract_balanced_json_dicts(text: str) -> list[dict[str, Any]]:
+def _extract_balanced_json_dicts(text: str) -> list[tuple[dict[str, Any], int, int]]:
     decoder = json.JSONDecoder()
-    found: list[dict[str, Any]] = []
+    found: list[tuple[dict[str, Any], int, int]] = []
     idx = 0
     length = len(text)
     while idx < length:
@@ -171,11 +205,48 @@ def _extract_balanced_json_dicts(text: str) -> list[dict[str, Any]]:
             idx = brace + 1
             continue
         if isinstance(obj, dict):
-            found.append(obj)
+            found.append((obj, brace, end))
             idx = end
         else:
             idx = brace + 1
     return found
+
+
+def _is_verdict_bearing_candidate(obj: dict[str, Any]) -> bool:
+    norm = _normalize_candidate_dict(obj)
+    verdict_val = norm.get("verdict")
+    if isinstance(verdict_val, str) and verdict_val.strip().upper() in {"PASS", "BLOCK"}:
+        return True
+    findings_val = norm.get("findings")
+    return isinstance(findings_val, list) and len(findings_val) > 0
+
+
+def extract_terminal_response_text(stream_text: str) -> str | None:
+    """Extract authenticated terminal response string from Antigravity NDJSON stream."""
+    if not isinstance(stream_text, str) or not stream_text.strip():
+        return None
+    for line in reversed(stream_text.splitlines()):
+        stripped = line.strip()
+        if not stripped.startswith("{"):
+            continue
+        try:
+            obj = json.loads(stripped)
+        except ValueError:
+            continue
+        if not isinstance(obj, dict) or obj.get("event") != "result":
+            continue
+        res = obj.get("result")
+        if (
+            isinstance(res, dict)
+            and res.get("status") == "SUCCESS"
+            and not res.get("error")
+            and res.get("conversation_id")
+        ):
+            for key in ("response", "output", "text"):
+                val = res.get(key)
+                if isinstance(val, str) and val.strip():
+                    return val
+    return None
 
 
 def extract_strict_review_verdict(
@@ -190,18 +261,20 @@ def extract_strict_review_verdict(
 
     stripped = raw_text.strip()
     candidates: list[dict[str, Any]] = []
-    seen_Payloads: set[str] = set()
+    spans: list[tuple[int, int]] = []
+    seen_payloads: set[str] = set()
 
-    def _add_candidate(obj: dict[str, Any]) -> None:
+    def _add_candidate(obj: dict[str, Any], span: tuple[int, int] | None = None) -> None:
         try:
             digest = json.dumps(obj, sort_keys=True)
         except TypeError:
             return
-        if digest not in seen_Payloads:
-            seen_Payloads.add(digest)
+        if digest not in seen_payloads:
+            seen_payloads.add(digest)
             candidates.append(obj)
+        if span is not None:
+            spans.append(span)
 
-    # 1. Exact whole-response JSON object.
     if stripped.startswith("{") and stripped.endswith("}"):
         try:
             whole = json.loads(stripped)
@@ -214,18 +287,23 @@ def extract_strict_review_verdict(
         except (ValueError, JsonSchemaValidationError, PydanticValidationError):
             pass
 
-    # 2. Always collect both fenced ```json ... ``` blocks AND balanced JSON objects
-    # so unrelated fenced examples cannot shadow the real verdict.
     for match in _FENCED_JSON_RE.finditer(raw_text):
         try:
             parsed = json.loads(match.group(1))
             if isinstance(parsed, dict):
-                _add_candidate(parsed)
+                _add_candidate(parsed, match.span())
         except ValueError:
             continue
 
-    for balanced in _extract_balanced_json_dicts(raw_text):
-        _add_candidate(balanced)
+    for balanced, start_idx, end_idx in _extract_balanced_json_dicts(raw_text):
+        _add_candidate(balanced, (start_idx, end_idx))
+
+    # F11: Reject multiple PASS/BLOCK verdict-bearing JSON objects.
+    verdict_bearing = [c for c in candidates if _is_verdict_bearing_candidate(c)]
+    if len(verdict_bearing) > 1:
+        raise ValueError(
+            "Ambiguous raw reviewer output: multiple PASS/BLOCK verdict-bearing JSON objects found"
+        )
 
     valid_verdicts: list[ReviewVerdict] = []
     errors: list[str] = []
@@ -243,29 +321,33 @@ def extract_strict_review_verdict(
 
     if not valid_verdicts:
         detail = errors[0] if errors else "no JSON object found"
-        raise ValueError(f"Could not extract valid ReviewVerdict from raw response: {detail}")
-
-    # Fail closed if multiple extracted blocks disagree on verdict, tree, or findings.
-    canonical_signatures = {
-        (
-            v.verdict,
-            v.tree,
-            tuple((f.severity, f.file, f.line, f.title) for f in v.findings),
+        raise ValueError(f"Unable to recover valid ReviewVerdict JSON ({detail})")
+    if len(valid_verdicts) > 1:
+        raise ValueError(
+            "Ambiguous raw reviewer output: multiple distinct ReviewVerdict JSON objects found"
         )
-        for v in valid_verdicts
-    }
-    if len(canonical_signatures) > 1:
-        raise ValueError("Ambiguous conflicting ReviewVerdict JSON blocks in raw response")
-    return valid_verdicts[-1]
+
+    chosen = valid_verdicts[0]
+    if chosen.verdict == "PASS":
+        # Strip JSON spans and reject contradictory prose `Verdict: BLOCK` signals (F11).
+        prose = raw_text
+        for start_idx, end_idx in sorted(spans, reverse=True):
+            prose = prose[:start_idx] + " " + prose[end_idx:]
+        if _PROSE_BLOCK_SIGNAL_RE.search(prose):
+            raise ValueError(
+                "Contradictory raw reviewer output: prose signals BLOCK alongside JSON PASS"
+            )
+    return chosen
 
 
 @dataclass(frozen=True)
 class RawReviewerInvocation:
-    structured_output: dict[str, Any] | None
+    structured_output: dict[str, Any] | None = None
     raw_text: str | None = None
     error: str | None = None
     exit_code: int = 0
     thread_id: str | None = None
+    authenticated_terminal: bool = True
 
 
 @dataclass(frozen=True)
@@ -278,12 +360,44 @@ class ReviewerExecutionResult:
     error: str | None = None
     raw_artifact_paths: tuple[str, ...] = ()
     thread_id: str | None = None
+    observed_blocking_findings: tuple[ReviewFinding, ...] = ()
+    genuine_unavailable: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         payload = asdict(self)
-        if self.verdict is not None:
-            payload["verdict"] = self.verdict.model_dump(mode="json")
+        payload["verdict"] = self.verdict.model_dump(mode="json") if self.verdict else None
+        payload["observed_blocking_findings"] = [
+            f.model_dump(mode="json") for f in self.observed_blocking_findings
+        ]
+        payload["raw_artifact_paths"] = list(self.raw_artifact_paths)
         return payload
+
+
+def _dedup_findings(items: list[ReviewFinding]) -> list[ReviewFinding]:
+    seen: set[tuple[str, str, int, str]] = set()
+    out: list[ReviewFinding] = []
+    for f in items:
+        key = (f.severity, f.file, f.line, f.title)
+        if key not in seen:
+            seen.add(key)
+            out.append(f)
+    return out
+
+
+def _redact_json_value(value: Any) -> Any:
+    if isinstance(value, str):
+        return redact_secret_text(value)
+    if isinstance(value, dict):
+        return {str(k): _redact_json_value(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_redact_json_value(item) for item in value]
+    return value
+
+
+def _write_private_artifact(path: Path, text: str) -> None:
+    path.write_text(text, encoding="utf-8")
+    with suppress(OSError):
+        os.chmod(path, 0o600)
 
 
 def execute_reviewer_with_fallback(
@@ -298,6 +412,8 @@ def execute_reviewer_with_fallback(
     """Run one reviewer role with native structured_output -> raw JSON schema repair -> 1 retry."""
     artifacts_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     saved_artifacts: list[str] = []
+    accumulated_blocking: list[ReviewFinding] = []
+    saw_explicit_block_signal = False
     last_error: str | None = None
     last_thread: str | None = None
     total_attempts = 1 + max(0, max_retries)
@@ -305,6 +421,33 @@ def execute_reviewer_with_fallback(
     for attempt_num in range(1, total_attempts + 1):
         call = invoke_fn(attempt_num)
         last_thread = call.thread_id or last_thread
+        attempt_blocking: list[ReviewFinding] = []
+
+        if isinstance(call.structured_output, dict):
+            attempt_blocking.extend(
+                extract_candidate_bound_blocking_findings(
+                    call.structured_output, expected_tree=expected_tree
+                )
+            )
+            norm_so = _normalize_candidate_dict(call.structured_output)
+            if str(norm_so.get("verdict") or "").strip().upper() == "BLOCK":
+                saw_explicit_block_signal = True
+
+        if call.exit_code == 0 and call.authenticated_terminal and call.raw_text:
+            for cand_dict, _, _ in _extract_balanced_json_dicts(call.raw_text):
+                attempt_blocking.extend(
+                    extract_candidate_bound_blocking_findings(
+                        cand_dict, expected_tree=expected_tree
+                    )
+                )
+                norm_cand = _normalize_candidate_dict(cand_dict)
+                if str(norm_cand.get("verdict") or "").strip().upper() == "BLOCK":
+                    saw_explicit_block_signal = True
+            if _PROSE_BLOCK_SIGNAL_RE.search(call.raw_text):
+                saw_explicit_block_signal = True
+
+        if attempt_blocking:
+            accumulated_blocking = _dedup_findings([*accumulated_blocking, *attempt_blocking])
 
         # 1. Try native structured_output first when present and exit_code == 0.
         if call.exit_code == 0 and isinstance(call.structured_output, dict):
@@ -314,6 +457,13 @@ def execute_reviewer_with_fallback(
                     expected_tree=expected_tree,
                     require_explicit_tree=require_explicit_tree,
                 )
+                if accumulated_blocking and verdict.verdict == "PASS":
+                    verdict = ReviewVerdict(
+                        verdict="BLOCK",
+                        tree=expected_tree or verdict.tree,
+                        evidence="Forced BLOCK from preserved P0/P1 blocking finding(s).",
+                        findings=accumulated_blocking,
+                    )
                 return ReviewerExecutionResult(
                     reviewer_id=reviewer_id,
                     outcome="valid_verdict",
@@ -322,12 +472,13 @@ def execute_reviewer_with_fallback(
                     recovered_via_raw_json=False,
                     raw_artifact_paths=tuple(saved_artifacts),
                     thread_id=last_thread,
+                    observed_blocking_findings=tuple(accumulated_blocking),
                 )
             except (ValueError, JsonSchemaValidationError, PydanticValidationError) as exc:
                 last_error = f"Native structured_output failed schema validation: {exc}"
 
-        # 2. Schema-repair fallback on raw response text when native structured_output is missing.
-        if call.exit_code == 0 and call.raw_text:
+        # 2. Schema-repair fallback on authenticated terminal raw response text.
+        if call.exit_code == 0 and call.authenticated_terminal and call.raw_text:
             try:
                 verdict = extract_strict_review_verdict(
                     call.raw_text,
@@ -337,8 +488,15 @@ def execute_reviewer_with_fallback(
                 artifact = (
                     artifacts_dir / f"review-{reviewer_id}-attempt-{attempt_num}.recovered.txt"
                 )
-                artifact.write_text(call.raw_text, encoding="utf-8")
+                _write_private_artifact(artifact, redact_secret_text(call.raw_text))
                 saved_artifacts.append(str(artifact))
+                if accumulated_blocking and verdict.verdict == "PASS":
+                    verdict = ReviewVerdict(
+                        verdict="BLOCK",
+                        tree=expected_tree or verdict.tree,
+                        evidence="Forced BLOCK from preserved P0/P1 blocking finding(s).",
+                        findings=accumulated_blocking,
+                    )
                 return ReviewerExecutionResult(
                     reviewer_id=reviewer_id,
                     outcome="valid_verdict",
@@ -347,42 +505,76 @@ def execute_reviewer_with_fallback(
                     recovered_via_raw_json=True,
                     raw_artifact_paths=tuple(saved_artifacts),
                     thread_id=last_thread,
+                    observed_blocking_findings=tuple(accumulated_blocking),
                 )
             except ValueError as exc:
                 last_error = f"{call.error or 'missing native structured_output'} ({exc})"
         else:
             last_error = last_error or call.error or f"Reviewer exited with code {call.exit_code}"
 
-        # Persist malformed/missing raw artifact for audit before retry or parking.
+        # Persist secret-redacted malformed/missing raw artifact for audit (F15).
         artifact_path = artifacts_dir / f"review-{reviewer_id}-attempt-{attempt_num}.raw.json"
-        artifact_path.write_text(
+        _write_private_artifact(
+            artifact_path,
             json.dumps(
-                {
-                    "reviewer_id": reviewer_id,
-                    "attempt": attempt_num,
-                    "exit_code": call.exit_code,
-                    "error": call.error,
-                    "validation_error": last_error,
-                    "structured_output": call.structured_output,
-                    "raw_text": call.raw_text,
-                    "thread_id": call.thread_id,
-                },
+                _redact_json_value(
+                    {
+                        "reviewer_id": reviewer_id,
+                        "attempt": attempt_num,
+                        "exit_code": call.exit_code,
+                        "authenticated_terminal": call.authenticated_terminal,
+                        "error": call.error,
+                        "validation_error": last_error,
+                        "structured_output": call.structured_output,
+                        "raw_text": call.raw_text,
+                        "thread_id": call.thread_id,
+                    }
+                ),
                 indent=2,
                 sort_keys=True,
             ),
-            encoding="utf-8",
         )
         saved_artifacts.append(str(artifact_path))
 
+        # F03: Never downgrade candidate-bound P0/P1 findings into retry/transport failure!
+        if accumulated_blocking:
+            synthesized = ReviewVerdict(
+                verdict="BLOCK",
+                tree=expected_tree,
+                evidence=(
+                    f"Forced BLOCK: preserved {len(accumulated_blocking)} candidate-bound "
+                    "P0/P1 finding(s) from contradictory or malformed reviewer response."
+                ),
+                findings=accumulated_blocking,
+            )
+            return ReviewerExecutionResult(
+                reviewer_id=reviewer_id,
+                outcome="valid_verdict",
+                verdict=synthesized,
+                attempts_used=attempt_num,
+                recovered_via_raw_json=False,
+                error=redact_secret_text(last_error) if last_error else None,
+                raw_artifact_paths=tuple(saved_artifacts),
+                thread_id=last_thread,
+                observed_blocking_findings=tuple(accumulated_blocking),
+            )
+
+    safe_final_err = (
+        redact_secret_text(last_error)
+        if last_error
+        else "Reviewer failed structured_output and schema-repair fallback"
+    )
     return ReviewerExecutionResult(
         reviewer_id=reviewer_id,
         outcome="transport_or_schema_error",
         verdict=None,
         attempts_used=total_attempts,
         recovered_via_raw_json=False,
-        error=last_error or "Reviewer failed structured_output and schema-repair fallback",
+        error=safe_final_err,
         raw_artifact_paths=tuple(saved_artifacts),
         thread_id=last_thread,
+        observed_blocking_findings=tuple(accumulated_blocking),
+        genuine_unavailable=not (accumulated_blocking or saw_explicit_block_signal),
     )
 
 
@@ -428,7 +620,7 @@ def arbitrate_reviews(
     fix_iteration: int = 0,
     max_fix_iterations: int = 2,
 ) -> ArbiterDecision:
-    """Apply deterministic Phase 3 review quorum and P0/P1 blocking rules."""
+    """Apply deterministic Phase 3 review quorum and unconditional P0/P1 blocking rules."""
     if not results:
         raise ValueError("arbitrate_reviews requires at least one reviewer result")
 
@@ -440,30 +632,36 @@ def arbitrate_reviews(
 
     for res in results:
         all_artifacts.extend(res.raw_artifact_paths)
+        if res.observed_blocking_findings:
+            blocking_findings.extend(res.observed_blocking_findings)
+            if res.reviewer_id not in explicit_blockers:
+                explicit_blockers.append(res.reviewer_id)
         if res.outcome == "transport_or_schema_error" or res.verdict is None:
             transport_failures.append(res)
             continue
         reviewer_p0_p1 = [f for f in res.verdict.findings if f.is_blocking_severity]
         blocking_findings.extend(reviewer_p0_p1)
         if res.verdict.verdict == "BLOCK" or reviewer_p0_p1:
-            explicit_blockers.append(res.reviewer_id)
+            if res.reviewer_id not in explicit_blockers:
+                explicit_blockers.append(res.reviewer_id)
         else:
             clean_passes.append(res)
 
-    # Rule 1: Any valid P0/P1 finding (all validated with non-blank file and line >= 1)
-    # or explicit BLOCK verdict -> BLOCK.
-    if blocking_findings or explicit_blockers:
+    dedup_blocking = tuple(_dedup_findings(blocking_findings))
+
+    # Rule 1: Any valid P0/P1 finding or explicit BLOCK verdict -> BLOCK unconditionally.
+    if dedup_blocking or explicit_blockers:
         can_fix = fix_iteration < max_fix_iterations
         return ArbiterDecision(
             decision="BLOCK",
             mode=mode,
             deterministic_gate_green=deterministic_gate_green,
-            blocking_findings=tuple(blocking_findings),
+            blocking_findings=dedup_blocking,
             degraded_quorum=False,
             burn_builder_retry=can_fix,
             next_action="builder_fix_loop" if can_fix else "needs_owner",
             reason=(
-                f"Blocked by reviewer findings ({len(blocking_findings)} P0/P1 finding(s) "
+                f"Blocked by reviewer findings ({len(dedup_blocking)} P0/P1 finding(s) "
                 f"from {', '.join(explicit_blockers)})."
             ),
             raw_artifact_paths=tuple(all_artifacts),
@@ -484,7 +682,7 @@ def arbitrate_reviews(
             reviewer_results=tuple(results),
         )
 
-    # Rule 3: Single-reviewer Carbon High mode — NEVER auto-pass on missing structured_output.
+    # Rule 3: Single-reviewer Carbon High mode - NEVER auto-pass on missing structured_output.
     if mode == "single":
         if len(results) != 1:
             raise ValueError("Single-reviewer mode expects exactly 1 reviewer result")
@@ -510,23 +708,24 @@ def arbitrate_reviews(
             deterministic_gate_green=True,
             degraded_quorum=False,
             next_action="publish",
-            reason=f"Single reviewer {sole.reviewer_id} returned clean PASS.",
+            reason=f"Single reviewer {sole.reviewer_id} approved candidate.",
             raw_artifact_paths=tuple(all_artifacts),
             reviewer_results=tuple(results),
         )
 
-    # Rule 4: Multi-reviewer Triad mode (3 configured reviewers).
+    # Rule 4: Triad mode - 3-of-3 PASS, or 2-of-3 degraded quorum strictly when the sole
+    # missing review is genuinely unavailable (zero blocking/contradictory BLOCK signals).
     if len(results) != 3:
-        raise ValueError("Triad reviewer mode expects 3 configured reviewers")
+        raise ValueError(f"Triad mode expects 3 reviewer results, got {len(results)}")
 
-    if len(clean_passes) == 3 and not transport_failures:
+    if len(clean_passes) == 3:
         return ArbiterDecision(
             decision="PASS",
             mode="triad",
             deterministic_gate_green=True,
             degraded_quorum=False,
             next_action="publish",
-            reason="All 3 Triad reviewers returned clean PASS with 0 P0/P1 findings.",
+            reason="Triad 3-of-3 reviewers approved candidate.",
             raw_artifact_paths=tuple(all_artifacts),
             reviewer_results=tuple(results),
         )
@@ -534,39 +733,33 @@ def arbitrate_reviews(
     if (
         len(clean_passes) == 2
         and len(transport_failures) == 1
-        and transport_failures[0].outcome == "transport_or_schema_error"
-        and transport_failures[0].attempts_used >= 2
+        and transport_failures[0].genuine_unavailable
     ):
-        flaked = transport_failures[0]
-        degraded_receipt = {
+        failed = transport_failures[0]
+        receipt = {
             "quorum": "2-of-3",
-            "degraded": True,
-            "passing_reviewers": [r.reviewer_id for r in clean_passes],
-            "failed_reviewer": flaked.reviewer_id,
-            "failure_classification": flaked.outcome,
-            "attempts_used": flaked.attempts_used,
-            "error": flaked.error,
-            "raw_artifact_paths": list(flaked.raw_artifact_paths),
-            "p0_p1_findings_count": 0,
-            "deterministic_gate_green": True,
+            "approved_reviewers": [r.reviewer_id for r in clean_passes],
+            "failed_reviewer": failed.reviewer_id,
+            "failed_attempts": failed.attempts_used,
+            "failure_reason": failed.error,
+            "raw_artifact_paths": list(failed.raw_artifact_paths),
         }
         return ArbiterDecision(
             decision="PASS",
             mode="triad",
             deterministic_gate_green=True,
             degraded_quorum=True,
-            degraded_quorum_receipt=degraded_receipt,
+            degraded_quorum_receipt=receipt,
             next_action="publish",
             reason=(
-                f"2-of-3 clean PASS quorum accepted ({clean_passes[0].reviewer_id}, "
-                f"{clean_passes[1].reviewer_id}); {flaked.reviewer_id} failed strictly on "
-                "transport_or_schema_error after retry."
+                f"Triad 2-of-3 degraded quorum approved candidate ({failed.reviewer_id} "
+                f"genuinely unavailable after {failed.attempts_used} attempts)."
             ),
             raw_artifact_paths=tuple(all_artifacts),
             reviewer_results=tuple(results),
         )
 
-    # Fewer than 2 clean passes in Triad mode -> park without burning builder retries.
+    failed_ids = ", ".join(r.reviewer_id for r in transport_failures)
     return ArbiterDecision(
         decision="PARKED",
         mode="triad",
@@ -575,8 +768,8 @@ def arbitrate_reviews(
         burn_builder_retry=False,
         next_action="park_transport_blocked",
         reason=(
-            f"Insufficient Triad review quorum: {len(clean_passes)} clean PASS, "
-            f"{len(transport_failures)} transport_or_schema_error."
+            f"Triad review quorum unavailable ({len(clean_passes)} clean PASS, "
+            f"non-eligible/failed reviewers: {failed_ids})."
         ),
         raw_artifact_paths=tuple(all_artifacts),
         reviewer_results=tuple(results),

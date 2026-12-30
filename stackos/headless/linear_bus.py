@@ -45,6 +45,16 @@ query StackOSHeadlessIssue($teamKey: String!, $number: Float!) {
         name
         type
       }
+      creator {
+        id
+        name
+        email
+      }
+      assignee {
+        id
+        name
+        email
+      }
       team {
         id
         key
@@ -240,7 +250,51 @@ class ParkedResumeCheck:
     owner_reply_body: str | None = None
     owner_reply_id: str | None = None
     owner_reply_at: str | None = None
+    owner_author_id: str | None = None
     reason: str = ""
+
+
+def _authorized_owner_principals(
+    issue: dict[str, Any], explicit_owners: set[str] | None = None
+) -> set[str]:
+    principals: set[str] = set()
+    if explicit_owners:
+        for item in explicit_owners:
+            if item and item.strip():
+                principals.add(item.strip())
+                principals.add(item.strip().casefold())
+    env_raw = os.getenv("STACKOS_LINEAR_OWNER_IDS", "").strip()
+    if env_raw:
+        for part in env_raw.split(","):
+            cleaned = part.strip()
+            if cleaned:
+                principals.add(cleaned)
+                principals.add(cleaned.casefold())
+    for role_key in ("creator", "assignee"):
+        actor = issue.get(role_key)
+        if isinstance(actor, dict):
+            uid = actor.get("id")
+            email = actor.get("email")
+            if isinstance(uid, str) and uid.strip():
+                principals.add(uid.strip())
+            if isinstance(email, str) and email.strip():
+                principals.add(email.strip().casefold())
+    return principals
+
+
+def _comment_from_authorized_owner(
+    comment: dict[str, Any], authorized_principals: set[str]
+) -> bool:
+    user = comment.get("user")
+    if not isinstance(user, dict):
+        return False
+    uid = str(user.get("id") or "").strip()
+    email = str(user.get("email") or "").strip().casefold()
+    if not uid and not email:
+        return False
+    if not authorized_principals:
+        return bool(uid)
+    return uid in authorized_principals or (bool(email) and email in authorized_principals)
 
 
 def evaluate_parked_issue_resume(
@@ -249,8 +303,10 @@ def evaluate_parked_issue_resume(
     parked_at_iso: str,
     owner_label: str = "needs-owner",
     bot_comment_id: str | None = None,
+    consumed_comment_ids: set[str] | tuple[str, ...] = (),
+    authorized_owner_ids: set[str] | None = None,
 ) -> ParkedResumeCheck:
-    """Determine if an owner cleared `needs-owner` and posted a reply after `parked_at_iso`."""
+    """Determine if an authorized owner cleared `needs-owner` and posted an unconsumed reply."""
     labels = [
         str(node.get("name") or "").strip().casefold()
         for node in (issue.get("labels") or {}).get("nodes", [])
@@ -262,6 +318,8 @@ def evaluate_parked_issue_resume(
             reason=f"Label {owner_label!r} is still present on {issue.get('identifier')}",
         )
 
+    consumed_set = {str(cid) for cid in consumed_comment_ids if cid}
+    authorized_principals = _authorized_owner_principals(issue, authorized_owner_ids)
     parked_dt = _parse_iso(parked_at_iso)
     comments = [
         node
@@ -275,22 +333,27 @@ def evaluate_parked_issue_resume(
     newer_replies = [
         c
         for c in comments
-        if c.get("id") != bot_comment_id
+        if str(c.get("id") or "")
+        and c.get("id") != bot_comment_id
+        and str(c.get("id")) not in consumed_set
         and _parse_iso(c["createdAt"]) > parked_dt
         and not c["body"].lstrip().startswith("### StackOS Decision Card")
+        and _comment_from_authorized_owner(c, authorized_principals)
     ]
     if not newer_replies:
         return ParkedResumeCheck(
             ready_to_resume=False,
-            reason="needs-owner cleared; waiting for owner reply comment after parked timestamp",
+            reason="needs-owner cleared; waiting for unconsumed authorized owner reply",
         )
     latest = newer_replies[-1]
+    author_id = str((latest.get("user") or {}).get("id") or "") or None
     return ParkedResumeCheck(
         ready_to_resume=True,
         owner_reply_body=latest["body"],
         owner_reply_id=str(latest.get("id") or ""),
         owner_reply_at=latest["createdAt"],
-        reason="Owner cleared needs-owner and replied",
+        owner_author_id=author_id,
+        reason="Authorized owner cleared needs-owner and replied",
     )
 
 

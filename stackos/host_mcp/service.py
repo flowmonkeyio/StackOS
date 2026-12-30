@@ -1289,7 +1289,9 @@ def _run_agent_once(
         if call is not None and call.session_error is not None:
             # Keep rejected native IDs out of terminal-only recovery fallback.
             # Hosts with no early-ID event never set this rejection.
-            result = replace(result, thread_id=None, error=call.session_error, usage=None)
+            result = replace(
+                result, thread_id=None, error=call.session_error, usage=None, raw_text=None
+            )
         elif (
             call is not None and call.thread_id is not None and (result.thread_id != call.thread_id)
         ):
@@ -1299,6 +1301,7 @@ def _run_agent_once(
                 if request_id is not None
                 else "Native session identity mismatch",
                 usage=None,
+                raw_text=None,
             )
     finally:
         if call is not None and registered:

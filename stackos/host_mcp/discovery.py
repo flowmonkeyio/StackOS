@@ -9,6 +9,8 @@ import shutil
 import subprocess
 import time
 from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from threading import Lock
 
@@ -17,6 +19,33 @@ SUPPORTED_LOGIN_SHELLS = {"bash", "sh", "zsh"}
 _LOGIN_SHELL_PATH_TTL_SECONDS = 30.0
 _login_shell_path_lock = Lock()
 _login_shell_path_cache: dict[tuple[str, str, str], tuple[float, str | None]] = {}
+
+CONTROLLER_SECRET_ENV_KEYS = frozenset(
+    {
+        "LINEAR_API_KEY",
+        "GH_REPO",
+        "GH_TOKEN",
+        "GITHUB_TOKEN",
+        "GH_ENTERPRISE_TOKEN",
+        "GITHUB_ENTERPRISE_TOKEN",
+        "STACKOS_TOKEN",
+        "STACKOS_API_TOKEN",
+        "STACKOS_AUTH_TOKEN",
+        "STACKOS_BOOTSTRAP_TOKEN",
+        "GEMINI_GH_TOKEN_FILE",
+    }
+)
+_SCRUB_CONTROLLER_SECRETS: ContextVar[bool] = ContextVar("_SCRUB_CONTROLLER_SECRETS", default=False)
+
+
+@contextmanager
+def scrubbed_controller_secrets_scope() -> Iterator[None]:
+    """Scrub controller API tokens from all host CLI subprocesses in the active context."""
+    token = _SCRUB_CONTROLLER_SECRETS.set(True)
+    try:
+        yield
+    finally:
+        _SCRUB_CONTROLLER_SECRETS.reset(token)
 
 
 def resolve_cli_bin(
@@ -124,8 +153,18 @@ def resolve_cli_bins(
     )
 
 
-def subprocess_env_for_cli(cli_bin: str) -> dict[str, str]:
+def subprocess_env_for_cli(
+    cli_bin: str, *, scrub_controller_secrets: bool | None = None
+) -> dict[str, str]:
     env = os.environ.copy()
+    should_scrub = (
+        _SCRUB_CONTROLLER_SECRETS.get()
+        if scrub_controller_secrets is None
+        else scrub_controller_secrets
+    )
+    if should_scrub:
+        for key in CONTROLLER_SECRET_ENV_KEYS:
+            env.pop(key, None)
     parent = str(Path(cli_bin).expanduser().parent)
     path = env.get("PATH", "")
     parts = [parent, *[part for part in path.split(os.pathsep) if part]]

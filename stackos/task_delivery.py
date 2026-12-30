@@ -4415,31 +4415,15 @@ def _read_active_headless_lease(session: Session) -> dict[str, Any] | None:
 
     state_dir: Path | None = None
     try:
-        from stackos.headless.lease import SliceLeaseManager, is_pid_alive
+        from stackos.headless.lease import read_active_lease_for_daemon
 
         state_dir = _headless_state_dir_for_session(session)
         if state_dir is None:
             return None
-        store_file = state_dir / "slice_leases.json"
-        if not store_file.is_file():
-            return None
-        with store_file.open("r", encoding="utf-8") as handle:
-            json.load(handle)
-        mgr = SliceLeaseManager(state_dir)
-        raw = mgr.inspect().get("active_lease")
-        if not isinstance(raw, dict):
-            return None
-        if raw.get("host") == mgr.hostname:
-            pid = int(raw.get("pid") or 0)
-            sig = raw.get("processStartSignature")
-            if not is_pid_alive(
-                pid, expected_start_signature=sig if isinstance(sig, str) else None
-            ):
-                return None
-        return raw
+        return read_active_lease_for_daemon(state_dir)
     except Exception:
         logging.getLogger(__name__).warning("Headless slice lease read failed", exc_info=True)
-        if state_dir is not None and (state_dir / "slice_leases.json").is_file():
+        if state_dir is not None and (state_dir / "slice_leases.json").exists():
             return {"_corrupt_store": True, "issueId": "corrupt-slice-lease-store"}
         return None
 

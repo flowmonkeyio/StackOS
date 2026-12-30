@@ -11,10 +11,13 @@ missing from all local preset sources. Surfaces machine-readable preflight codes
 - `PRESET_ACTIVATION_PENDING`
 - `PRESET_VERSION_DEPRECATED`
 - `PRESET_VERSION_MISSING`
+- `PRESET_DIGEST_MISMATCH`
 """
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 import subprocess
 from dataclasses import dataclass
@@ -40,7 +43,24 @@ PresetPreflightCode = Literal[
     "PRESET_ACTIVATION_PENDING",
     "PRESET_VERSION_DEPRECATED",
     "PRESET_VERSION_MISSING",
+    "PRESET_DIGEST_MISMATCH",
 ]
+
+
+def canonical_preset_digests(payload: dict[str, Any]) -> tuple[str, str]:
+    """Return canonical sorted-key compact JSON SHA-256 digests (ASCII-escaped and UTF-8)."""
+    ascii_digest = hashlib.sha256(
+        json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode(
+            "utf-8"
+        )
+    ).hexdigest()
+    utf8_digest = hashlib.sha256(
+        json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode(
+            "utf-8"
+        )
+    ).hexdigest()
+    return ascii_digest, utf8_digest
+
 
 # Minimum floor policy: versions strictly below these floors (or explicitly revoked) hard-stop.
 DEFAULT_MIN_PRESET_FLOORS: dict[str, str] = {
@@ -163,10 +183,20 @@ class VersionedPresetResolver:
         return None
 
     def _lookup_setup_receipts(
-        self, session: Session | None, preset_id: str, version: str
+        self,
+        session: Session | None,
+        preset_id: str,
+        version: str,
+        *,
+        project_id: int | None = None,
     ) -> dict[str, Any] | None:
+        if project_id is None:
+            return None
+
         def _scan(db: Session) -> dict[str, Any] | None:
-            rows = db.exec(select(ProjectSetupReceipt)).all()
+            rows = db.exec(
+                select(ProjectSetupReceipt).where(ProjectSetupReceipt.project_id == project_id)
+            ).all()
             for row in rows:
                 for blob in (row.successful_json, row.latest_result_json):
                     if not isinstance(blob, dict):
@@ -320,7 +350,9 @@ class VersionedPresetResolver:
             if resolved_payload is not None:
                 resolved_from = "versioned_preset_store"
         if resolved_payload is None:
-            resolved_payload = self._lookup_setup_receipts(session, pin.preset_id, pinned)
+            resolved_payload = self._lookup_setup_receipts(
+                session, pin.preset_id, pinned, project_id=project_id
+            )
             if resolved_payload is not None:
                 resolved_from = "project_setup_receipt"
         if resolved_payload is None:
@@ -346,6 +378,29 @@ class VersionedPresetResolver:
                     f"{pin.preset_id}@{pinned}.yaml into {self._store_dir}."
                 ),
             )
+
+        if pin.sha256 is not None:
+            valid_digests = canonical_preset_digests(resolved_payload)
+            expected_digest = pin.sha256.strip().lower()
+            if expected_digest not in valid_digests:
+                return PresetResolutionResult(
+                    preset_id=pin.preset_id,
+                    pinned_version=pinned,
+                    global_latest_version=latest_ver,
+                    resolved_version=None,
+                    resolved_from=resolved_from,
+                    code="PRESET_DIGEST_MISMATCH",
+                    hard_stop=True,
+                    message=(
+                        f"{pin.preset_id} v{pinned} in {pin.source_path} pins SHA-256 "
+                        f"{expected_digest}, which does not match resolved preset digest "
+                        f"{valid_digests[0]}."
+                    ),
+                    sync_action=(
+                        f"Re-sync {pin.source_path} via StackOS Project Setup/Update so "
+                        "pinned version and SHA-256 match the resolved preset content."
+                    ),
+                )
 
         activation_pending = self._has_pending_current_sources_activation(session, project_id)
         if latest_ver is not None and parse_semver(pinned) < parse_semver(latest_ver):
