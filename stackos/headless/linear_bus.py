@@ -585,7 +585,7 @@ class LinearHeadlessClient:
             )
         if owner_label and owner_label.strip():
             and_clauses.append(
-                {"not": {"labels": {"some": {"name": {"eqIgnoreCase": owner_label.strip()}}}}}
+                {"labels": {"every": {"name": {"neqIgnoreCase": owner_label.strip()}}}}
             )
         if and_clauses:
             gql_filter["and"] = and_clauses

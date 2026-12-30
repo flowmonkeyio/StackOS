@@ -805,7 +805,26 @@ def test_headless_deliver_watch_and_cli_preflight(
                 },
             )
         if "StackOSHeadlessQueue" in q:
-            seen_queue_filters.append(v.get("filter") or {})
+            flt = v.get("filter") or {}
+            # Linear's GraphQL IssueFilter input type rejects top-level/nested `not` fields.
+            if "not" in flt or any(
+                isinstance(clause, dict) and "not" in clause for clause in (flt.get("and") or [])
+            ):
+                return httpx.Response(
+                    400,
+                    json={
+                        "errors": [
+                            {
+                                "message": (
+                                    'Field "not" is not defined by type "IssueFilter". '
+                                    'Did you mean "or"?'
+                                ),
+                                "extensions": {"code": "BAD_USER_INPUT"},
+                            }
+                        ]
+                    },
+                )
+            seen_queue_filters.append(flt)
             has_owner = any(lbl["name"] == "needs-owner" for lbl in issue_state["labels"]["nodes"])
             nodes = [] if has_owner or issue_state["state"]["name"] != "Todo" else [issue_state]
             return httpx.Response(200, json={"data": {"issues": {"nodes": nodes}}})
@@ -841,7 +860,10 @@ def test_headless_deliver_watch_and_cli_preflight(
 
     idle_tick = watch_once(settings=settings, linear_client=linear, home=tmp_path)
     assert idle_tick["action"] == "idle"
-    assert seen_queue_filters and "and" in seen_queue_filters[0]
+    assert seen_queue_filters and seen_queue_filters[0]["and"] == [
+        {"labels": {"some": {"name": {"eqIgnoreCase": "stackos"}}}},
+        {"labels": {"every": {"name": {"neqIgnoreCase": "needs-owner"}}}},
+    ]
 
     issue_state["labels"] = {"nodes": [{"id": "lbl-q", "name": "stackos"}]}
     issue_state["comments"]["nodes"].append(
@@ -2511,3 +2533,41 @@ def test_round3_f08_lease_bound_cursor_contender_race_and_scoped_preflight(
         assert not (logs_b / "parked.json").exists()
     finally:
         unconnected_dir.chmod(0o700)
+
+
+def test_linear_queue_filter_avoids_invalid_not_and_resolves_generic_gate_fallbacks(
+    tmp_path: Path,
+) -> None:
+    from stackos.headless.config import _derive_default_gate_command
+
+    # 1. Verify Linear IssueFilter never uses `not` (rejected by Linear GraphQL HTTP 400).
+    captured_filters: list[dict[str, Any]] = []
+
+    def _strict_filter_transport(req: httpx.Request) -> httpx.Response:
+        payload = json.loads(req.content.decode("utf-8"))
+        flt = (payload.get("variables") or {}).get("filter") or {}
+        assert "not" not in flt
+        for clause in flt.get("and") or []:
+            assert "not" not in clause
+        captured_filters.append(flt)
+        return httpx.Response(200, json={"data": {"issues": {"nodes": []}}})
+
+    client = LinearHeadlessClient(
+        api_key="lin_test",
+        transport=httpx.MockTransport(_strict_filter_transport),
+    )
+    assert client.list_queue_candidates(queue_label="stackos", owner_label="needs-owner") == []
+    assert captured_filters[0]["and"] == [
+        {"labels": {"some": {"name": {"eqIgnoreCase": "stackos"}}}},
+        {"labels": {"every": {"name": {"neqIgnoreCase": "needs-owner"}}}},
+    ]
+
+    # 2. Verify generic pytest marker fallback and unconfigured stdlib repo returning None.
+    plain_repo = tmp_path / "plain-repo"
+    plain_repo.mkdir(parents=True)
+    assert _derive_default_gate_command(plain_repo) is None
+
+    pytest_ini_repo = tmp_path / "pytest-ini-repo"
+    pytest_ini_repo.mkdir(parents=True)
+    (pytest_ini_repo / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
+    assert _derive_default_gate_command(pytest_ini_repo) == ("pytest", "-q")

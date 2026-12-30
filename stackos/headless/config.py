@@ -283,8 +283,10 @@ def _derive_default_gate_command(repo_path: Path) -> tuple[str, ...] | None:
                         return ("npm", "run", candidate)
         except (OSError, ValueError):
             pass
-    pyproject = repo_path / "pyproject.toml"
-    if pyproject.is_file():
+    if any(
+        (repo_path / marker).is_file()
+        for marker in ("pyproject.toml", "pytest.ini", "setup.cfg", "setup.py")
+    ):
         if (repo_path / ".venv" / "bin" / "pytest").is_file():
             return (str(repo_path / ".venv" / "bin" / "pytest"), "-q")
         return ("pytest", "-q")
@@ -511,9 +513,18 @@ def load_repo_contracts(
                 project_selector=project_selector,
             ):
                 continue
+            bs = _load_bounded_slice_module()
+            raw_tracker_gate = delivery_cfg.get("gateCommand", delivery_cfg.get("gate_command"))
+            tracker_gate: tuple[str, ...] | None = (
+                bs._normalize_repo_command(raw_tracker_gate)
+                if isinstance(raw_tracker_gate, (str, list))
+                else None
+            )
             base_branch = entry.base_branch or ext_branch or _detect_default_branch(entry.repo_path)
             max_files = entry.max_files or ext_max or 5
-            gate_cmd = entry.gate_command or _derive_default_gate_command(entry.repo_path)
+            gate_cmd = (
+                entry.gate_command or tracker_gate or _derive_default_gate_command(entry.repo_path)
+            )
             pins = inspect_repo_preset_pins(entry.repo_path)
             base_ref_pins = inspect_repo_preset_pins(
                 entry.repo_path, git_ref=f"origin/{base_branch}"
