@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import re
 import subprocess
 from dataclasses import dataclass, field
@@ -124,7 +125,11 @@ def load_repo_entries(
     config_path, specs = bs.load_repo_specs(cwd=cwd, home=home)
     entries: dict[str, RepoYamlEntry] = {}
     for name, spec in specs.items():
-        resolved_path = Path(spec["path"]).resolve()
+        raw_candidate = Path(spec["path"])
+        try:
+            resolved_path = raw_candidate.resolve()
+        except PermissionError:
+            resolved_path = Path(os.path.abspath(raw_candidate))
         entries[name] = RepoYamlEntry(
             name=name,
             repo_path=resolved_path,
@@ -289,8 +294,11 @@ def _derive_default_gate_command(repo_path: Path) -> tuple[str, ...] | None:
 def _canonical_binding_root(raw_root: str | None) -> str | None:
     if not raw_root or not raw_root.strip():
         return None
+    expanded = Path(raw_root.strip()).expanduser()
     try:
-        return str(Path(raw_root).expanduser().resolve())
+        return str(expanded.resolve())
+    except PermissionError:
+        return os.path.abspath(expanded)
     except OSError:
         return None
 
@@ -322,7 +330,7 @@ def _resolve_project_binding(
     session: Session, entry: RepoYamlEntry
 ) -> tuple[Project | None, WorkspaceBinding | None, dict[str, Any], str | None, int | None]:
     """Match a repos.yaml entry to an active Project with a verified canonical WorkspaceBinding."""
-    normalized_target = str(entry.repo_path.resolve())
+    normalized_target = _canonical_binding_root(str(entry.repo_path)) or str(entry.repo_path)
     project: Project | None = None
     binding: WorkspaceBinding | None = None
     entry_key = entry.name.strip().casefold()
@@ -446,8 +454,30 @@ def _resolve_project_binding(
     return project, binding, delivery_cfg, ext_base_branch, ext_max_files
 
 
+def _matches_project_selector(
+    *,
+    entry_name: str,
+    project_id: int | None,
+    project_slug: str | None,
+    project_name: str | None,
+    project_selector: str | None,
+) -> bool:
+    if project_selector is None or not project_selector.strip():
+        return True
+    raw = project_selector.strip()
+    needle = raw.casefold()
+    pid = int(raw) if raw.isdigit() else None
+    return bool(
+        (pid is not None and project_id == pid)
+        or entry_name.casefold() == needle
+        or (project_slug and project_slug.casefold() == needle)
+        or (project_name and project_name.casefold() == needle)
+    )
+
+
 def load_repo_contracts(
     *,
+    project_selector: str | None = None,
     session: Session | None = None,
     settings: Settings | None = None,
     cwd: Path | None = None,
@@ -469,6 +499,18 @@ def load_repo_contracts(
                 project, binding, delivery_cfg, ext_branch, ext_max = _resolve_project_binding(
                     active_session, entry
                 )
+            eff_pid = project.id if project is not None else entry.configured_project_id
+            eff_slug = project.slug if project is not None else None
+            eff_pname = project.name if project is not None else None
+            # Filter before probing `.git` on unselected repos under scoped Seatbelt sandboxes.
+            if not _matches_project_selector(
+                entry_name=name,
+                project_id=eff_pid,
+                project_slug=eff_slug,
+                project_name=eff_pname,
+                project_selector=project_selector,
+            ):
+                continue
             base_branch = entry.base_branch or ext_branch or _detect_default_branch(entry.repo_path)
             max_files = entry.max_files or ext_max or 5
             gate_cmd = entry.gate_command or _derive_default_gate_command(entry.repo_path)
@@ -480,9 +522,9 @@ def load_repo_contracts(
                 name=name,
                 repo_path=entry.repo_path,
                 config_path=config_path,
-                project_id=project.id if project is not None else entry.configured_project_id,
-                project_slug=project.slug if project is not None else None,
-                project_name=project.name if project is not None else None,
+                project_id=eff_pid,
+                project_slug=eff_slug,
+                project_name=eff_pname,
                 workspace_binding_id=binding.id if binding is not None else None,
                 git_remote_url=binding.git_remote_url if binding is not None else None,
                 base_branch=base_branch,
@@ -493,6 +535,9 @@ def load_repo_contracts(
                 base_ref_preset_pins=base_ref_pins,
                 delivery_config=delivery_cfg,
             )
+        if project_selector is not None and project_selector.strip() and not contracts:
+            raw_sel = project_selector.strip()
+            raise ValueError(f"No repository in canonical repos.yaml matched project {raw_sel!r}")
         return contracts
 
     if session is not None:

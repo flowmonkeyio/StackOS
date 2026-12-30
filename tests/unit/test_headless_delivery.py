@@ -2043,3 +2043,133 @@ def test_round2_f07_f08_f09_f14_jail_owner_cursor_bindings_and_preset_digests(
     )
     assert bad_pin.hard_stop is True
     assert bad_pin.code == "PRESET_DIGEST_MISMATCH"
+
+
+def test_round3_watch_once_pre_dispatch_claim_and_scoped_project_preflight(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from stackos.headless.runner import DeliverOutcome, _read_owner_reply_cursor, run_preflight
+
+    repo = _init_repo_with_origin(
+        tmp_path,
+        "scoped-repo",
+        delivery_toml_name="delivery.toml",
+        delivery_pin_line="Preset: stackos.sdlc.delivery v0.7.35 (required)",
+        reviewer_toml_name="delivery-reviewer.toml",
+        reviewer_pin_line="Preset: stackos.sdlc.delivery-reviewer v0.6.36 (required)",
+    )
+    unconnected_dir = tmp_path / "unconnected-sibling"
+    unconnected_dir.mkdir(mode=0o000)
+
+    try:
+        cfg = tmp_path / ".config" / "stackos" / "repos.yaml"
+        cfg.parent.mkdir(parents=True, exist_ok=True)
+        cfg.write_text(
+            f'repos:\n  scopedRepo: "{repo}"\n  unconnectedSibling: "{unconnected_dir}"\n',
+            encoding="utf-8",
+        )
+        settings = Settings(data_dir=tmp_path / "r3-data", state_dir=tmp_path / "r3-state")
+        settings.ensure_dirs()
+        monkeypatch.setenv("LINEAR_API_KEY", "lin_offline_probe")
+
+        # P2 #7: preflight --project scopedRepo succeeds without probing unconnectedSibling/.git.
+        report = run_preflight(
+            project_selector="scopedRepo",
+            settings=settings,
+            skip_network=True,
+            home=tmp_path,
+        )
+        assert report.ok is True
+        assert [r["name"] for r in report.repositories] == ["scopedRepo"]
+
+        # P0 #1: watch_once persists claim BEFORE invoking deliver_fn and does not double-trigger
+        # on consecutive polls when deliver_fn raises or re-parks as review_transport_blocked.
+        logs_dir = repo / ".stackos" / "runs" / "MYB-901"
+        logs_dir.mkdir(parents=True)
+        (logs_dir / "parked.json").write_text(
+            json.dumps(
+                {
+                    "issue_id": "MYB-901",
+                    "status": "needs_owner",
+                    "parked_at": "2026-12-30T12:00:00+00:00",
+                    "bot_comment_id": "cmt-bot-1",
+                    "reason": "Blocked",
+                }
+            ),
+            encoding="utf-8",
+        )
+        issue_doc: dict[str, Any] = {
+            "id": "u-901",
+            "identifier": "MYB-901",
+            "title": "Pre-dispatch claim",
+            "description": "Repo: scopedRepo",
+            "creator": {"id": "owner-1", "name": "Adi", "email": "adi@example.org"},
+            "state": {"id": "st-1", "name": "In Progress", "type": "started"},
+            "labels": {"nodes": []},
+            "comments": {
+                "nodes": [
+                    {
+                        "id": "cmt-reply-1",
+                        "body": "Go ahead.",
+                        "createdAt": "2026-12-30T12:05:00+00:00",
+                        "user": {"id": "owner-1", "name": "Adi", "email": "adi@example.org"},
+                    }
+                ]
+            },
+        }
+        linear = LinearHeadlessClient(
+            api_key="lin_test",
+            transport=httpx.MockTransport(
+                lambda req: httpx.Response(
+                    200,
+                    json={
+                        "data": {
+                            "issues": {
+                                "nodes": (
+                                    []
+                                    if "StackOSHeadlessQueue" in req.content.decode("utf-8")
+                                    else [issue_doc]
+                                )
+                            }
+                        }
+                    },
+                )
+            ),
+        )
+
+        observed_in_progress: list[bool] = []
+        calls = 0
+
+        def _failing_deliver(issue_id: str, **_kw: Any) -> DeliverOutcome:
+            nonlocal calls
+            calls += 1
+            cur = _read_owner_reply_cursor(logs_dir)
+            observed_in_progress.append(
+                isinstance(cur["active_claim"], dict)
+                and cur["active_claim"].get("comment_id") == "cmt-reply-1"
+            )
+            raise RuntimeError(f"boom on {issue_id}")
+
+        with pytest.raises(RuntimeError, match="boom on MYB-901"):
+            watch_once(
+                project_selector="scopedRepo",
+                settings=settings,
+                linear_client=linear,
+                deliver_fn=_failing_deliver,
+                home=tmp_path,
+            )
+        assert observed_in_progress == [True]
+        assert calls == 1
+
+        # Next 60s poll does NOT re-match cmt-reply-1 or double-trigger deliver_fn.
+        second_tick = watch_once(
+            project_selector="scopedRepo",
+            settings=settings,
+            linear_client=linear,
+            deliver_fn=_failing_deliver,
+            home=tmp_path,
+        )
+        assert second_tick["action"] == "idle"
+        assert calls == 1
+    finally:
+        unconnected_dir.chmod(0o700)

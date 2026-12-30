@@ -260,7 +260,9 @@ def run_preflight(
             "error": str(exc),
         }
 
-    config_path, all_contracts = load_repo_contracts(settings=resolved_settings, cwd=cwd, home=home)
+    config_path, all_contracts = load_repo_contracts(
+        project_selector=project_selector, settings=resolved_settings, cwd=cwd, home=home
+    )
     selected = filter_contracts_by_project(all_contracts, project_selector)
     resolver = preset_resolver or VersionedPresetResolver(settings=resolved_settings)
 
@@ -929,7 +931,9 @@ def deliver_issue(
     issue = linear.fetch_issue(issue_identifier)
     issue_key = str(issue["identifier"]).upper()
 
-    _, all_contracts = load_repo_contracts(settings=resolved_settings, cwd=cwd, home=home)
+    _, all_contracts = load_repo_contracts(
+        project_selector=project_selector, settings=resolved_settings, cwd=cwd, home=home
+    )
     scoped_contracts = filter_contracts_by_project(all_contracts, project_selector)
     contract = select_repo_contract_for_issue(scoped_contracts, issue)
 
@@ -1459,10 +1463,12 @@ def _claim_owner_reply(
     authorized_owner_id: str,
     reply_body: str,
     lease_id: str,
+    increment_resume: bool = False,
 ) -> dict[str, Any]:
     cursor = _read_owner_reply_cursor(logs_dir)
     now_iso = _utc_now_iso()
     prior = cursor["claims"].get(comment_id) or {}
+    prior_resumes = int(prior.get("resume_count") or 0)
     claim = {
         "issue_id": issue_id,
         "comment_id": comment_id,
@@ -1470,6 +1476,7 @@ def _claim_owner_reply(
         "reply_body": reply_body,
         "status": "in_progress",
         "lease_id": lease_id,
+        "resume_count": prior_resumes + (1 if increment_resume else 0),
         "claimed_at": prior.get("claimed_at") or now_iso,
         "updated_at": now_iso,
     }
@@ -1480,7 +1487,13 @@ def _claim_owner_reply(
     return claim
 
 
-def _complete_owner_reply_claim(logs_dir: Path, *, issue_id: str, comment_id: str) -> None:
+def _complete_owner_reply_claim(
+    logs_dir: Path,
+    *,
+    issue_id: str,
+    comment_id: str,
+    terminal_status: str = "completed",
+) -> None:
     if not comment_id:
         return
     cursor = _read_owner_reply_cursor(logs_dir)
@@ -1489,7 +1502,7 @@ def _complete_owner_reply_claim(logs_dir: Path, *, issue_id: str, comment_id: st
     cursor["consumed_comment_ids"] = set(cursor["consumed_comment_ids"]) | {comment_id}
     claim = dict(cursor["claims"].get(comment_id) or {})
     if claim:
-        claim["status"] = "completed"
+        claim["status"] = terminal_status
         claim["completed_at"] = now_iso
         claim["updated_at"] = now_iso
         cursor["claims"][comment_id] = claim
@@ -1553,7 +1566,9 @@ def watch_once(
         }
 
     linear = linear_client or LinearHeadlessClient()
-    _, all_contracts = load_repo_contracts(settings=resolved_settings, cwd=cwd, home=home)
+    _, all_contracts = load_repo_contracts(
+        project_selector=project_selector, settings=resolved_settings, cwd=cwd, home=home
+    )
     contracts = filter_contracts_by_project(all_contracts, project_selector)
     transport_blocked_issues: list[str] = []
 
@@ -1580,46 +1595,60 @@ def watch_once(
                 continue
             run_logs_dir = parked_file.parent
             cursor = _read_owner_reply_cursor(run_logs_dir)
-            consumed_ids: set[str] = cursor["consumed_comment_ids"]
+            consumed_ids: set[str] = set(cursor["consumed_comment_ids"])
             active_claim = cursor.get("active_claim")
             live_issue = linear.fetch_issue(issue_id)
 
             target_reply_id: str | None = None
             target_author_id: str | None = None
             target_reply_body: str | None = None
+            resuming_active_claim = False
 
             if isinstance(active_claim, dict) and (
                 str(active_claim.get("issue_id") or "").upper() == issue_id
                 and isinstance(active_claim.get("comment_id"), str)
                 and active_claim["comment_id"] not in consumed_ids
             ):
-                # Interrupted claim exists on a vacant lease: verify labels + authorized owner.
-                live_labels = {
-                    str(lbl.get("name") or "").strip().casefold()
-                    for lbl in (live_issue.get("labels") or {}).get("nodes", [])
-                    if isinstance(lbl, dict)
-                }
-                if owner_label.strip().casefold() not in live_labels:
-                    claim_cid = str(active_claim["comment_id"])
-                    claim_owner = str(active_claim.get("authorized_owner_id") or "").strip()
-                    principals = _authorized_owner_principals(live_issue)
-                    matched = [
-                        c
-                        for c in (live_issue.get("comments") or {}).get("nodes", [])
-                        if isinstance(c, dict) and str(c.get("id") or "") == claim_cid
-                    ]
-                    if (
-                        matched
-                        and claim_owner
-                        and _comment_from_authorized_owner(matched[-1], principals)
-                        and (_comment_author_principal(matched[-1]) or "").casefold()
-                        == claim_owner.casefold()
-                    ):
-                        target_reply_id = claim_cid
-                        target_author_id = claim_owner
-                        target_reply_body = str(
-                            matched[-1].get("body") or active_claim.get("reply_body") or ""
-                        )
+                claim_cid = str(active_claim["comment_id"])
+                if int(active_claim.get("resume_count") or 0) >= 1:
+                    # Cap interrupted crash-resumes to 1 so repeated crashes cannot tight-loop.
+                    _complete_owner_reply_claim(
+                        run_logs_dir,
+                        issue_id=issue_id,
+                        comment_id=claim_cid,
+                        terminal_status="crash_cap_reached",
+                    )
+                    consumed_ids.add(claim_cid)
+                else:
+                    # Interrupted claim exists on a vacant lease: verify labels + authorized owner.
+                    live_labels = {
+                        str(lbl.get("name") or "").strip().casefold()
+                        for lbl in (live_issue.get("labels") or {}).get("nodes", [])
+                        if isinstance(lbl, dict)
+                    }
+                    if owner_label.strip().casefold() not in live_labels:
+                        claim_owner = str(active_claim.get("authorized_owner_id") or "").strip()
+                        principals = _authorized_owner_principals(live_issue)
+                        matched = [
+                            c
+                            for c in (live_issue.get("comments") or {}).get("nodes", [])
+                            if isinstance(c, dict) and str(c.get("id") or "") == claim_cid
+                        ]
+                        if (
+                            matched
+                            and claim_owner
+                            and _comment_from_authorized_owner(matched[-1], principals)
+                            and (_comment_author_principal(matched[-1]) or "").casefold()
+                            == claim_owner.casefold()
+                        ):
+                            target_reply_id = claim_cid
+                            target_author_id = claim_owner
+                            target_reply_body = str(
+                                matched[-1].get("body") or active_claim.get("reply_body") or ""
+                            )
+                            resuming_active_claim = True
+                    else:
+                        consumed_ids.add(claim_cid)
 
             if target_reply_id is None:
                 resume_check = evaluate_parked_issue_resume(
@@ -1635,6 +1664,16 @@ def watch_once(
                     target_reply_body = resume_check.owner_reply_body
 
             if target_reply_id is not None and target_author_id is not None:
+                # Atomically persist claim on disk BEFORE invoking deliver_fn.
+                _claim_owner_reply(
+                    run_logs_dir,
+                    issue_id=issue_id,
+                    comment_id=target_reply_id,
+                    authorized_owner_id=target_author_id,
+                    reply_body=target_reply_body or "",
+                    lease_id="watch-dispatch",
+                    increment_resume=resuming_active_claim,
+                )
                 resume_kwargs: dict[str, Any] = {
                     "project_selector": project_selector,
                     "reviewer_mode": reviewer_mode,
@@ -1650,23 +1689,23 @@ def watch_once(
                 )
                 if accepts_var_kw or "owner_reply_id" in sig.parameters:
                     resume_kwargs["owner_reply_id"] = target_reply_id
-                else:
-                    _claim_owner_reply(
-                        run_logs_dir,
-                        issue_id=issue_id,
-                        comment_id=target_reply_id,
-                        authorized_owner_id=target_author_id,
-                        reply_body=target_reply_body or "",
-                        lease_id="custom-deliver-fn",
-                    )
-                    _complete_owner_reply_claim(
-                        run_logs_dir, issue_id=issue_id, comment_id=target_reply_id
-                    )
                 if accepts_var_kw or "owner_author_id" in sig.parameters:
                     resume_kwargs["owner_author_id"] = target_author_id
                 if accepts_var_kw or "owner_label" in sig.parameters:
                     resume_kwargs["owner_label"] = owner_label
-                outcome = deliver_fn(issue_id, **resume_kwargs)
+                try:
+                    outcome = deliver_fn(issue_id, **resume_kwargs)
+                except Exception:
+                    _complete_owner_reply_claim(
+                        run_logs_dir,
+                        issue_id=issue_id,
+                        comment_id=target_reply_id,
+                        terminal_status="failed",
+                    )
+                    raise
+                _complete_owner_reply_claim(
+                    run_logs_dir, issue_id=issue_id, comment_id=target_reply_id
+                )
                 return {
                     "action": "resumed_parked",
                     "issue_id": issue_id,
