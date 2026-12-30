@@ -59,6 +59,10 @@ _FENCED_JSON_RE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.DOTALL | re.I
 _PROSE_BLOCK_SIGNAL_RE = re.compile(
     r"(?im)(?:^|\b)(?:verdict|disposition)\s*[:=]\s*\*{0,2}\s*BLOCK\b"
 )
+_BARE_TOKEN_RE = re.compile(
+    r"\b(?:gh[pousr]_[A-Za-z0-9_]{16,}|github_pat_[A-Za-z0-9_]{16,}"
+    r"|lin_api_[A-Za-z0-9_]{16,}|sk-[A-Za-z0-9_-]{16,})\b"
+)
 
 
 class ReviewFinding(BaseModel):
@@ -384,9 +388,20 @@ def _dedup_findings(items: list[ReviewFinding]) -> list[ReviewFinding]:
     return out
 
 
+def _redact_reviewer_text(text: str) -> str:
+    from stackos.host_mcp.discovery import CONTROLLER_SECRET_ENV_KEYS
+
+    cleaned = _BARE_TOKEN_RE.sub("[REDACTED]", redact_secret_text(text))
+    for env_key in CONTROLLER_SECRET_ENV_KEYS:
+        secret_val = os.getenv(env_key, "").strip()
+        if len(secret_val) >= 8 and secret_val in cleaned:
+            cleaned = cleaned.replace(secret_val, "[REDACTED]")
+    return cleaned
+
+
 def _redact_json_value(value: Any) -> Any:
     if isinstance(value, str):
-        return redact_secret_text(value)
+        return _redact_reviewer_text(value)
     if isinstance(value, dict):
         return {str(k): _redact_json_value(v) for k, v in value.items()}
     if isinstance(value, list):
@@ -488,7 +503,7 @@ def execute_reviewer_with_fallback(
                 artifact = (
                     artifacts_dir / f"review-{reviewer_id}-attempt-{attempt_num}.recovered.txt"
                 )
-                _write_private_artifact(artifact, redact_secret_text(call.raw_text))
+                _write_private_artifact(artifact, _redact_reviewer_text(call.raw_text))
                 saved_artifacts.append(str(artifact))
                 if accumulated_blocking and verdict.verdict == "PASS":
                     verdict = ReviewVerdict(
@@ -553,14 +568,14 @@ def execute_reviewer_with_fallback(
                 verdict=synthesized,
                 attempts_used=attempt_num,
                 recovered_via_raw_json=False,
-                error=redact_secret_text(last_error) if last_error else None,
+                error=_redact_reviewer_text(last_error) if last_error else None,
                 raw_artifact_paths=tuple(saved_artifacts),
                 thread_id=last_thread,
                 observed_blocking_findings=tuple(accumulated_blocking),
             )
 
     safe_final_err = (
-        redact_secret_text(last_error)
+        _redact_reviewer_text(last_error)
         if last_error
         else "Reviewer failed structured_output and schema-repair fallback"
     )

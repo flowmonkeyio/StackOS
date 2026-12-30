@@ -236,15 +236,16 @@ class VersionedPresetResolver:
             "plugins/engineering/agent-presets/sdlc.yaml",
             "plugins/engineering/skill-presets/sdlc.yaml",
         )
-        version_regex = rf"version:\s*['\"]?v?{re.escape(version)}['\"]?"
+        version_regex = rf"version:[[:space:]]*['\"]?v?{re.escape(version)}['\"]?"
         for rel_file in preset_files:
             try:
                 log_proc = subprocess.run(
                     [
                         "git",
                         "log",
+                        "-E",
                         "-n",
-                        "64",
+                        "200",
                         "--format=%H",
                         "-G",
                         version_regex,
@@ -261,19 +262,24 @@ class VersionedPresetResolver:
                 continue
             if log_proc.returncode != 0:
                 continue
+            seen_revs: set[str] = set()
             for sha in (line.strip() for line in log_proc.stdout.splitlines() if line.strip()):
-                show_proc = subprocess.run(
-                    ["git", "show", f"{sha}:{rel_file}"],
-                    cwd=self._stackos_root,
-                    capture_output=True,
-                    text=True,
-                    timeout=5,
-                    check=False,
-                )
-                if show_proc.returncode == 0:
-                    parsed = self._parse_yaml_for_preset(show_proc.stdout, preset_id, version)
-                    if parsed is not None:
-                        return parsed
+                for rev in (sha, f"{sha}~1"):
+                    if rev in seen_revs:
+                        continue
+                    seen_revs.add(rev)
+                    show_proc = subprocess.run(
+                        ["git", "show", f"{rev}:{rel_file}"],
+                        cwd=self._stackos_root,
+                        capture_output=True,
+                        text=True,
+                        timeout=5,
+                        check=False,
+                    )
+                    if show_proc.returncode == 0:
+                        parsed = self._parse_yaml_for_preset(show_proc.stdout, preset_id, version)
+                        if parsed is not None:
+                            return parsed
         return None
 
     def _has_pending_current_sources_activation(

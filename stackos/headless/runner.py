@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 import os
 import re
@@ -30,11 +31,18 @@ from stackos.headless.config import (
     load_repo_contracts,
     select_repo_contract_for_issue,
 )
-from stackos.headless.jail import DeterministicGateResult, run_deterministic_gate
+from stackos.headless.jail import (
+    DeterministicGateResult,
+    check_write_scope,
+    run_deterministic_gate,
+    snapshot_protected_control_state,
+)
 from stackos.headless.lease import (
     DEFAULT_HEARTBEAT_INTERVAL_SECONDS,
+    HeadlessExecutionFence,
     LeaseHeartbeatMonitor,
     SliceLeaseConflictError,
+    SliceLeaseCorruptError,
     SliceLeaseManager,
 )
 from stackos.headless.linear_bus import (
@@ -187,21 +195,20 @@ def _assert_no_active_daemon_delivery(contract: RepoContract, settings: Settings
                         f"Daemon task_delivery task {task.key!r} (project_id={task.project_id}, "
                         f"status={delivery.get('status')}) currently owns {contract.name}"
                     )
-            with suppress(Exception):
-                from stackos.project_setup_execution import setup_directories
+            from stackos.project_setup_execution import setup_directories
 
-                for setup_dir in setup_directories(session):
-                    if not setup_dir:
-                        continue
-                    p = Path(setup_dir).expanduser().resolve()
-                    if (
-                        p == repo_resolved
-                        or p.is_relative_to(repo_resolved)
-                        or repo_resolved.is_relative_to(p)
-                    ):
-                        raise SliceLeaseConflictError(
-                            f"Active StackOS Project Setup owns {contract.name} ({setup_dir})"
-                        )
+            for setup_dir in setup_directories(session):
+                if not setup_dir:
+                    continue
+                p = Path(setup_dir).expanduser().resolve()
+                if (
+                    p == repo_resolved
+                    or p.is_relative_to(repo_resolved)
+                    or repo_resolved.is_relative_to(p)
+                ):
+                    raise SliceLeaseConflictError(
+                        f"Active StackOS Project Setup owns {contract.name} ({setup_dir})"
+                    )
     finally:
         engine.dispose()
 
@@ -232,16 +239,23 @@ def run_preflight(
     """Validate canonical repos.yaml, preset resolution, git base, lease health, and auth."""
     resolved_settings = settings if settings is not None else get_settings()
     lease_mgr = SliceLeaseManager(Path(resolved_settings.state_dir))
-    reap_outcome = lease_mgr.reap_if_stale()
-    lease_snapshot = lease_mgr.inspect()
-    lease_health = {
-        "ok": True,
-        "store_path": str(lease_mgr.store_path),
-        "active_lease": lease_snapshot.get("active_lease"),
-        "reaped_stale_lease": reap_outcome.reaped,
-        "reap_reason": reap_outcome.reason,
-        "history_count": len(lease_snapshot.get("history") or []),
-    }
+    try:
+        reap_outcome = lease_mgr.reap_if_stale()
+        lease_snapshot = lease_mgr.inspect()
+        lease_health: dict[str, Any] = {
+            "ok": True,
+            "store_path": str(lease_mgr.store_path),
+            "active_lease": lease_snapshot.get("active_lease"),
+            "reaped_stale_lease": reap_outcome.reaped,
+            "reap_reason": reap_outcome.reason,
+            "history_count": len(lease_snapshot.get("history") or []),
+        }
+    except SliceLeaseCorruptError as exc:
+        lease_health = {
+            "ok": False,
+            "store_path": str(lease_mgr.store_path),
+            "error": str(exc),
+        }
 
     config_path, all_contracts = load_repo_contracts(settings=resolved_settings, cwd=cwd, home=home)
     selected = filter_contracts_by_project(all_contracts, project_selector)
@@ -292,7 +306,12 @@ def run_preflight(
             linear_auth = {"ok": False, "error": str(exc)}
 
     gh_auth = {"ok": True, "mode": "skipped_offline"} if skip_network else _check_github_cli_auth()
-    overall_ok = all_repos_ok and bool(linear_auth["ok"]) and bool(gh_auth["ok"])
+    overall_ok = (
+        all_repos_ok
+        and bool(lease_health["ok"])
+        and bool(linear_auth["ok"])
+        and bool(gh_auth["ok"])
+    )
     return PreflightReport(
         ok=overall_ok,
         repos_config_path=str(config_path),
@@ -447,8 +466,13 @@ def _default_host_builder_runner(
     contract: RepoContract,
     worktree: Path,
     prompt_payload: dict[str, Any],
+    *,
+    execution_fence: HeadlessExecutionFence | None = None,
 ) -> dict[str, Any]:
     from stackos.host_mcp import run_agent
+    from stackos.host_mcp.agent_execution import ManagedProcessControl
+    from stackos.host_mcp.discovery import scrubbed_controller_secrets_scope
+    from stackos.host_mcp.service import ActiveInvocation, AgentExecutionScope
 
     agents_cfg = contract.delivery_config.get("agents") or {}
     builder_cfg = agents_cfg.get("delivery_agent") or {}
@@ -463,20 +487,55 @@ def _default_host_builder_runner(
             "and leave uncommitted/staged changes ready for deterministic proof."
         )
     )
-    res = run_agent(
-        host_key,
-        worktree,
-        instructions,
-        json.dumps(prompt_payload),
-        _BUILDER_OUTPUT_SCHEMA,
-        sandbox="workspace-write",
-        model=str(model) if isinstance(model, str) else None,
-        model_reasoning_effort=str(effort) if isinstance(effort, str) else None,
+    issue_key = str(prompt_payload.get("issue_id") or "HEADLESS").upper()
+    fix_iter = int(prompt_payload.get("fix_iteration") or 0)
+    scope = AgentExecutionScope(
+        project_id=contract.project_id if (contract.project_id and contract.project_id > 0) else 1,
+        task_key=f"headless:{issue_key}",
+        ticket_key=issue_key,
+        agent="delivery_agent",
+        attempt=fix_iter + 1,
+        phase=f"build_iter_{fix_iter}",
     )
-    if not res.ok or not isinstance(res.result, dict):
+    spawned: list[tuple[str, ManagedProcessControl]] = []
+
+    def _on_started(inv: ActiveInvocation) -> None:
+        if execution_fence is not None:
+            tok = execution_fence.register_spawned_control(
+                f"builder:{host_key}", inv.process_control
+            )
+            spawned.append((tok, inv.process_control))
+
+    res = None
+    try:
+        with scrubbed_controller_secrets_scope():
+            res = run_agent(
+                host_key,
+                worktree,
+                instructions,
+                json.dumps(prompt_payload),
+                _BUILDER_OUTPUT_SCHEMA,
+                sandbox="workspace-write",
+                model=str(model) if isinstance(model, str) else None,
+                model_reasoning_effort=str(effort) if isinstance(effort, str) else None,
+                execution_scope=scope if execution_fence is not None else None,
+                launch_allowed=(
+                    execution_fence.is_lease_held if execution_fence is not None else None
+                ),
+                on_process_started=_on_started if execution_fence is not None else None,
+            )
+    finally:
+        if execution_fence is not None:
+            for tok, ctrl in spawned:
+                execution_fence.retire_control(
+                    tok, ctrl, cancel=not bool(res is not None and res.exit_code == 0)
+                )
+    if res is None or not res.ok or not isinstance(res.result, dict):
+        err = res.error if res is not None else "Builder execution failed"
+        code = res.exit_code if res is not None else None
         return {
             "status": "blocked",
-            "summary": res.error or f"Builder exited with {res.exit_code}",
+            "summary": err or f"Builder exited with {code}",
         }
     return res.result
 
@@ -486,9 +545,14 @@ def _default_host_reviewer_factory(
     worktree: Path,
     reviewer_mode: ReviewerMode,
     review_context: dict[str, Any],
+    *,
+    execution_fence: HeadlessExecutionFence | None = None,
 ) -> list[tuple[str, Callable[[int], RawReviewerInvocation]]]:
     from stackos.headless.review import REVIEW_VERDICT_JSON_SCHEMA
     from stackos.host_mcp import run_agent
+    from stackos.host_mcp.agent_execution import ManagedProcessControl
+    from stackos.host_mcp.discovery import scrubbed_controller_secrets_scope
+    from stackos.host_mcp.service import ActiveInvocation, AgentExecutionScope
 
     agents_cfg = contract.delivery_config.get("agents") or {}
     rev_cfg = agents_cfg.get("review_agent") or {}
@@ -506,6 +570,7 @@ def _default_host_reviewer_factory(
         **REVIEW_VERDICT_JSON_SCHEMA,
         "required": ["verdict", "tree", "evidence"],
     }
+    issue_key = str(review_context.get("issue_id") or "HEADLESS").upper()
 
     specs: list[tuple[str, str, str | None]] = [
         (
@@ -530,21 +595,75 @@ def _default_host_reviewer_factory(
         ) -> Callable[[int], RawReviewerInvocation]:
             def _invoke(attempt_num: int) -> RawReviewerInvocation:
                 payload = {**review_context, "reviewer_id": rid, "review_attempt": attempt_num}
-                res = run_agent(
-                    hk,
-                    worktree,
-                    base_instructions,
-                    json.dumps(payload),
-                    strict_schema,
-                    sandbox="normal" if hk == "antigravity" else "read-only",
-                    model=mdl,
+                scope = AgentExecutionScope(
+                    project_id=(
+                        contract.project_id
+                        if (contract.project_id and contract.project_id > 0)
+                        else 1
+                    ),
+                    task_key=f"headless:{issue_key}",
+                    ticket_key=issue_key,
+                    agent=f"reviewer:{rid}",
+                    attempt=attempt_num,
+                    phase=f"review:{rid}",
+                )
+                spawned: list[tuple[str, ManagedProcessControl]] = []
+
+                def _on_started(inv: ActiveInvocation) -> None:
+                    if execution_fence is not None:
+                        tok = execution_fence.register_spawned_control(
+                            f"reviewer:{rid}:{hk}", inv.process_control
+                        )
+                        spawned.append((tok, inv.process_control))
+
+                res = None
+                try:
+                    with scrubbed_controller_secrets_scope():
+                        res = run_agent(
+                            hk,
+                            worktree,
+                            base_instructions,
+                            json.dumps(payload),
+                            strict_schema,
+                            sandbox="normal" if hk == "antigravity" else "read-only",
+                            model=mdl,
+                            execution_scope=scope if execution_fence is not None else None,
+                            launch_allowed=(
+                                execution_fence.is_lease_held
+                                if execution_fence is not None
+                                else None
+                            ),
+                            on_process_started=_on_started if execution_fence is not None else None,
+                        )
+                finally:
+                    if execution_fence is not None:
+                        for tok, ctrl in spawned:
+                            execution_fence.retire_control(
+                                tok,
+                                ctrl,
+                                cancel=not bool(res is not None and res.exit_code == 0),
+                            )
+                assert res is not None
+                auth_terminal = (
+                    res.exit_code == 0
+                    and res.raw_text is not None
+                    and not (
+                        isinstance(res.error, str)
+                        and (
+                            "Antigravity terminal failure" in res.error
+                            or "missing terminal" in res.error
+                            or "conversation identity" in res.error
+                            or "session identity" in res.error
+                        )
+                    )
                 )
                 return RawReviewerInvocation(
                     structured_output=res.result if isinstance(res.result, dict) else None,
-                    raw_text=res.raw_text,
+                    raw_text=res.raw_text if auth_terminal else None,
                     error=res.error,
                     exit_code=res.exit_code if res.exit_code is not None else 1,
                     thread_id=res.thread_id,
+                    authenticated_terminal=auth_terminal,
                 )
 
             return _invoke
@@ -599,14 +718,39 @@ def _publish_draft_pr(
     *,
     tree_sha: str,
     base_sha: str,
+    allowed_write_globs: tuple[str, ...] | None = None,
+    max_files: int | None = None,
+    baseline_control_snapshot: dict[str, str] | None = None,
 ) -> str:
-    """Commit approved candidate without destructive git commands and open/update a `--draft` PR."""
+    """Verify approved candidate tree SHA, commit without drift, and open/update a `--draft` PR."""
     bs = _load_bounded_slice_module()
     issue_key = str(issue["identifier"]).upper()
     branch = f"stackos/{issue_key}"
     title = f"{issue_key}: {issue.get('title') or 'Headless delivery'}"
 
+    effective_globs = (
+        allowed_write_globs if allowed_write_globs is not None else contract.allowed_write_globs
+    )
+    effective_max = max_files if max_files is not None else contract.max_files
+    pub_scope = check_write_scope(
+        worktree,
+        base_sha,
+        allowed_write_globs=effective_globs,
+        max_files=effective_max,
+        require_non_empty=True,
+        baseline_control_snapshot=baseline_control_snapshot,
+    )
+    if not pub_scope.ok:
+        raise RuntimeError(
+            f"Refusing publication due to post-review write-scope drift: {pub_scope.reason}"
+        )
+
     bs.git(worktree, logs_dir, "add", "-A")
+    staged_tree = bs.git(worktree, logs_dir, "write-tree")
+    if staged_tree != tree_sha:
+        raise RuntimeError(
+            f"Refusing publication: staged tree {staged_tree} drifted from approved tree {tree_sha}"
+        )
     status = bs.git(worktree, logs_dir, "status", "--porcelain")
     if status.strip():
         bs.git(
@@ -616,6 +760,13 @@ def _publish_draft_pr(
             "-m",
             f"{issue_key}: {issue.get('title') or 'Implement slice'}",
         )
+    committed_tree = bs.git(worktree, logs_dir, "rev-parse", "HEAD^{tree}")
+    if committed_tree != tree_sha:
+        raise RuntimeError(
+            f"Refusing publication: committed tree {committed_tree} != approved tree {tree_sha}"
+        )
+    if bs.git(worktree, logs_dir, "status", "--porcelain").strip():
+        raise RuntimeError("Refusing publication: worktree became dirty immediately after commit")
     head_sha = bs.git(worktree, logs_dir, "rev-parse", "HEAD")
     body = (
         f"Closes {issue_key}\n\n"
@@ -626,6 +777,8 @@ def _publish_draft_pr(
 
     provider, cli_path = _resolve_pr_publisher()
     if provider == "gemini-gh":
+        if bs.git(worktree, logs_dir, "rev-parse", f"refs/heads/{branch}") != head_sha:
+            raise RuntimeError("Refusing gemini-gh push: branch tip moved after tree verification")
         with NamedTemporaryFile(
             "w", dir=logs_dir, prefix="pr-body-", suffix=".md", encoding="utf-8", delete=False
         ) as tmp:
@@ -657,12 +810,24 @@ def _publish_draft_pr(
             )
         finally:
             body_file.unlink(missing_ok=True)
+        stripped_out = proc.stdout.strip()
+        if stripped_out.startswith("{"):
+            with suppress(ValueError):
+                out_json = json.loads(stripped_out)
+                if (
+                    isinstance(out_json, dict)
+                    and isinstance(out_json.get("head_sha"), str)
+                    and out_json["head_sha"] != head_sha
+                ):
+                    raise RuntimeError(
+                        f"gemini-gh pushed unverified SHA {out_json['head_sha']} != {head_sha}"
+                    )
         parsed_url = _extract_url_from_output(proc.stdout)
         if parsed_url:
             return parsed_url
         raise RuntimeError("Draft PR created via gemini-gh, but GitHub URL could not be parsed")
 
-    bs.git(worktree, logs_dir, "push", "-u", "origin", f"HEAD:refs/heads/{branch}")
+    bs.git(worktree, logs_dir, "push", "-u", "origin", f"{head_sha}:refs/heads/{branch}")
     view_proc = subprocess.run(
         [cli_path, "pr", "view", branch, "--json", "url"],
         cwd=worktree,
@@ -736,6 +901,8 @@ def deliver_issue(
     heartbeat_interval_seconds: float = DEFAULT_HEARTBEAT_INTERVAL_SECONDS,
     dry_run: bool = False,
     owner_reply: str | None = None,
+    owner_reply_id: str | None = None,
+    owner_label: str = "needs-owner",
     settings: Settings | None = None,
     linear_client: LinearHeadlessClient | None = None,
     preset_resolver: VersionedPresetResolver | None = None,
@@ -785,37 +952,16 @@ def deliver_issue(
     )
 
     lease_mgr = SliceLeaseManager(Path(resolved_settings.state_dir))
-    lease_mgr.reap_if_stale()
-
-    if not dry_run:
-        _assert_no_active_daemon_delivery(contract, resolved_settings)
-
-    worktree, logs_dir, base_sha, resumed = prepare_or_resume_worktree(
-        contract, issue_key, fetch_remote=fetch_remote
-    )
-    context_pack_path = build_context_pack(
-        contract, worktree, logs_dir, issue, owner_reply=owner_reply
-    )
-
-    if dry_run:
-        wt_state = "resumed" if resumed else "created"
-        return DeliverOutcome(
-            issue_id=issue_key,
-            status="dry_run_ready",
-            worktree_path=str(worktree),
-            logs_dir=str(logs_dir),
-            reason=(
-                f"Dry-run prepared worktree ({wt_state}) with context pack {context_pack_path.name}"
-            ),
-        )
-
+    _assert_no_active_daemon_delivery(contract, resolved_settings)
+    provisional_worktree = contract.repo_path / ".worktrees" / issue_key
     lease = lease_mgr.acquire(
         issue_id=issue_key,
-        worktree_path=worktree,
+        worktree_path=provisional_worktree,
         project_id=contract.project_id,
         repo_path=contract.repo_path,
-        phase="build",
+        phase="dry_run" if dry_run else "prepare",
     )
+    execution_fence = HeadlessExecutionFence(lease_mgr, lease.leaseId)
     lease_final_status = "failed"
     lease_summary: dict[str, Any] = {}
 
@@ -825,12 +971,78 @@ def deliver_issue(
         except SliceLeaseConflictError:
             lease_final_status = "conflict"
             raise
+
+        worktree, logs_dir, base_sha, resumed = prepare_or_resume_worktree(
+            contract, issue_key, fetch_remote=fetch_remote
+        )
+        lease_mgr.heartbeat(lease.leaseId, worktree_path=worktree)
+
+        if owner_reply_id is not None and not dry_run:
+            refreshed_issue = linear.fetch_issue(issue_key)
+            live_labels = {
+                str(lbl.get("name") or "").strip().casefold()
+                for lbl in (refreshed_issue.get("labels") or {}).get("nodes", [])
+                if isinstance(lbl, dict)
+            }
+            if owner_label.strip().casefold() in live_labels:
+                lease_final_status = "parked"
+                raise SliceLeaseConflictError(
+                    f"Refusing parked resume for {issue_key}: label {owner_label!r} re-appeared"
+                )
+            if owner_reply_id in _read_consumed_owner_reply_ids(logs_dir):
+                lease_final_status = "parked"
+                raise SliceLeaseConflictError(
+                    f"Refusing duplicate replay of already-consumed owner reply {owner_reply_id}"
+                )
+            _record_consumed_owner_reply_id(logs_dir, owner_reply_id)
+            issue = refreshed_issue
+
+        baseline_snapshot_path = logs_dir / "control-snapshot.json"
+        if baseline_snapshot_path.is_file():
+            baseline_control_snapshot = json.loads(
+                baseline_snapshot_path.read_text(encoding="utf-8")
+            )
+        else:
+            baseline_control_snapshot = snapshot_protected_control_state(worktree)
+            baseline_snapshot_path.write_text(
+                json.dumps(baseline_control_snapshot, indent=2, sort_keys=True),
+                encoding="utf-8",
+            )
+        context_pack_path = build_context_pack(
+            contract, worktree, logs_dir, issue, owner_reply=owner_reply
+        )
+
+        if dry_run:
+            wt_state = "resumed" if resumed else "created"
+            lease_final_status = "dry_run_ready"
+            return DeliverOutcome(
+                issue_id=issue_key,
+                status="dry_run_ready",
+                worktree_path=str(worktree),
+                logs_dir=str(logs_dir),
+                reason=(
+                    f"Dry-run prepared worktree ({wt_state}) with context pack "
+                    f"{context_pack_path.name}"
+                ),
+            )
+
         with LeaseHeartbeatMonitor(
-            lease_mgr, lease.leaseId, interval_seconds=heartbeat_interval_seconds
+            lease_mgr,
+            lease.leaseId,
+            interval_seconds=heartbeat_interval_seconds,
+            on_lease_lost=execution_fence.fence_lost_lease,
         ) as hb:
             linear.transition_issue_state(issue, "In Progress")
-            run_builder = builder_fn or _default_host_builder_runner
-            make_reviewers = reviewer_factory or _default_host_reviewer_factory
+            run_builder = builder_fn or (
+                lambda c, wt, pp: _default_host_builder_runner(
+                    c, wt, pp, execution_fence=execution_fence
+                )
+            )
+            make_reviewers = reviewer_factory or (
+                lambda c, wt, rm, rc: _default_host_reviewer_factory(
+                    c, wt, rm, rc, execution_fence=execution_fence
+                )
+            )
             publish = publish_fn or _publish_draft_pr
 
             feedback: dict[str, Any] | None = None
@@ -893,6 +1105,8 @@ def deliver_issue(
                     base_sha=base_sha,
                     allowed_write_globs=effective_globs,
                     max_files=effective_max_files,
+                    baseline_control_snapshot=baseline_control_snapshot,
+                    execution_fence=execution_fence,
                 )
                 # Write-scope or protected-file jail violations escalate immediately.
                 if not last_gate.write_scope.ok:
@@ -1065,13 +1279,26 @@ def deliver_issue(
 
                 # Arbiter PASS!
                 hb.set_phase("publish")
+                pub_sig = inspect.signature(publish)
+                pub_var_kw = any(
+                    p.kind == inspect.Parameter.VAR_KEYWORD for p in pub_sig.parameters.values()
+                )
+                pub_kwargs: dict[str, Any] = {
+                    "tree_sha": last_gate.tree_sha,
+                    "base_sha": base_sha,
+                }
+                if pub_var_kw or "allowed_write_globs" in pub_sig.parameters:
+                    pub_kwargs["allowed_write_globs"] = effective_globs
+                if pub_var_kw or "max_files" in pub_sig.parameters:
+                    pub_kwargs["max_files"] = effective_max_files
+                if pub_var_kw or "baseline_control_snapshot" in pub_sig.parameters:
+                    pub_kwargs["baseline_control_snapshot"] = baseline_control_snapshot
                 pr_url = publish(
                     worktree,
                     logs_dir,
                     contract,
                     issue,
-                    tree_sha=last_gate.tree_sha,
-                    base_sha=base_sha,
+                    **pub_kwargs,
                 )
                 linear.transition_issue_state(issue, "In Review")
                 quorum_note = (
@@ -1103,7 +1330,38 @@ def deliver_issue(
 
             raise RuntimeError("Delivery loop exited unexpectedly without terminal decision")
     finally:
+        execution_fence.retire_all_active()
         lease_mgr.release(lease.leaseId, final_status=lease_final_status, summary=lease_summary)
+
+
+def _read_consumed_owner_reply_ids(logs_dir: Path) -> set[str]:
+    cursor_path = logs_dir / "consumed-owner-replies.json"
+    if not cursor_path.is_file():
+        return set()
+    try:
+        payload = json.loads(cursor_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return set()
+    if not isinstance(payload, dict) or not isinstance(payload.get("consumed_comment_ids"), list):
+        return set()
+    return {str(cid) for cid in payload["consumed_comment_ids"] if cid}
+
+
+def _record_consumed_owner_reply_id(logs_dir: Path, comment_id: str) -> None:
+    if not comment_id:
+        return
+    logs_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    existing = sorted(_read_consumed_owner_reply_ids(logs_dir) | {comment_id})
+    cursor_path = logs_dir / "consumed-owner-replies.json"
+    with NamedTemporaryFile(
+        "w", dir=logs_dir, prefix="consumed-replies.", suffix=".tmp", encoding="utf-8", delete=False
+    ) as tmp:
+        json.dump({"consumed_comment_ids": existing}, tmp, indent=2, sort_keys=True)
+        tmp.flush()
+        os.fsync(tmp.fileno())
+        tmp_path = Path(tmp.name)
+    os.chmod(tmp_path, 0o600)
+    tmp_path.replace(cursor_path)
 
 
 def _write_parked_state(
@@ -1179,24 +1437,37 @@ def watch_once(
             parked_at = str(parked.get("parked_at") or "")
             if not parked_at:
                 continue
+            run_logs_dir = parked_file.parent
+            consumed_ids = _read_consumed_owner_reply_ids(run_logs_dir)
             live_issue = linear.fetch_issue(issue_id)
             resume_check = evaluate_parked_issue_resume(
                 live_issue,
                 parked_at_iso=parked_at,
                 owner_label=owner_label,
                 bot_comment_id=parked.get("bot_comment_id"),
+                consumed_comment_ids=consumed_ids,
             )
             if resume_check.ready_to_resume:
-                outcome = deliver_fn(
-                    issue_id,
-                    project_selector=project_selector,
-                    reviewer_mode=reviewer_mode,
-                    owner_reply=resume_check.owner_reply_body,
-                    settings=resolved_settings,
-                    linear_client=linear,
-                    cwd=cwd,
-                    home=home,
+                resume_kwargs: dict[str, Any] = {
+                    "project_selector": project_selector,
+                    "reviewer_mode": reviewer_mode,
+                    "owner_reply": resume_check.owner_reply_body,
+                    "settings": resolved_settings,
+                    "linear_client": linear,
+                    "cwd": cwd,
+                    "home": home,
+                }
+                sig = inspect.signature(deliver_fn)
+                accepts_var_kw = any(
+                    p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
                 )
+                if accepts_var_kw or "owner_reply_id" in sig.parameters:
+                    resume_kwargs["owner_reply_id"] = resume_check.owner_reply_id
+                elif resume_check.owner_reply_id:
+                    _record_consumed_owner_reply_id(run_logs_dir, resume_check.owner_reply_id)
+                if accepts_var_kw or "owner_label" in sig.parameters:
+                    resume_kwargs["owner_label"] = owner_label
+                outcome = deliver_fn(issue_id, **resume_kwargs)
                 return {
                     "action": "resumed_parked",
                     "issue_id": issue_id,

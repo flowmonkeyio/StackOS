@@ -1247,22 +1247,25 @@ stackos headless watch --interval 60 --project mybrickstack
 ```
 
 - `stackos headless preflight [--project <id|slug>] [--offline] [--json]`
-  validates canonical `repos.yaml` binding, repo-pinned preset versions
-  (`PRESET_OK`, `REPO_PIN_BEHIND_LATEST`, `PRESET_ACTIVATION_PENDING`,
-  `PRESET_VERSION_DEPRECATED`, `PRESET_VERSION_MISSING`), clean git base,
-  active slice lease health (reaping stale/dead PIDs to `interrupted` while
-  preserving worktree receipts), `LINEAR_API_KEY`, and `gh auth status`.
+  validates canonical `repos.yaml` binding, repo-pinned preset versions and
+  SHA-256 digests (`PRESET_OK`, `REPO_PIN_BEHIND_LATEST`,
+  `PRESET_ACTIVATION_PENDING`, `PRESET_VERSION_DEPRECATED`,
+  `PRESET_VERSION_MISSING`, `PRESET_DIGEST_MISMATCH`), clean git base,
+  fail-closed slice lease health (reaping stale/dead PIDs to `interrupted`
+  once child process groups retire while preserving worktree receipts),
+  `LINEAR_API_KEY`, and `gh auth status`.
 - `stackos headless deliver <ISSUE_ID> [--project <id|slug>] [--reviewer-mode single|triad] [--max-files N] [--gate-cmd "..."] [--allow-glob "..."] [--dry-run] [--json]`
-  creates or resumes an isolated `.worktrees/<ISSUE_ID>` worktree, acquires and
-  heartbeats the single-active-slice lease, injects a pre-computed Hoplon
-  context pack, enforces the deterministic proof gate and write-scope diff jail
-  (blocking unauthorized `.codex/agents/*` or out-of-glob edits), runs the
-  structured-output fallback + arbiter review gate, and opens/updates a
+  acquires and heartbeats the single-active-slice lease before creating or
+  resuming `.worktrees/<ISSUE_ID>`, injects a pre-computed Hoplon context pack,
+  enforces the deterministic proof gate and write-scope diff jail
+  (unconditionally denying `.codex/agents/*`, gitignored leaks, or protected
+  control-file drift), runs the structured-output fallback + arbiter review
+  gate, verifies the approved Git tree SHA on commit, and opens/updates a
   `--draft` pull request or posts a `needs-owner` Decision Card to Linear.
 - `stackos headless watch [--interval 60] [--project <id|slug>] [--queue-label stackos] [--queue-state Todo] [--owner-label needs-owner] [--reviewer-mode single|triad] [--once] [--json]`
   polls Linear via `LINEAR_API_KEY` for ready queue issues without
-  `needs-owner` and automatically resumes parked worktrees after an owner
-  replies and clears `needs-owner`.
+  `needs-owner` and resumes parked worktrees once an authorized owner replies
+  (recording a durable consumption cursor) and clears `needs-owner`.
 
 ## Presets, extensions and readiness
 

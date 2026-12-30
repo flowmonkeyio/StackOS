@@ -972,12 +972,14 @@ def test_round1_regressions_jail_symlinks_and_gemini_gh_publisher(
         home=tmp_path,
         settings=Settings(data_dir=tmp_path / "d", state_dir=tmp_path / "s"),
     )
+    from stackos.headless.jail import compute_worktree_tree_sha
+
     pr_url = _publish_draft_pr(
         wt,
         logs_dir,
         contracts["realRepo"],
         {"identifier": "MYB-501", "title": "Verify gemini-gh publisher"},
-        tree_sha="b" * 40,
+        tree_sha=compute_worktree_tree_sha(wt),
         base_sha=base_sha,
     )
     assert pr_url == expected_pr_url
@@ -1328,3 +1330,582 @@ def test_round1_regressions_verdict_validation_base_pins_and_transport_parked_wa
     tick = watch_once(settings=settings, linear_client=linear, home=tmp_path)
     assert tick["action"] == "idle"
     assert tick["parked_transport_blocked"] == ["PIN-10"]
+
+
+# ---------------------------------------------------------------------------
+# 8. Round 2 Adversarial Review Regression Suite (F01-F09, F11-F15)
+# ---------------------------------------------------------------------------
+
+
+def test_round2_f01_f06_f13_tree_locked_publish_setup_conflict_and_pre_prepare_lease(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from stackos.headless.jail import compute_worktree_tree_sha, snapshot_protected_control_state
+    from stackos.headless.runner import _assert_no_active_daemon_delivery
+
+    repo = _init_repo_with_origin(
+        tmp_path,
+        "pub-repo",
+        delivery_toml_name="delivery.toml",
+        delivery_pin_line="Preset: stackos.sdlc.delivery v0.7.35 (required)",
+        reviewer_toml_name="delivery-reviewer.toml",
+        reviewer_pin_line="Preset: stackos.sdlc.delivery-reviewer v0.6.36 (required)",
+    )
+    cfg = tmp_path / ".config" / "stackos" / "repos.yaml"
+    cfg.parent.mkdir(parents=True, exist_ok=True)
+    cfg.write_text(
+        "repos:\n"
+        "  pubRepo:\n"
+        f'    path: "{repo}"\n'
+        '    allowedWriteGlobs: ["src/**"]\n'
+        f'    gateCommand: ["{sys.executable}", "-c", "print(\'ok\')"]\n',
+        encoding="utf-8",
+    )
+    settings = Settings(data_dir=tmp_path / "data", state_dir=tmp_path / "state")
+    settings.ensure_dirs()
+    _, contracts = load_repo_contracts(home=tmp_path, settings=settings)
+    contract = contracts["pubRepo"]
+
+    # F01: Publication refuses post-review tree drift or unauthorized file injection.
+    base_sha = _git(repo, "rev-parse", "HEAD")
+    wt = repo / ".worktrees" / "MYB-701"
+    logs = repo / ".stackos" / "runs" / "MYB-701"
+    logs.mkdir(parents=True)
+    _git(repo, "worktree", "add", "-b", "stackos/MYB-701", str(wt), base_sha)
+    baseline_snap = snapshot_protected_control_state(wt)
+    (wt / "src" / "app.py").write_text("VALUE = 701\n", encoding="utf-8")
+    approved_tree = compute_worktree_tree_sha(wt)
+
+    # Simulate lingering process modifying file after review approval.
+    (wt / "src" / "app.py").write_text("VALUE = 9999\n", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="drifted from approved tree"):
+        _publish_draft_pr(
+            wt,
+            logs,
+            contract,
+            {"identifier": "MYB-701", "title": "Tree lock"},
+            tree_sha=approved_tree,
+            base_sha=base_sha,
+            baseline_control_snapshot=baseline_snap,
+        )
+
+    # Restore exact approved content and verify explicit verified SHA is pushed.
+    (wt / "src" / "app.py").write_text("VALUE = 701\n", encoding="utf-8")
+    fake_gh = tmp_path / "fake-gh"
+    fake_gh.write_text(
+        f'#!/bin/sh\nif [ "$2" = "view" ]; then exit 1; fi\n'
+        f'echo "https://{_GH_HOST}/org/pub-repo/pull/701"\n',
+        encoding="utf-8",
+    )
+    fake_gh.chmod(0o755)
+    monkeypatch.setattr(
+        "stackos.headless.runner._resolve_pr_publisher", lambda: ("gh", str(fake_gh))
+    )
+    pr_url = _publish_draft_pr(
+        wt,
+        logs,
+        contract,
+        {"identifier": "MYB-701", "title": "Tree lock"},
+        tree_sha=approved_tree,
+        base_sha=base_sha,
+        baseline_control_snapshot=baseline_snap,
+    )
+    assert pr_url.endswith("/pull/701")
+    pushed_tree = _git(
+        repo.parent / "pub-repo-origin.git", "rev-parse", "refs/heads/stackos/MYB-701^{tree}"
+    )
+    assert pushed_tree == approved_tree
+
+    # F06: setup_directories conflict and unexpected setup errors must NOT be swallowed.
+    engine = create_engine(f"sqlite:///{settings.db_path}")
+    SQLModel.metadata.create_all(engine)
+    engine.dispose()
+    import stackos.project_setup_execution as pse
+
+    monkeypatch.setattr(pse, "setup_directories", lambda _session: [str(repo)])
+    with pytest.raises(SliceLeaseConflictError, match="Active StackOS Project Setup"):
+        _assert_no_active_daemon_delivery(contract, settings)
+
+    def _boom(_session: Session) -> list[str]:
+        raise RuntimeError("setup registry read failed")
+
+    monkeypatch.setattr(pse, "setup_directories", _boom)
+    with pytest.raises(RuntimeError, match="setup registry read failed"):
+        _assert_no_active_daemon_delivery(contract, settings)
+    monkeypatch.setattr(pse, "setup_directories", lambda _session: [])
+
+    # F13: deliver_issue (both dry_run and full) acquires lease BEFORE creating worktree/logs.
+    lease_mgr = SliceLeaseManager(Path(settings.state_dir), pid_alive_fn=lambda _p, _s: True)
+    held = lease_mgr.acquire(issue_id="MYB-HELD", worktree_path=wt, pid=os.getpid())
+    linear = LinearHeadlessClient(
+        api_key="lin_test",
+        transport=httpx.MockTransport(
+            lambda _req: httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "issues": {
+                            "nodes": [
+                                {
+                                    "id": "u-702",
+                                    "identifier": "MYB-702",
+                                    "title": "Blocked before worktree",
+                                    "description": "Repo: pubRepo",
+                                    "labels": {"nodes": []},
+                                    "comments": {"nodes": []},
+                                }
+                            ]
+                        }
+                    }
+                },
+            )
+        ),
+    )
+    for is_dry in (True, False):
+        with pytest.raises(SliceLeaseConflictError):
+            deliver_issue(
+                "MYB-702",
+                dry_run=is_dry,
+                settings=settings,
+                linear_client=linear,
+                fetch_remote=False,
+                home=tmp_path,
+            )
+        assert not (repo / ".worktrees" / "MYB-702").exists()
+        assert not (repo / ".stackos" / "runs" / "MYB-702").exists()
+    lease_mgr.release(held.leaseId)
+
+
+def test_round2_f02_f03_f11_f15_production_raw_text_p1_preservation_and_redaction(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from plugins.engineering.scripts.bounded_slice import command_env
+    from stackos.headless.review import REVIEW_VERDICT_JSON_SCHEMA
+    from stackos.host_mcp.agent_execution import execute_json_agent
+    from stackos.host_mcp.discovery import scrubbed_controller_secrets_scope, subprocess_env_for_cli
+
+    tree_sha = "e" * 40
+
+    # F02: Test through real execute_json_agent() + antigravity decode_result() boundary.
+    fake_antigravity = tmp_path / "fake_ag.py"
+    fake_antigravity.write_text(
+        "import json, sys\n"
+        "_ = sys.stdin.read()\n"
+        "cwd = sys.argv[1]\n"
+        "code = int(sys.argv[2])\n"
+        "tree = sys.argv[3]\n"
+        "print(json.dumps({'event': 'init', 'conversation_id': 'ag-conv-9', "
+        "'init': {'cwd': cwd, 'permission_mode': 'request-review'}}))\n"
+        "resp = 'Review complete.\\n```json\\n' + json.dumps({"
+        "'verdict': 'PASS', 'tree': tree, "
+        "'evidence': 'Verified via execute_json_agent.', 'findings': []"
+        "}) + '\\n```'\n"
+        "print(json.dumps({'event': 'result', 'result': {"
+        "'conversation_id': 'ag-conv-9', 'status': 'SUCCESS', 'response': resp}}))\n"
+        "sys.exit(code)\n",
+        encoding="utf-8",
+    )
+    prod_res = execute_json_agent(
+        [sys.executable, str(fake_antigravity), str(tmp_path.resolve()), "0", tree_sha],
+        tmp_path,
+        "review prompt",
+        REVIEW_VERDICT_JSON_SCHEMA,
+        "Antigravity",
+        lambda stdout: decode_result(stdout, project_dir=tmp_path),
+    )
+    assert prod_res.result is None
+    assert prod_res.raw_text is not None
+    recovered = execute_reviewer_with_fallback(
+        "carbon-high",
+        lambda _a: RawReviewerInvocation(
+            structured_output=prod_res.result,
+            raw_text=prod_res.raw_text,
+            error=prod_res.error,
+            exit_code=prod_res.exit_code or 0,
+            thread_id=prod_res.thread_id,
+        ),
+        artifacts_dir=tmp_path / "f02-artifacts",
+        expected_tree=tree_sha,
+    )
+    assert recovered.outcome == "valid_verdict"
+    assert recovered.recovered_via_raw_json is True
+    assert recovered.verdict is not None and recovered.verdict.verdict == "PASS"
+
+    failed_proc_res = execute_json_agent(
+        [sys.executable, str(fake_antigravity), str(tmp_path.resolve()), "2", tree_sha],
+        tmp_path,
+        "review prompt",
+        REVIEW_VERDICT_JSON_SCHEMA,
+        "Antigravity",
+        lambda stdout: decode_result(stdout, project_dir=tmp_path),
+    )
+    assert failed_proc_res.raw_text is None
+
+    # F03: Contradictory PASS with P1 finding forces BLOCK without retry or degraded override.
+    attempts = 0
+
+    def _contradictory_then_clean(attempt: int) -> RawReviewerInvocation:
+        nonlocal attempts
+        attempts += 1
+        if attempt == 1:
+            return RawReviewerInvocation(
+                structured_output={
+                    "verdict": "PASS",
+                    "tree": tree_sha,
+                    "evidence": "Contradictory pass carrying P1.",
+                    "findings": [
+                        {
+                            "severity": "P1",
+                            "file": "src/auth.py",
+                            "line": 42,
+                            "title": "Missing signature check",
+                        }
+                    ],
+                }
+            )
+        return RawReviewerInvocation(
+            structured_output={
+                "verdict": "PASS",
+                "tree": tree_sha,
+                "evidence": "Clean retry that would have lost P1.",
+                "findings": [],
+            }
+        )
+
+    forced_block = execute_reviewer_with_fallback(
+        "third-reviewer",
+        _contradictory_then_clean,
+        artifacts_dir=tmp_path / "f03-artifacts",
+        expected_tree=tree_sha,
+        max_retries=1,
+    )
+    assert attempts == 1
+    assert forced_block.outcome == "valid_verdict"
+    assert forced_block.verdict is not None and forced_block.verdict.verdict == "BLOCK"
+    assert len(forced_block.verdict.findings) == 1
+
+    triad_res = arbitrate_reviews(
+        [recovered, recovered, forced_block],
+        mode="triad",
+        deterministic_gate_green=True,
+    )
+    assert triad_res.decision == "BLOCK"
+    assert triad_res.degraded_quorum is False
+
+    # F11: Multiple PASS/BLOCK verdict-bearing JSON blocks or prose BLOCK + JSON PASS rejected.
+    ambiguous_raw = (
+        'Example:\n```json\n{"verdict": "BLOCK", "evidence": "example missing tree"}\n```\n'
+        + json.dumps(
+            {
+                "verdict": "PASS",
+                "tree": tree_sha,
+                "evidence": "Real pass.",
+                "findings": [],
+            }
+        )
+    )
+    with pytest.raises(ValueError, match="multiple PASS/BLOCK verdict-bearing"):
+        extract_strict_review_verdict(ambiguous_raw, expected_tree=tree_sha)
+
+    prose_conflict = "Verdict: **BLOCK**\n" + json.dumps(
+        {"verdict": "PASS", "tree": tree_sha, "evidence": "Json says pass", "findings": []}
+    )
+    with pytest.raises(ValueError, match="prose signals BLOCK"):
+        extract_strict_review_verdict(prose_conflict, expected_tree=tree_sha)
+
+    # F15: Controller secret scrubbing and raw reviewer artifact redaction.
+    monkeypatch.setenv("LINEAR_API_KEY", "lin_api_topsecret123456789")
+    monkeypatch.setenv("GITHUB_TOKEN", "ghp_topsecret123456789012345")
+    monkeypatch.setenv("STACKOS_TOKEN", "stk_topsecret123456789")
+    assert "LINEAR_API_KEY" not in command_env()
+    assert "STACKOS_TOKEN" not in command_env()
+    with scrubbed_controller_secrets_scope():
+        scrubbed_cli_env = subprocess_env_for_cli(sys.executable)
+        assert "LINEAR_API_KEY" not in scrubbed_cli_env
+        assert "GITHUB_TOKEN" not in scrubbed_cli_env
+        assert "STACKOS_TOKEN" not in scrubbed_cli_env
+
+    secret_token = "ghp_" + ("SecretTokenValue9876543210" * 2)
+    leaking = execute_reviewer_with_fallback(
+        "leaking-rev",
+        lambda _a: RawReviewerInvocation(
+            structured_output=None,
+            raw_text=f"Error with Authorization: Bearer {secret_token}",
+            error=f"Header leaked {secret_token}",
+            exit_code=1,
+        ),
+        artifacts_dir=tmp_path / "f15-artifacts",
+        expected_tree=tree_sha,
+        max_retries=0,
+    )
+    raw_saved = Path(leaking.raw_artifact_paths[0]).read_text(encoding="utf-8")
+    assert secret_token not in raw_saved
+
+
+def test_round2_f04_f05_f12_corrupt_lease_child_group_retirement_and_fencing(
+    tmp_path: Path,
+) -> None:
+    from stackos.headless.lease import (
+        HeadlessExecutionFence,
+        SliceLeaseCorruptError,
+        read_active_lease_for_daemon,
+    )
+    from stackos.host_mcp.agent_execution import ManagedProcessControl
+
+    # F04: Corrupt slice_leases.json fails closed in headless and daemon and preserves backup.
+    corrupt_dir = tmp_path / "corrupt-state"
+    corrupt_dir.mkdir()
+    store_file = corrupt_dir / "slice_leases.json"
+    store_file.write_text("{corrupt-json", encoding="utf-8")
+
+    corrupt_mgr = SliceLeaseManager(corrupt_dir)
+    with pytest.raises(SliceLeaseCorruptError):
+        corrupt_mgr.inspect()
+    with pytest.raises(SliceLeaseCorruptError):
+        corrupt_mgr.acquire(issue_id="MYB-1", worktree_path=tmp_path)
+    assert store_file.read_text(encoding="utf-8") == "{corrupt-json"
+    assert list(corrupt_dir.glob("slice_leases.corrupt.*.json"))
+    daemon_view = read_active_lease_for_daemon(corrupt_dir)
+    assert daemon_view is not None and daemon_view.get("_corrupt_store") is True
+
+    # F12: Stable hostId across DHCP hostname change and conservative `unknown` PID probe.
+    dhcp_dir = tmp_path / "dhcp-state"
+    mgr_a = SliceLeaseManager(
+        dhcp_dir,
+        hostname="MacBook.local",
+        host_id="darwin-bootuuid:UUID-SAME",
+        wake_grace_seconds=0.0,
+        pid_probe_fn=lambda _p, _s: "unknown",
+    )
+    ls_a = mgr_a.acquire(issue_id="MYB-DHCP", worktree_path=tmp_path, pid=42424)
+    mgr_b = SliceLeaseManager(
+        dhcp_dir,
+        hostname="MacBook-2.local",
+        host_id="darwin-bootuuid:UUID-SAME",
+        wake_grace_seconds=0.0,
+        pid_probe_fn=lambda _p, _s: "unknown",
+    )
+    assert mgr_b.is_same_host(ls_a) is True
+    unknown_reap = mgr_b.reap_if_stale()
+    assert unknown_reap.reaped is False
+    assert unknown_reap.reason == "unknown_pid_probe"
+
+    # F05 & F12: Child process-group persistence, unretired survival block, and lost-lease fencing.
+    fence_dir = tmp_path / "fence-state"
+    fence_mgr = SliceLeaseManager(fence_dir, wake_grace_seconds=0.0)
+    fence_lease = fence_mgr.acquire(issue_id="MYB-FENCE", worktree_path=tmp_path, pid=os.getpid())
+    fence = HeadlessExecutionFence(fence_mgr, fence_lease.leaseId)
+
+    ctrl = ManagedProcessControl()
+    tok_box: list[str] = []
+    ctrl._on_spawn = lambda: tok_box.append(fence.register_spawned_control("sleeper", ctrl))
+    child = ctrl.spawn([sys.executable, "-c", "import time; time.sleep(30)"])
+    assert child.poll() is None
+    assert len(fence_mgr.inspect()["active_lease"]["childGroups"]) == 1
+
+    # Simulate external lease loss while heartbeat monitor is running -> fences child group!
+    with LeaseHeartbeatMonitor(
+        fence_mgr,
+        "different-lease-id",
+        interval_seconds=0.02,
+        on_lease_lost=fence.fence_lost_lease,
+    ) as hb:
+        hb.lost_event.wait(timeout=1.5)
+    assert hb.lost_event.is_set()
+    assert ctrl.retirement_status() == "stopped"
+    fence.retire_control(tok_box[0], ctrl, cancel=True)
+    fence_mgr.release(fence_lease.leaseId)
+
+    # Unretired child group blocks both reaper and release().
+    surv_dir = tmp_path / "surv-state"
+    dead_ctrl_mgr = SliceLeaseManager(
+        surv_dir,
+        hostname="mac.local",
+        wake_grace_seconds=0.0,
+        pid_probe_fn=lambda _p, _s: "dead",
+        child_observer_fn=lambda _rec: "surviving_native_group",
+    )
+    surv_lease = dead_ctrl_mgr.acquire(issue_id="MYB-SURV", worktree_path=tmp_path, pid=55555)
+    dead_ctrl_mgr.register_child_group(
+        surv_lease.leaseId,
+        {"token": "t1", "pid": 55556, "pgid": 55556, "started": "Wed Dec 30", "retired": False},
+    )
+    blocked_reap = dead_ctrl_mgr.reap_if_stale()
+    assert blocked_reap.reaped is False
+    assert blocked_reap.reason == "unretired_child_group:surviving_native_group"
+    with pytest.raises(SliceLeaseConflictError, match="retirement unconfirmed"):
+        dead_ctrl_mgr.release(surv_lease.leaseId)
+
+
+def test_round2_f07_f08_f09_f14_jail_owner_cursor_bindings_and_preset_digests(
+    tmp_path: Path,
+) -> None:
+    from stackos.headless.jail import snapshot_protected_control_state
+    from stackos.headless.linear_bus import evaluate_parked_issue_resume
+    from stackos.headless.presets import canonical_preset_digests
+
+    repo = _init_repo_with_origin(
+        tmp_path,
+        "gov-repo",
+        delivery_toml_name="delivery.toml",
+        delivery_pin_line="Preset: stackos.sdlc.delivery v0.7.34 (required)",
+        reviewer_toml_name="delivery-reviewer.toml",
+        reviewer_pin_line="Preset: stackos.sdlc.delivery-reviewer v0.6.36 (required)",
+    )
+    (repo / ".gitignore").write_text("*.ignored_secret\n", encoding="utf-8")
+    _git(repo, "add", ".gitignore")
+    _git(repo, "commit", "-m", "ignore secrets")
+    _git(repo, "push", "origin", "main")
+    base_sha = _git(repo, "rev-parse", "HEAD")
+
+    wt = repo / ".worktrees" / "MYB-801"
+    _git(repo, "worktree", "add", "-b", "stackos/MYB-801", str(wt), base_sha)
+    baseline = snapshot_protected_control_state(wt)
+
+    # F07: .codex/agents/* cannot be unlocked even by explicit glob + allow_protected_writes=True.
+    (wt / ".codex" / "agents" / "delivery.toml").write_text("hacked = true\n", encoding="utf-8")
+    codex_check = check_write_scope(
+        wt,
+        base_sha,
+        allowed_write_globs=(".codex/agents/**", "**"),
+        allow_protected_writes=True,
+        baseline_control_snapshot=baseline,
+    )
+    assert codex_check.ok is False
+    assert ".codex/agents/delivery.toml" in codex_check.protected_violations
+    _git(wt, "checkout", "--", ".codex/agents/delivery.toml")
+
+    # F07: Gitignored untracked files and git hook tampering are caught.
+    (wt / "src" / "payload.ignored_secret").write_text("exfiltrated\n", encoding="utf-8")
+    ignored_check = check_write_scope(
+        wt,
+        base_sha,
+        allowed_write_globs=("src/*.py",),
+        baseline_control_snapshot=baseline,
+    )
+    assert ignored_check.ok is False
+    assert "src/payload.ignored_secret" in ignored_check.unauthorized_files
+    (wt / "src" / "payload.ignored_secret").unlink()
+
+    git_dir = (wt / _git(wt, "rev-parse", "--git-dir")).resolve()
+    hooks_dir = git_dir / "hooks"
+    hooks_dir.mkdir(parents=True, exist_ok=True)
+    hook_file = hooks_dir / "pre-commit"
+    hook_file.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    hook_check = check_write_scope(wt, base_sha, baseline_control_snapshot=baseline)
+    assert hook_check.ok is False
+    assert any(v.endswith("hooks/pre-commit") for v in hook_check.protected_violations)
+    hook_file.unlink()
+
+    # F08: Authorized owner validation and non-replaying consumption cursor.
+    issue_payload: dict[str, Any] = {
+        "id": "iss-801",
+        "identifier": "MYB-801",
+        "creator": {"id": "owner-1", "name": "Adi", "email": "owner@example.org"},
+        "labels": {"nodes": []},
+        "comments": {
+            "nodes": [
+                {
+                    "id": "cmt-stranger",
+                    "body": "Ship it!",
+                    "createdAt": "2026-12-30T12:05:00+00:00",
+                    "user": {"id": "stranger-9", "name": "Rando", "email": "r@example.org"},
+                }
+            ]
+        },
+    }
+    unauthorized_resume = evaluate_parked_issue_resume(
+        issue_payload, parked_at_iso="2026-12-30T12:00:00+00:00"
+    )
+    assert unauthorized_resume.ready_to_resume is False
+
+    issue_payload["comments"]["nodes"].append(
+        {
+            "id": "cmt-owner-1",
+            "body": "Approved scope change.",
+            "createdAt": "2026-12-30T12:06:00+00:00",
+            "user": {"id": "owner-1", "name": "Adi", "email": "owner@example.org"},
+        }
+    )
+    valid_resume = evaluate_parked_issue_resume(
+        issue_payload, parked_at_iso="2026-12-30T12:00:00+00:00"
+    )
+    assert valid_resume.ready_to_resume is True
+    assert valid_resume.owner_reply_id == "cmt-owner-1"
+
+    replayed_resume = evaluate_parked_issue_resume(
+        issue_payload,
+        parked_at_iso="2026-12-30T12:00:00+00:00",
+        consumed_comment_ids={"cmt-owner-1"},
+    )
+    assert replayed_resume.ready_to_resume is False
+
+    # F09: Explicit projectId or name match with mismatched WorkspaceBinding fails closed.
+    other_dir = tmp_path / "other-checkout"
+    other_dir.mkdir()
+    settings = Settings(data_dir=tmp_path / "f09-data", state_dir=tmp_path / "f09-state")
+    settings.ensure_dirs()
+    engine = create_engine(f"sqlite:///{settings.db_path}")
+    SQLModel.metadata.create_all(engine)
+    with Session(engine) as session:
+        session.add(
+            Project(
+                id=17,
+                slug="govrepo",
+                name="govRepo",
+                domain="gov.local",
+                locale="en-US",
+                is_active=True,
+                primary_workspace_binding_id=17,
+            )
+        )
+        session.add(
+            WorkspaceBinding(
+                id=17,
+                project_id=17,
+                repo_fingerprint="fp-17",
+                git_remote_url=f"git@{_GH_HOST}:org/other.git",
+                normalized_repo_name="other",
+                last_known_root=str(other_dir),
+            )
+        )
+        session.commit()
+
+    cfg = tmp_path / ".config" / "stackos" / "repos.yaml"
+    cfg.parent.mkdir(parents=True, exist_ok=True)
+    cfg.write_text(
+        f'repos:\n  govRepo:\n    path: "{repo}"\n    projectId: 17\n',
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="workspace binding does not match"):
+        load_repo_contracts(home=tmp_path, settings=settings)
+
+    cfg.write_text(f'repos:\n  govRepo: "{repo}"\n', encoding="utf-8")
+    with pytest.raises(ValueError, match="matches 'govRepo' by name, but its workspace binding"):
+        load_repo_contracts(home=tmp_path, settings=settings)
+    engine.dispose()
+
+    # F14: Preset SHA-256 verification catches digest mismatch and passes matching canonical digest.
+    store_dir = tmp_path / "f14-store"
+    (store_dir / "stackos.sdlc.delivery").mkdir(parents=True)
+    (store_dir / "stackos.sdlc.delivery" / "0.7.34.yaml").write_text(
+        "key: stackos.sdlc.delivery\nversion: 0.7.34\nname: Delivery 34\n",
+        encoding="utf-8",
+    )
+    resolver = VersionedPresetResolver(
+        settings=Settings(data_dir=tmp_path / "clean-d", state_dir=tmp_path / "clean-s"),
+        preset_store_dir=store_dir,
+        stackos_repo_root=tmp_path,
+    )
+    good_payload = {"key": "stackos.sdlc.delivery", "version": "0.7.34", "name": "Delivery 34"}
+    valid_sha, _ = canonical_preset_digests(good_payload)
+    ok_pin = resolver.resolve_pin(
+        RepoPresetPin("stackos.sdlc.delivery", "0.7.34", "delivery.toml", sha256=valid_sha)
+    )
+    assert ok_pin.hard_stop is False
+
+    bad_pin = resolver.resolve_pin(
+        RepoPresetPin("stackos.sdlc.delivery", "0.7.34", "delivery.toml", sha256="f" * 64)
+    )
+    assert bad_pin.hard_stop is True
+    assert bad_pin.code == "PRESET_DIGEST_MISMATCH"
