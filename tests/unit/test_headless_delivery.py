@@ -6,6 +6,8 @@ import json
 import os
 import subprocess
 import sys
+import threading
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -2045,10 +2047,15 @@ def test_round2_f07_f08_f09_f14_jail_owner_cursor_bindings_and_preset_digests(
     assert bad_pin.code == "PRESET_DIGEST_MISMATCH"
 
 
-def test_round3_watch_once_pre_dispatch_claim_and_scoped_project_preflight(
+def test_round3_f08_lease_bound_cursor_contender_race_and_scoped_preflight(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from stackos.headless.runner import DeliverOutcome, _read_owner_reply_cursor, run_preflight
+    from stackos.headless.linear_bus import LinearBusError
+    from stackos.headless.runner import (
+        _read_consumed_owner_reply_ids,
+        _read_owner_reply_cursor,
+        run_preflight,
+    )
 
     repo = _init_repo_with_origin(
         tmp_path,
@@ -2065,14 +2072,18 @@ def test_round3_watch_once_pre_dispatch_claim_and_scoped_project_preflight(
         cfg = tmp_path / ".config" / "stackos" / "repos.yaml"
         cfg.parent.mkdir(parents=True, exist_ok=True)
         cfg.write_text(
-            f'repos:\n  scopedRepo: "{repo}"\n  unconnectedSibling: "{unconnected_dir}"\n',
+            "repos:\n"
+            "  scopedRepo:\n"
+            f'    path: "{repo}"\n'
+            f'    gateCommand: ["{sys.executable}", "-c", "print(\'ok\')"]\n'
+            f'  unconnectedSibling: "{unconnected_dir}"\n',
             encoding="utf-8",
         )
         settings = Settings(data_dir=tmp_path / "r3-data", state_dir=tmp_path / "r3-state")
         settings.ensure_dirs()
         monkeypatch.setenv("LINEAR_API_KEY", "lin_offline_probe")
 
-        # P2 #7: preflight --project scopedRepo succeeds without probing unconnectedSibling/.git.
+        # Scoped preflight --project scopedRepo succeeds without probing unconnectedSibling/.git.
         report = run_preflight(
             project_selector="scopedRepo",
             settings=settings,
@@ -2082,94 +2093,421 @@ def test_round3_watch_once_pre_dispatch_claim_and_scoped_project_preflight(
         assert report.ok is True
         assert [r["name"] for r in report.repositories] == ["scopedRepo"]
 
-        # P0 #1: watch_once persists claim BEFORE invoking deliver_fn and does not double-trigger
-        # on consecutive polls when deliver_fn raises or re-parks as review_transport_blocked.
-        logs_dir = repo / ".stackos" / "runs" / "MYB-901"
-        logs_dir.mkdir(parents=True)
-        (logs_dir / "parked.json").write_text(
+        state_catalog = [
+            {"id": "st-todo", "name": "Todo", "type": "unstarted"},
+            {"id": "st-prog", "name": "In Progress", "type": "started"},
+            {"id": "st-rev", "name": "In Review", "type": "started"},
+        ]
+        label_catalog = [
+            {"id": "lbl-q", "name": "stackos"},
+            {"id": "lbl-owner", "name": "needs-owner"},
+        ]
+
+        def _make_linear_for_issue(
+            issue_doc: dict[str, Any],
+            *,
+            on_fetch_issue: Callable[[int], None] | None = None,
+        ) -> LinearHeadlessClient:
+            fetch_count = 0
+
+            def _handler(req: httpx.Request) -> httpx.Response:
+                nonlocal fetch_count
+                body = json.loads(req.content.decode("utf-8"))
+                q = body["query"]
+                v = body.get("variables") or {}
+                if "query StackOSHeadlessIssue(" in q:
+                    fetch_count += 1
+                    if on_fetch_issue is not None:
+                        on_fetch_issue(fetch_count)
+                    return httpx.Response(200, json={"data": {"issues": {"nodes": [issue_doc]}}})
+                if "StackOSHeadlessTeamMeta" in q:
+                    return httpx.Response(
+                        200,
+                        json={
+                            "data": {
+                                "team": {
+                                    "id": "team-myb",
+                                    "key": "MYB",
+                                    "name": "MYB",
+                                    "states": {"nodes": state_catalog},
+                                    "labels": {"nodes": label_catalog},
+                                },
+                                "issueLabels": {"nodes": label_catalog},
+                            }
+                        },
+                    )
+                if "StackOSHeadlessIssueUpdate" in q:
+                    inp = v["input"]
+                    if "stateId" in inp:
+                        issue_doc["state"] = next(
+                            s for s in state_catalog if s["id"] == inp["stateId"]
+                        )
+                    return httpx.Response(
+                        200,
+                        json={"data": {"issueUpdate": {"success": True, "issue": issue_doc}}},
+                    )
+                if "StackOSHeadlessCommentCreate" in q:
+                    cid = f"cmt-post-{len(issue_doc['comments']['nodes']) + 1}"
+                    now_str = datetime.now(tz=UTC).isoformat()
+                    return httpx.Response(
+                        200,
+                        json={
+                            "data": {
+                                "commentCreate": {
+                                    "success": True,
+                                    "comment": {"id": cid, "createdAt": now_str},
+                                }
+                            }
+                        },
+                    )
+                if "StackOSHeadlessQueue" in q:
+                    return httpx.Response(200, json={"data": {"issues": {"nodes": []}}})
+                raise AssertionError(f"Unexpected GraphQL query: {q}")
+
+            return LinearHeadlessClient(
+                api_key="lin_test",
+                transport=httpx.MockTransport(_handler),
+            )
+
+        # -------------------------------------------------------------------
+        # Test A: Concurrent contender race (Process A holds SliceLease +
+        # claims cmt-reply-1 under lease_A; Process B watch_once hits
+        # SliceLeaseConflictError -> does NOT burn cmt-reply-1 or clobber
+        # lease_A's active_claim, and Process A completes cleanly).
+        # -------------------------------------------------------------------
+        logs_a = repo / ".stackos" / "runs" / "MYB-910"
+        logs_a.mkdir(parents=True)
+        (logs_a / "parked.json").write_text(
             json.dumps(
                 {
-                    "issue_id": "MYB-901",
+                    "issue_id": "MYB-910",
                     "status": "needs_owner",
                     "parked_at": "2026-12-30T12:00:00+00:00",
-                    "bot_comment_id": "cmt-bot-1",
+                    "bot_comment_id": "cmt-bot-a",
                     "reason": "Blocked",
                 }
             ),
             encoding="utf-8",
         )
-        issue_doc: dict[str, Any] = {
-            "id": "u-901",
-            "identifier": "MYB-901",
-            "title": "Pre-dispatch claim",
+        issue_a: dict[str, Any] = {
+            "id": "u-910",
+            "identifier": "MYB-910",
+            "title": "Concurrent contender safety",
             "description": "Repo: scopedRepo",
             "creator": {"id": "owner-1", "name": "Adi", "email": "adi@example.org"},
-            "state": {"id": "st-1", "name": "In Progress", "type": "started"},
-            "labels": {"nodes": []},
+            "state": {"id": "st-todo", "name": "Todo", "type": "unstarted"},
+            "team": {"id": "team-myb", "key": "MYB", "name": "MYB"},
+            "labels": {"nodes": [{"id": "lbl-q", "name": "stackos"}]},
             "comments": {
                 "nodes": [
                     {
                         "id": "cmt-reply-1",
-                        "body": "Go ahead.",
+                        "body": "Ship MYB-910.",
                         "createdAt": "2026-12-30T12:05:00+00:00",
                         "user": {"id": "owner-1", "name": "Adi", "email": "adi@example.org"},
                     }
                 ]
             },
         }
-        linear = LinearHeadlessClient(
-            api_key="lin_test",
-            transport=httpx.MockTransport(
-                lambda req: httpx.Response(
-                    200,
-                    json={
-                        "data": {
-                            "issues": {
-                                "nodes": (
-                                    []
-                                    if "StackOSHeadlessQueue" in req.content.decode("utf-8")
-                                    else [issue_doc]
-                                )
-                            }
-                        }
-                    },
-                )
-            ),
-        )
+        linear_a = _make_linear_for_issue(issue_a)
 
-        observed_in_progress: list[bool] = []
-        calls = 0
+        b_passed_initial_inspect = threading.Event()
+        a_claimed_under_lease = threading.Event()
+        b_finished_conflict = threading.Event()
 
-        def _failing_deliver(issue_id: str, **_kw: Any) -> DeliverOutcome:
-            nonlocal calls
-            calls += 1
-            cur = _read_owner_reply_cursor(logs_dir)
-            observed_in_progress.append(
-                isinstance(cur["active_claim"], dict)
-                and cur["active_claim"].get("comment_id") == "cmt-reply-1"
+        def _on_b_fetch(n: int) -> None:
+            if n == 1:
+                # B passed watch_once's initial idle lease check; let A acquire lease_A & claim!
+                b_passed_initial_inspect.set()
+                assert a_claimed_under_lease.wait(timeout=10.0)
+
+        linear_b = _make_linear_for_issue(issue_a, on_fetch_issue=_on_b_fetch)
+        lease_a_box: list[str] = []
+
+        def _builder_a(_c: Any, wt: Path, _prompt: dict[str, Any]) -> dict[str, Any]:
+            active = SliceLeaseManager(Path(settings.state_dir)).inspect()["active_lease"]
+            assert isinstance(active, dict)
+            lease_a_box.append(str(active["leaseId"]))
+            cur = _read_owner_reply_cursor(logs_a)
+            assert isinstance(cur["active_claim"], dict)
+            assert cur["active_claim"]["lease_id"] == active["leaseId"]
+            assert "cmt-reply-1" not in cur["consumed_comment_ids"]
+            a_claimed_under_lease.set()
+            # Wait for concurrent contender B to hit SliceLeaseConflictError while A holds lease_A.
+            assert b_finished_conflict.wait(timeout=10.0)
+            # Run a real cross-process contender (separate OS PID) hitting SliceLeaseConflictError.
+            data_str = str(settings.data_dir)
+            state_str = str(settings.state_dir)
+            home_str = str(tmp_path)
+            sub_script = (
+                "import httpx, json\n"
+                "from pathlib import Path\n"
+                "from stackos.config import Settings\n"
+                "from stackos.headless.lease import SliceLeaseConflictError\n"
+                "from stackos.headless.linear_bus import LinearHeadlessClient\n"
+                "from stackos.headless.runner import deliver_issue, watch_once\n"
+                f"issue_doc = json.loads({json.dumps(issue_a)!r})\n"
+                "def _h(req):\n"
+                "    q = json.loads(req.content.decode())['query']\n"
+                "    nodes = [] if 'StackOSHeadlessQueue' in q else [issue_doc]\n"
+                "    return httpx.Response(200, json={'data': {'issues': {'nodes': nodes}}})\n"
+                "lin = LinearHeadlessClient(\n"
+                "    api_key='lin_sub', transport=httpx.MockTransport(_h)\n"
+                ")\n"
+                f"st = Settings(data_dir=Path({data_str!r}), state_dir=Path({state_str!r}))\n"
+                "try:\n"
+                "    deliver_issue(\n"
+                "        'MYB-910',\n"
+                "        project_selector='scopedRepo',\n"
+                "        owner_reply='Ship MYB-910.',\n"
+                "        owner_reply_id='cmt-reply-1',\n"
+                "        owner_author_id='owner-1',\n"
+                "        settings=st,\n"
+                "        linear_client=lin,\n"
+                "        fetch_remote=False,\n"
+                f"        home=Path({home_str!r}),\n"
+                "    )\n"
+                "except SliceLeaseConflictError:\n"
+                "    pass\n"
+                "else:\n"
+                "    raise SystemExit(2)\n"
+                "tick = watch_once(\n"
+                "    project_selector='scopedRepo',\n"
+                "    settings=st,\n"
+                "    linear_client=lin,\n"
+                f"    home=Path({home_str!r}),\n"
+                ")\n"
+                "assert tick['action'] == 'busy'\n"
             )
-            raise RuntimeError(f"boom on {issue_id}")
+            sub_proc = subprocess.run(
+                [sys.executable, "-c", sub_script],
+                cwd=Path(__file__).resolve().parents[2],
+                capture_output=True,
+                text=True,
+                timeout=15,
+                check=False,
+            )
+            assert sub_proc.returncode == 0, sub_proc.stderr
+            # Verify neither contender consumed cmt-reply-1 nor altered lease_A's active_claim!
+            cur_after_b = _read_owner_reply_cursor(logs_a)
+            assert isinstance(cur_after_b["active_claim"], dict)
+            assert cur_after_b["active_claim"]["lease_id"] == active["leaseId"]
+            assert "cmt-reply-1" not in cur_after_b["consumed_comment_ids"]
+            (wt / "src" / "app.py").write_text("VALUE = 910\n", encoding="utf-8")
+            return {"status": "ready", "summary": "Built MYB-910"}
 
-        with pytest.raises(RuntimeError, match="boom on MYB-901"):
+        def _reviewers_ok(
+            _c: Any, _wt: Path, _mode: Any, ctx: dict[str, Any]
+        ) -> list[tuple[str, Any]]:
+            return [
+                (
+                    "carbon-high",
+                    lambda _a: RawReviewerInvocation(
+                        structured_output={
+                            "verdict": "PASS",
+                            "tree": ctx["candidate_tree_sha"],
+                            "evidence": "Verified.",
+                            "findings": [],
+                        }
+                    ),
+                )
+            ]
+
+        a_outcome_box: list[Any] = []
+        a_err_box: list[BaseException] = []
+
+        def _run_process_a() -> None:
+            assert b_passed_initial_inspect.wait(timeout=10.0)
+            try:
+                out = deliver_issue(
+                    "MYB-910",
+                    project_selector="scopedRepo",
+                    owner_reply="Ship MYB-910.",
+                    owner_reply_id="cmt-reply-1",
+                    owner_author_id="owner-1",
+                    settings=settings,
+                    linear_client=linear_a,
+                    fetch_remote=False,
+                    builder_fn=_builder_a,
+                    reviewer_factory=_reviewers_ok,
+                    publish_fn=lambda *_a, **_k: f"https://{_GH_HOST}/org/scoped-repo/pull/910",
+                    home=tmp_path,
+                )
+                a_outcome_box.append(out)
+            except BaseException as exc:  # pragma: no cover
+                a_err_box.append(exc)
+                a_claimed_under_lease.set()
+
+        thread_a = threading.Thread(target=_run_process_a, daemon=True)
+        thread_a.start()
+
+        # Contender B enters watch_once when lease is initially vacant, then hits
+        # SliceLeaseConflictError inside deliver_issue after A acquires lease_A
+        # (or sees live_lease busy check before dispatch; test direct deliver_fn race too!).
+        with pytest.raises(SliceLeaseConflictError):
             watch_once(
                 project_selector="scopedRepo",
                 settings=settings,
-                linear_client=linear,
-                deliver_fn=_failing_deliver,
+                linear_client=linear_b,
+                deliver_fn=lambda issue_id, **kw: deliver_issue(issue_id, **kw, fetch_remote=False),
                 home=tmp_path,
             )
-        assert observed_in_progress == [True]
-        assert calls == 1
+        b_finished_conflict.set()
+        thread_a.join(timeout=15.0)
 
-        # Next 60s poll does NOT re-match cmt-reply-1 or double-trigger deliver_fn.
-        second_tick = watch_once(
+        assert not a_err_box, f"Process A unexpectedly failed: {a_err_box}"
+        assert len(a_outcome_box) == 1
+        assert a_outcome_box[0].status == "published_draft_pr"
+        final_cur_a = _read_owner_reply_cursor(logs_a)
+        assert final_cur_a["active_claim"] is None
+        assert "cmt-reply-1" in final_cur_a["consumed_comment_ids"]
+        assert final_cur_a["claims"]["cmt-reply-1"]["lease_id"] == lease_a_box[0]
+        assert final_cur_a["claims"]["cmt-reply-1"]["status"] == "completed"
+        assert (logs_a / "consumed-owner-replies.json.lock").is_file()
+
+        # -------------------------------------------------------------------
+        # Test B: Single-watcher pre-lease SliceLeaseConflictError (busy slice)
+        # AND transient pre-lease LinearBusError leave cmt-reply-1 unconsumed
+        # so the next watch_once tick succeeds cleanly!
+        # -------------------------------------------------------------------
+        logs_b = repo / ".stackos" / "runs" / "MYB-920"
+        logs_b.mkdir(parents=True)
+        (logs_b / "parked.json").write_text(
+            json.dumps(
+                {
+                    "issue_id": "MYB-920",
+                    "status": "needs_owner",
+                    "parked_at": "2026-12-30T12:00:00+00:00",
+                    "bot_comment_id": "cmt-bot-b",
+                    "reason": "Blocked",
+                }
+            ),
+            encoding="utf-8",
+        )
+        issue_b: dict[str, Any] = {
+            "id": "u-920",
+            "identifier": "MYB-920",
+            "title": "Transient pre-lease retry",
+            "description": "Repo: scopedRepo",
+            "creator": {"id": "owner-1", "name": "Adi", "email": "adi@example.org"},
+            "state": {"id": "st-todo", "name": "Todo", "type": "unstarted"},
+            "team": {"id": "team-myb", "key": "MYB", "name": "MYB"},
+            "labels": {"nodes": [{"id": "lbl-q", "name": "stackos"}]},
+            "comments": {
+                "nodes": [
+                    {
+                        "id": "cmt-reply-1",
+                        "body": "Retry cleanly after transient fault.",
+                        "createdAt": "2026-12-30T12:06:00+00:00",
+                        "user": {"id": "owner-1", "name": "Adi", "email": "adi@example.org"},
+                    }
+                ]
+            },
+        }
+
+        # B1: Busy SliceLease acquired between watch_once inspect() and deliver_issue acquire().
+        busy_lease_holder: list[Any] = []
+        lease_mgr = SliceLeaseManager(Path(settings.state_dir))
+
+        def _inject_busy_slice(n: int) -> None:
+            if n == 1:
+                busy_lease_holder.append(
+                    lease_mgr.acquire(
+                        issue_id="MYB-OTHER",
+                        worktree_path=repo / ".worktrees" / "MYB-OTHER",
+                        repo_path=repo,
+                        pid=os.getpid(),
+                    )
+                )
+
+        linear_busy = _make_linear_for_issue(issue_b, on_fetch_issue=_inject_busy_slice)
+        try:
+            with pytest.raises(SliceLeaseConflictError):
+                watch_once(
+                    project_selector="scopedRepo",
+                    settings=settings,
+                    linear_client=linear_busy,
+                    home=tmp_path,
+                )
+        finally:
+            for held in busy_lease_holder:
+                lease_mgr.release(held.leaseId)
+
+        assert "cmt-reply-1" not in _read_consumed_owner_reply_ids(logs_b)
+        assert _read_owner_reply_cursor(logs_b)["active_claim"] is None
+
+        # B2: Transient LinearBusError on deliver_issue's pre-lease fetch_issue (fetch #2).
+        def _inject_transient_linear_err(n: int) -> None:
+            if n == 2:
+                raise LinearBusError("Linear GraphQL transport failed: transient timeout")
+
+        linear_flaky = _make_linear_for_issue(issue_b, on_fetch_issue=_inject_transient_linear_err)
+        with pytest.raises(LinearBusError, match="transient timeout"):
+            watch_once(
+                project_selector="scopedRepo",
+                settings=settings,
+                linear_client=linear_flaky,
+                home=tmp_path,
+            )
+
+        assert "cmt-reply-1" not in _read_consumed_owner_reply_ids(logs_b)
+        assert _read_owner_reply_cursor(logs_b)["active_claim"] is None
+        assert (logs_b / "parked.json").is_file()
+
+        # B2b: Pre-builder transient LinearBusError after lease acquisition releases claim cleanly.
+        fail_once_transition = [True]
+        orig_transition = LinearHeadlessClient.transition_issue_state
+
+        def _flaky_transition(
+            self_lin: LinearHeadlessClient, iss: dict[str, Any], target: str
+        ) -> None:
+            if fail_once_transition[0] and target == "In Progress":
+                fail_once_transition[0] = False
+                raise LinearBusError("Linear transition failed before builder dispatch")
+            orig_transition(self_lin, iss, target)
+
+        monkeypatch.setattr(LinearHeadlessClient, "transition_issue_state", _flaky_transition)
+        try:
+            with pytest.raises(LinearBusError, match="before builder dispatch"):
+                watch_once(
+                    project_selector="scopedRepo",
+                    settings=settings,
+                    linear_client=_make_linear_for_issue(issue_b),
+                    deliver_fn=lambda issue_id, **kw: deliver_issue(
+                        issue_id, **kw, fetch_remote=False
+                    ),
+                    home=tmp_path,
+                )
+        finally:
+            monkeypatch.setattr(LinearHeadlessClient, "transition_issue_state", orig_transition)
+
+        assert "cmt-reply-1" not in _read_consumed_owner_reply_ids(logs_b)
+        assert _read_owner_reply_cursor(logs_b)["active_claim"] is None
+        assert (logs_b / "parked.json").is_file()
+
+        # B3: Next watch_once poll tick succeeds cleanly!
+        def _builder_b(_c: Any, wt: Path, _p: dict[str, Any]) -> dict[str, Any]:
+            (wt / "src" / "app.py").write_text("VALUE = 920\n", encoding="utf-8")
+            return {"status": "ready", "summary": "Built MYB-920"}
+
+        linear_healthy = _make_linear_for_issue(issue_b)
+        recovered_tick = watch_once(
             project_selector="scopedRepo",
             settings=settings,
-            linear_client=linear,
-            deliver_fn=_failing_deliver,
+            linear_client=linear_healthy,
+            deliver_fn=lambda issue_id, **kw: deliver_issue(
+                issue_id,
+                **kw,
+                fetch_remote=False,
+                builder_fn=_builder_b,
+                reviewer_factory=_reviewers_ok,
+                publish_fn=lambda *_a, **_k: f"https://{_GH_HOST}/org/scoped-repo/pull/920",
+            ),
             home=tmp_path,
         )
-        assert second_tick["action"] == "idle"
-        assert calls == 1
+        assert recovered_tick["action"] == "resumed_parked"
+        assert recovered_tick["outcome"]["status"] == "published_draft_pr"
+        assert "cmt-reply-1" in _read_consumed_owner_reply_ids(logs_b)
+        assert not (logs_b / "parked.json").exists()
     finally:
         unconnected_dir.chmod(0o700)
