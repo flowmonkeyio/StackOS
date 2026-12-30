@@ -29,6 +29,13 @@ def command_env() -> dict[str, str]:
         "GH_REPO",
         "GH_TOKEN",
         "GITHUB_TOKEN",
+        "GH_ENTERPRISE_TOKEN",
+        "GITHUB_ENTERPRISE_TOKEN",
+        "STACKOS_TOKEN",
+        "STACKOS_API_TOKEN",
+        "STACKOS_AUTH_TOKEN",
+        "STACKOS_BOOTSTRAP_TOKEN",
+        "GEMINI_GH_TOKEN_FILE",
         "GIT_DIR",
         "GIT_WORK_TREE",
         "GIT_INDEX_FILE",
@@ -45,44 +52,154 @@ class _RepoLoader(yaml.SafeLoader):
         return mapping
 
 
-def load_repos() -> dict[str, Path]:
-    """Read one trusted file, resolving relative paths beside that file."""
+_OPTIONAL_REPO_KEYS = frozenset(
+    {
+        "path",
+        "baseBranch",
+        "base_branch",
+        "gateCommand",
+        "gate_command",
+        "allowedWriteGlobs",
+        "allowed_write_globs",
+        "maxFiles",
+        "max_files",
+        "projectId",
+        "project_id",
+    }
+)
+
+
+def _normalize_repo_command(raw: Any) -> tuple[str, ...] | None:
+    if raw is None:
+        return None
+    if isinstance(raw, str) and raw.strip():
+        import shlex
+
+        parts = tuple(shlex.split(raw.strip()))
+        return parts or None
+    if isinstance(raw, list) and raw and all(isinstance(x, str) and x.strip() for x in raw):
+        return tuple(x.strip() for x in raw)
+    raise ValueError("gateCommand must be a non-empty string or string list")
+
+
+def _normalize_repo_globs(raw: Any) -> tuple[str, ...] | None:
+    if raw is None:
+        return None
+    if isinstance(raw, list) and all(isinstance(x, str) and x.strip() for x in raw):
+        return tuple(x.strip() for x in raw)
+    raise ValueError("allowedWriteGlobs must be a list of glob strings")
+
+
+def _parse_repo_entry(value: Any) -> dict[str, Any]:
+    if isinstance(value, str) and value.strip():
+        return {
+            "raw_path": value,
+            "base_branch": None,
+            "gate_command": None,
+            "allowed_write_globs": None,
+            "max_files": None,
+            "project_id": None,
+        }
+    if isinstance(value, dict):
+        unknown = set(value) - _OPTIONAL_REPO_KEYS
+        if unknown:
+            raise ValueError(f"Unsupported repository configuration keys: {sorted(unknown)}")
+        raw_path = value.get("path")
+        if not isinstance(raw_path, str) or not raw_path.strip():
+            raise ValueError("Expected repository names and paths")
+        raw_branch = value.get("baseBranch", value.get("base_branch"))
+        base_branch: str | None = None
+        if raw_branch is not None:
+            if not isinstance(raw_branch, str) or not raw_branch.strip():
+                raise ValueError("baseBranch must be a non-empty string")
+            base_branch = raw_branch.strip()
+        gate_command = _normalize_repo_command(value.get("gateCommand", value.get("gate_command")))
+        allowed_globs = _normalize_repo_globs(
+            value.get("allowedWriteGlobs", value.get("allowed_write_globs"))
+        )
+        raw_max = value.get("maxFiles", value.get("max_files"))
+        max_files: int | None = None
+        if raw_max is not None:
+            if type(raw_max) is not int or raw_max < 1:
+                raise ValueError("maxFiles must be a positive integer")
+            max_files = raw_max
+        raw_pid = value.get("projectId", value.get("project_id"))
+        project_id: int | None = None
+        if raw_pid is not None:
+            if type(raw_pid) is not int or raw_pid < 1:
+                raise ValueError("projectId must be a positive integer")
+            project_id = raw_pid
+        return {
+            "raw_path": raw_path,
+            "base_branch": base_branch,
+            "gate_command": gate_command,
+            "allowed_write_globs": allowed_globs,
+            "max_files": max_files,
+            "project_id": project_id,
+        }
+    raise ValueError("Expected repository names and paths")
+
+
+def resolve_repos_config_path(*, cwd: Path | None = None, home: Path | None = None) -> Path:
+    """Resolve the single trusted repos.yaml path."""
     override = os.getenv("STACKOS_REPOS_FILE")
-    config = Path.home() / ".config/stackos/repos.yaml"
+    resolved_home = home if home is not None else Path.home()
+    resolved_cwd = cwd if cwd is not None else Path.cwd()
+    config = resolved_home / ".config/stackos/repos.yaml"
     if override is not None:
         config = Path(override).expanduser()
-    elif not config.exists():
-        config = Path.cwd() / "repos.yaml"
-        if config.is_symlink() or not config.is_file():
+        if not config.is_file():
             raise ValueError("Missing local configuration")
-        if any((parent / ".git").exists() for parent in config.parents):
-            tracked = subprocess.run(
-                ["git", "ls-files", "--", "repos.yaml"],
-                env=command_env(),
-                capture_output=True,
-                check=True,
-                timeout=10,
-            )
-            if tracked.stdout:
-                raise ValueError("Tracked repository configuration")
+        return config
+    if config.exists():
+        if not config.is_file():
+            raise ValueError("Missing local configuration")
+        return config
+    config = resolved_cwd / "repos.yaml"
+    if config.is_symlink() or not config.is_file():
+        raise ValueError("Missing local configuration")
+    if any((parent / ".git").exists() for parent in config.parents):
+        tracked = subprocess.run(
+            ["git", "ls-files", "--", "repos.yaml"],
+            cwd=resolved_cwd,
+            env=command_env(),
+            capture_output=True,
+            check=True,
+            timeout=10,
+        )
+        if tracked.stdout:
+            raise ValueError("Tracked repository configuration")
+    return config
 
+
+def load_repo_specs(
+    *, cwd: Path | None = None, home: Path | None = None
+) -> tuple[Path, dict[str, dict[str, Any]]]:
+    """Read one trusted repos.yaml and validate optional repository metadata."""
+    config = resolve_repos_config_path(cwd=cwd, home=home)
     settings = yaml.load(config.read_text(encoding="utf-8"), Loader=_RepoLoader)
     if not isinstance(settings, dict):
         raise ValueError("Expected a repository mapping")
     repos = settings.get("repos", settings)
     if not isinstance(repos, dict) or not repos:
         raise ValueError("Expected a nonempty repository mapping")
-    paths = {}
+    specs: dict[str, dict[str, Any]] = {}
     for name, value in repos.items():
-        if (
-            not isinstance(name, str)
-            or not name.strip()
-            or not isinstance(value, str)
-            or not value.strip()
-        ):
+        if not isinstance(name, str) or not name.strip():
             raise ValueError("Expected repository names and paths")
-        paths[name] = config.parent / Path(value).expanduser()
-    return paths
+        parsed = _parse_repo_entry(value)
+        candidate = config.parent / Path(parsed["raw_path"]).expanduser()
+        specs[name] = {
+            **parsed,
+            "path": candidate,
+        }
+    return config, specs
+
+
+def load_repos() -> dict[str, Path]:
+    """Read one trusted file, resolving relative paths beside that file."""
+    _, specs = load_repo_specs()
+    return {name: spec["path"] for name, spec in specs.items()}
 
 
 def resolve_repo(repos: dict[str, Path], issue: dict[str, Any]) -> Path:

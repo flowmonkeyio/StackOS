@@ -1,0 +1,586 @@
+"""Canonical repos.yaml binding and SQLite Project contract resolution (Phase 1).
+
+Reuses StackOS's existing `plugins/engineering/scripts/bounded_slice.py` repository
+loader (`_RepoLoader`, `load_repos`, `resolve_repo`) and resolves SQLite `Project`,
+`WorkspaceBinding`, and `TaskTracker` state without introducing any duplicate config.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import re
+import subprocess
+from dataclasses import dataclass, field
+from importlib import resources
+from pathlib import Path
+from types import ModuleType
+from typing import Any
+
+from sqlmodel import Session, select
+
+import stackos
+from stackos.config import Settings, get_settings
+from stackos.db.connection import make_engine
+from stackos.db.models import Project, TaskTracker, WorkflowTemplateExtension, WorkspaceBinding
+
+_PIN_PATTERNS = (
+    re.compile(
+        r"(?im)(?:Source\s+preset|Preset|StackOS\s+source)\s*:?\s+"
+        r"(stackos\.[a-z0-9_.-]+)\s+v?([0-9]+\.[0-9]+\.[0-9]+)"
+        r"(?:,\s*SHA-256\s+`?([0-9a-f]{64})`?)?"
+    ),
+    re.compile(
+        r"`(stackos\.[a-z0-9_.-]+)`\s+v?([0-9]+\.[0-9]+\.[0-9]+)"
+        r"(?:,\s*SHA-256\s+`?([0-9a-f]{64})`?)?"
+    ),
+)
+
+
+def _load_bounded_slice_module() -> ModuleType:
+    """Import the single canonical bounded_slice helper from clone or wheel assets."""
+    clone_path = (
+        Path(stackos.__file__).resolve().parent.parent
+        / "plugins"
+        / "engineering"
+        / "scripts"
+        / "bounded_slice.py"
+    )
+    target_path: Path | None = clone_path if clone_path.is_file() else None
+    if target_path is None:
+        asset = (
+            resources.files("stackos")
+            .joinpath("_assets")
+            .joinpath("plugins")
+            .joinpath("engineering")
+            .joinpath("scripts")
+            .joinpath("bounded_slice.py")
+        )
+        candidate = Path(str(asset))
+        if candidate.is_file():
+            target_path = candidate
+    if target_path is None:
+        raise RuntimeError("Canonical bounded_slice.py loader was not found in StackOS install")
+    spec = importlib.util.spec_from_file_location("stackos._canonical_bounded_slice", target_path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"Unable to load canonical bounded_slice module from {target_path}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@dataclass(frozen=True)
+class RepoPresetPin:
+    preset_id: str
+    version: str
+    source_path: str
+    sha256: str | None = None
+    git_ref: str | None = None
+
+
+@dataclass(frozen=True)
+class RepoYamlEntry:
+    name: str
+    repo_path: Path
+    config_path: Path
+    base_branch: str | None = None
+    gate_command: tuple[str, ...] | None = None
+    allowed_write_globs: tuple[str, ...] | None = None
+    max_files: int | None = None
+    configured_project_id: int | None = None
+
+
+@dataclass(frozen=True)
+class RepoContract:
+    name: str
+    repo_path: Path
+    config_path: Path
+    project_id: int | None
+    project_slug: str | None
+    project_name: str | None
+    workspace_binding_id: int | None
+    git_remote_url: str | None
+    base_branch: str
+    max_files: int
+    gate_command: tuple[str, ...] | None
+    allowed_write_globs: tuple[str, ...] | None
+    preset_pins: dict[str, RepoPresetPin] = field(default_factory=dict)
+    base_ref_preset_pins: dict[str, RepoPresetPin] = field(default_factory=dict)
+    delivery_config: dict[str, Any] = field(default_factory=dict)
+
+
+def resolve_repos_config_path(*, cwd: Path | None = None, home: Path | None = None) -> Path:
+    """Resolve the single trusted repos.yaml path directly via bounded_slice."""
+    bs = _load_bounded_slice_module()
+    resolved: Path = bs.resolve_repos_config_path(cwd=cwd, home=home)
+    return resolved
+
+
+def load_repo_entries(
+    *, cwd: Path | None = None, home: Path | None = None
+) -> tuple[Path, dict[str, RepoYamlEntry]]:
+    """Load canonical repos.yaml directly via bounded_slice.load_repo_specs."""
+    bs = _load_bounded_slice_module()
+    config_path, specs = bs.load_repo_specs(cwd=cwd, home=home)
+    entries: dict[str, RepoYamlEntry] = {}
+    for name, spec in specs.items():
+        raw_candidate = Path(spec["path"])
+        try:
+            resolved_path = raw_candidate.resolve()
+        except PermissionError:
+            resolved_path = Path(os.path.abspath(raw_candidate))
+        entries[name] = RepoYamlEntry(
+            name=name,
+            repo_path=resolved_path,
+            config_path=config_path,
+            base_branch=spec["base_branch"],
+            gate_command=spec["gate_command"],
+            allowed_write_globs=spec["allowed_write_globs"],
+            max_files=spec["max_files"],
+            configured_project_id=spec["project_id"],
+        )
+    return config_path, entries
+
+
+def extract_preset_pins_from_text(
+    text: str, *, source_path: str, git_ref: str | None = None
+) -> dict[str, RepoPresetPin]:
+    pins: dict[str, RepoPresetPin] = {}
+    for pattern in _PIN_PATTERNS:
+        for match in pattern.finditer(text):
+            preset_id, version, digest = match.group(1), match.group(2), match.group(3)
+            existing = pins.get(preset_id)
+            if existing is None or (existing.sha256 is None and digest is not None):
+                pins[preset_id] = RepoPresetPin(
+                    preset_id=preset_id,
+                    version=version,
+                    source_path=source_path,
+                    sha256=digest or None,
+                    git_ref=git_ref,
+                )
+    return pins
+
+
+def _merge_pin(pins: dict[str, RepoPresetPin], candidate: RepoPresetPin) -> None:
+    existing = pins.get(candidate.preset_id)
+    if existing is None:
+        pins[candidate.preset_id] = candidate
+        return
+    cur_parts = tuple(int(p) for p in existing.version.split("."))
+    new_parts = tuple(int(p) for p in candidate.version.split("."))
+    if new_parts > cur_parts:
+        pins[candidate.preset_id] = candidate
+
+
+def inspect_repo_preset_pins(
+    repo_path: Path, *, git_ref: str | None = None
+) -> dict[str, RepoPresetPin]:
+    """Read pinned preset versions from `.codex/agents/*.toml` and `docs/system/STACKOS.md`."""
+    pins: dict[str, RepoPresetPin] = {}
+    if git_ref is None:
+        agents_dir = repo_path / ".codex" / "agents"
+        if agents_dir.is_dir():
+            for toml_file in sorted(agents_dir.glob("*.toml")):
+                if toml_file.is_file() and not toml_file.is_symlink():
+                    rel = toml_file.relative_to(repo_path).as_posix()
+                    text = toml_file.read_text(encoding="utf-8", errors="replace")
+                    for pin in extract_preset_pins_from_text(text, source_path=rel).values():
+                        _merge_pin(pins, pin)
+        stackos_doc = repo_path / "docs" / "system" / "STACKOS.md"
+        if stackos_doc.is_file() and not stackos_doc.is_symlink():
+            text = stackos_doc.read_text(encoding="utf-8", errors="replace")
+            for k, pin in extract_preset_pins_from_text(
+                text, source_path="docs/system/STACKOS.md"
+            ).items():
+                pins.setdefault(k, pin)
+        return pins
+
+    # Inspect files directly from git_ref (e.g. origin/main) without mutating working tree.
+    bs = _load_bounded_slice_module()
+    try:
+        listed = subprocess.run(
+            [
+                "git",
+                "ls-tree",
+                "-r",
+                "--name-only",
+                git_ref,
+                "--",
+                ".codex/agents",
+                "docs/system/STACKOS.md",
+            ],
+            cwd=repo_path,
+            env=bs.command_env(),
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+    except OSError:
+        return pins
+    if listed.returncode != 0:
+        return pins
+    candidates = [line.strip() for line in listed.stdout.splitlines() if line.strip()]
+    for rel in sorted(candidates):
+        if not (rel.endswith(".toml") or rel == "docs/system/STACKOS.md"):
+            continue
+        shown = subprocess.run(
+            ["git", "show", f"{git_ref}:{rel}"],
+            cwd=repo_path,
+            env=bs.command_env(),
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        if shown.returncode == 0:
+            found = extract_preset_pins_from_text(shown.stdout, source_path=rel, git_ref=git_ref)
+            if rel.endswith(".toml"):
+                for pin in found.values():
+                    _merge_pin(pins, pin)
+            else:
+                for k, pin in found.items():
+                    pins.setdefault(k, pin)
+    return pins
+
+
+def _detect_default_branch(repo_path: Path) -> str:
+    bs = _load_bounded_slice_module()
+    if not (repo_path / ".git").exists():
+        return "main"
+    try:
+        proc = subprocess.run(
+            ["git", "symbolic-ref", "--short", "refs/remotes/origin/HEAD"],
+            cwd=repo_path,
+            env=bs.command_env(),
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        if proc.returncode == 0 and proc.stdout.strip().startswith("origin/"):
+            branch = proc.stdout.strip().removeprefix("origin/").strip()
+            if branch:
+                return branch
+    except OSError:
+        pass
+    return "main"
+
+
+def _derive_default_gate_command(repo_path: Path) -> tuple[str, ...] | None:
+    """Derive deterministic proof command from repo metadata when not overridden in repos.yaml."""
+    pkg_json = repo_path / "package.json"
+    if pkg_json.is_file():
+        try:
+            pkg = json.loads(pkg_json.read_text(encoding="utf-8"))
+            scripts = pkg.get("scripts") if isinstance(pkg, dict) else None
+            if isinstance(scripts, dict):
+                for candidate in ("verify", "check", "test:ci", "test"):
+                    if isinstance(scripts.get(candidate), str):
+                        if (repo_path / "pnpm-lock.yaml").is_file():
+                            return ("pnpm", "run", candidate)
+                        return ("npm", "run", candidate)
+        except (OSError, ValueError):
+            pass
+    pyproject = repo_path / "pyproject.toml"
+    if pyproject.is_file():
+        if (repo_path / ".venv" / "bin" / "pytest").is_file():
+            return (str(repo_path / ".venv" / "bin" / "pytest"), "-q")
+        return ("pytest", "-q")
+    return None
+
+
+def _canonical_binding_root(raw_root: str | None) -> str | None:
+    if not raw_root or not raw_root.strip():
+        return None
+    expanded = Path(raw_root.strip()).expanduser()
+    try:
+        return str(expanded.resolve())
+    except PermissionError:
+        return os.path.abspath(expanded)
+    except OSError:
+        return None
+
+
+def _verified_project_binding_for_path(
+    session: Session, project: Project, normalized_target: str
+) -> WorkspaceBinding | None:
+    """Return an active project's WorkspaceBinding only if its canonical root matches target."""
+    if not project.is_active or project.id is None:
+        return None
+    project_bindings = session.exec(
+        select(WorkspaceBinding).where(WorkspaceBinding.project_id == project.id)
+    ).all()
+    if project.primary_workspace_binding_id is not None:
+        primary = session.get(WorkspaceBinding, project.primary_workspace_binding_id)
+        if (
+            primary is not None
+            and primary.project_id == project.id
+            and _canonical_binding_root(primary.last_known_root) == normalized_target
+        ):
+            return primary
+    for row in project_bindings:
+        if _canonical_binding_root(row.last_known_root) == normalized_target:
+            return row
+    return None
+
+
+def _resolve_project_binding(
+    session: Session, entry: RepoYamlEntry
+) -> tuple[Project | None, WorkspaceBinding | None, dict[str, Any], str | None, int | None]:
+    """Match a repos.yaml entry to an active Project with a verified canonical WorkspaceBinding."""
+    normalized_target = _canonical_binding_root(str(entry.repo_path)) or str(entry.repo_path)
+    project: Project | None = None
+    binding: WorkspaceBinding | None = None
+    entry_key = entry.name.strip().casefold()
+
+    if entry.configured_project_id is not None:
+        candidate = session.get(Project, entry.configured_project_id)
+        if candidate is None or not candidate.is_active:
+            raise ValueError(
+                f"Configured projectId={entry.configured_project_id} for {entry.name!r} "
+                "does not exist or is inactive"
+            )
+        verified = _verified_project_binding_for_path(session, candidate, normalized_target)
+        if verified is None:
+            raise ValueError(
+                f"Configured projectId={entry.configured_project_id} ({candidate.slug}) "
+                f"workspace binding does not match canonical repository path {normalized_target}"
+            )
+        project = candidate
+        binding = verified
+    else:
+        bindings = session.exec(select(WorkspaceBinding)).all()
+        primary_matches: list[tuple[Project, WorkspaceBinding]] = []
+        secondary_matches: list[tuple[Project, WorkspaceBinding]] = []
+        seen_primary_ids: set[int] = set()
+        seen_secondary_ids: set[int] = set()
+
+        for row in bindings:
+            if _canonical_binding_root(row.last_known_root) != normalized_target:
+                continue
+            owner = session.get(Project, row.project_id)
+            if owner is None or not owner.is_active or owner.id is None:
+                continue
+            if owner.primary_workspace_binding_id == row.id:
+                if owner.id not in seen_primary_ids:
+                    seen_primary_ids.add(owner.id)
+                    primary_matches.append((owner, row))
+            elif owner.id not in seen_secondary_ids:
+                seen_secondary_ids.add(owner.id)
+                secondary_matches.append((owner, row))
+
+        def _disambiguate(
+            candidates: list[tuple[Project, WorkspaceBinding]],
+        ) -> tuple[Project, WorkspaceBinding]:
+            if len(candidates) == 1:
+                return candidates[0]
+            named = [
+                pair
+                for pair in candidates
+                if pair[0].name.strip().casefold() == entry_key
+                or pair[0].slug.strip().casefold() == entry_key
+            ]
+            if len(named) == 1:
+                return named[0]
+            slugs = ", ".join(sorted(f"{p.slug}(id={p.id})" for p, _ in candidates))
+            raise ValueError(
+                f"Ambiguous active StackOS projects bound to {normalized_target} "
+                f"for {entry.name!r}: {slugs}"
+            )
+
+        if primary_matches:
+            project, binding = _disambiguate(primary_matches)
+        elif secondary_matches:
+            project, binding = _disambiguate(secondary_matches)
+        else:
+            # Check if an active project matches by name/slug; never bind across mismatched paths.
+            name_matches = [
+                p
+                for p in session.exec(select(Project)).all()
+                if p.is_active
+                and (
+                    p.name.strip().casefold() == entry_key or p.slug.strip().casefold() == entry_key
+                )
+            ]
+            for named_proj in name_matches:
+                if named_proj.id is None:
+                    continue
+                existing_bindings = session.exec(
+                    select(WorkspaceBinding).where(WorkspaceBinding.project_id == named_proj.id)
+                ).all()
+                roots = [
+                    _canonical_binding_root(b.last_known_root)
+                    for b in existing_bindings
+                    if _canonical_binding_root(b.last_known_root) is not None
+                ]
+                if roots:
+                    raise ValueError(
+                        f"Active StackOS project {named_proj.slug!r} (id={named_proj.id}) "
+                        f"matches {entry.name!r} by name, but its workspace binding "
+                        f"({roots[0]}) does not match {normalized_target}"
+                    )
+
+    delivery_cfg: dict[str, Any] = {}
+    ext_base_branch: str | None = None
+    ext_max_files: int | None = None
+    if project is not None and project.id is not None:
+        tracker = session.exec(
+            select(TaskTracker).where(
+                TaskTracker.project_id == project.id,
+                TaskTracker.key == "default",
+            )
+        ).first()
+        if tracker is not None and isinstance(tracker.config_json, dict):
+            raw_delivery = tracker.config_json.get("delivery")
+            if isinstance(raw_delivery, dict):
+                delivery_cfg = dict(raw_delivery)
+        ext = session.exec(
+            select(WorkflowTemplateExtension).where(
+                WorkflowTemplateExtension.project_id == project.id,
+                WorkflowTemplateExtension.workflow_key == "engineering.bounded-slice",
+                WorkflowTemplateExtension.enabled == True,  # noqa: E712
+            )
+        ).first()
+        if ext is not None and isinstance(ext.input_defaults_json, dict):
+            raw_b = ext.input_defaults_json.get("base_branch")
+            if isinstance(raw_b, str) and raw_b.strip():
+                ext_base_branch = raw_b.strip()
+            raw_m = ext.input_defaults_json.get("max_files")
+            if type(raw_m) is int and raw_m >= 1:
+                ext_max_files = raw_m
+
+    return project, binding, delivery_cfg, ext_base_branch, ext_max_files
+
+
+def _matches_project_selector(
+    *,
+    entry_name: str,
+    project_id: int | None,
+    project_slug: str | None,
+    project_name: str | None,
+    project_selector: str | None,
+) -> bool:
+    if project_selector is None or not project_selector.strip():
+        return True
+    raw = project_selector.strip()
+    needle = raw.casefold()
+    pid = int(raw) if raw.isdigit() else None
+    return bool(
+        (pid is not None and project_id == pid)
+        or entry_name.casefold() == needle
+        or (project_slug and project_slug.casefold() == needle)
+        or (project_name and project_name.casefold() == needle)
+    )
+
+
+def load_repo_contracts(
+    *,
+    project_selector: str | None = None,
+    session: Session | None = None,
+    settings: Settings | None = None,
+    cwd: Path | None = None,
+    home: Path | None = None,
+) -> tuple[Path, dict[str, RepoContract]]:
+    """Load canonical repos.yaml and bind entries to StackOS SQLite Project state."""
+    config_path, entries = load_repo_entries(cwd=cwd, home=home)
+    resolved_settings = settings if settings is not None else get_settings()
+
+    def _build(active_session: Session | None) -> dict[str, RepoContract]:
+        contracts: dict[str, RepoContract] = {}
+        for name, entry in entries.items():
+            project: Project | None = None
+            binding: WorkspaceBinding | None = None
+            delivery_cfg: dict[str, Any] = {}
+            ext_branch: str | None = None
+            ext_max: int | None = None
+            if active_session is not None:
+                project, binding, delivery_cfg, ext_branch, ext_max = _resolve_project_binding(
+                    active_session, entry
+                )
+            eff_pid = project.id if project is not None else entry.configured_project_id
+            eff_slug = project.slug if project is not None else None
+            eff_pname = project.name if project is not None else None
+            # Filter before probing `.git` on unselected repos under scoped Seatbelt sandboxes.
+            if not _matches_project_selector(
+                entry_name=name,
+                project_id=eff_pid,
+                project_slug=eff_slug,
+                project_name=eff_pname,
+                project_selector=project_selector,
+            ):
+                continue
+            base_branch = entry.base_branch or ext_branch or _detect_default_branch(entry.repo_path)
+            max_files = entry.max_files or ext_max or 5
+            gate_cmd = entry.gate_command or _derive_default_gate_command(entry.repo_path)
+            pins = inspect_repo_preset_pins(entry.repo_path)
+            base_ref_pins = inspect_repo_preset_pins(
+                entry.repo_path, git_ref=f"origin/{base_branch}"
+            )
+            contracts[name] = RepoContract(
+                name=name,
+                repo_path=entry.repo_path,
+                config_path=config_path,
+                project_id=eff_pid,
+                project_slug=eff_slug,
+                project_name=eff_pname,
+                workspace_binding_id=binding.id if binding is not None else None,
+                git_remote_url=binding.git_remote_url if binding is not None else None,
+                base_branch=base_branch,
+                max_files=max_files,
+                gate_command=gate_cmd,
+                allowed_write_globs=entry.allowed_write_globs,
+                preset_pins=pins,
+                base_ref_preset_pins=base_ref_pins,
+                delivery_config=delivery_cfg,
+            )
+        if project_selector is not None and project_selector.strip() and not contracts:
+            raw_sel = project_selector.strip()
+            raise ValueError(f"No repository in canonical repos.yaml matched project {raw_sel!r}")
+        return contracts
+
+    if session is not None:
+        return config_path, _build(session)
+    if resolved_settings.db_path.is_file():
+        engine = make_engine(resolved_settings.db_path)
+        try:
+            with Session(engine) as db:
+                return config_path, _build(db)
+        finally:
+            engine.dispose()
+    return config_path, _build(None)
+
+
+def select_repo_contract_for_issue(
+    contracts: dict[str, RepoContract], issue: dict[str, Any]
+) -> RepoContract:
+    """Route a Linear issue payload to its RepoContract via bounded_slice.resolve_repo."""
+    bs = _load_bounded_slice_module()
+    repos_map = {name: contract.repo_path for name, contract in contracts.items()}
+    resolved_path = bs.resolve_repo(repos_map, issue)
+    for contract in contracts.values():
+        if contract.repo_path.resolve() == resolved_path.resolve():
+            return contract
+    raise ValueError(f"Resolved repository {resolved_path} is not in loaded contracts")
+
+
+def filter_contracts_by_project(
+    contracts: dict[str, RepoContract], project_selector: str | None
+) -> dict[str, RepoContract]:
+    if project_selector is None or not project_selector.strip():
+        return contracts
+    raw = project_selector.strip()
+    needle = raw.casefold()
+    pid = int(raw) if raw.isdigit() else None
+    filtered = {
+        name: contract
+        for name, contract in contracts.items()
+        if (pid is not None and contract.project_id == pid)
+        or name.casefold() == needle
+        or (contract.project_slug and contract.project_slug.casefold() == needle)
+        or (contract.project_name and contract.project_name.casefold() == needle)
+    }
+    if not filtered:
+        raise ValueError(f"No repository in canonical repos.yaml matched project {raw!r}")
+    return filtered
