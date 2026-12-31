@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Literal
 
 from stackos.host_mcp.bridge import command_matches, is_stackos_bridge_command
+from stackos.host_mcp.discovery import CONTROLLER_SECRET_ENV_KEYS
 
 MCP_SERVER_NAME = "stackos"
 DEFAULT_SCOPE = "user"
@@ -513,7 +514,7 @@ def _expand_candidate_paths(candidates: Sequence[str]) -> list[str]:
 
 
 def _claude_subprocess_env() -> dict[str, str]:
-    env = dict(os.environ)
+    env = {k: v for k, v in os.environ.items() if k.upper() not in CONTROLLER_SECRET_ENV_KEYS}
     env["PATH"] = os.pathsep.join(_claude_path_entries(env.get("PATH", "")))
     return env
 

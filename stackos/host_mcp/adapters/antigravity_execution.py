@@ -23,7 +23,7 @@ from stackos.host_mcp.agent_execution import (
     structured_prompt,
 )
 from stackos.host_mcp.bridge import default_home
-from stackos.host_mcp.discovery import subprocess_env_for_cli
+from stackos.host_mcp.discovery import subprocess_env_for_cli, unattended_env
 from stackos.host_mcp.json_config import read_json_object
 from stackos.host_mcp.result import AgentRunResult, AgentSandbox, usage_snapshot
 
@@ -42,6 +42,8 @@ STACKOS_TOOLS = (
     "browser_session_status",
     "browser_session_stop",
 )
+
+MISSING_STRUCTURED_OUTPUT = "Invalid Antigravity result: missing native structured_output."
 
 
 def permission_diagnostic(diagnostic: str) -> bool:
@@ -209,7 +211,7 @@ class _Stream:
             error = error or "Invalid Antigravity result: missing conversation identity."
         value = terminal.get("structured_output") if terminal is not None else None
         if not isinstance(value, dict):
-            error = error or "Invalid Antigravity result: missing native structured_output."
+            error = error or MISSING_STRUCTURED_OUTPUT
             value = None
         return AgentRunResult(
             0,
@@ -238,7 +240,33 @@ def decode_result(
     return stream.result()
 
 
-def _session_settings(sandbox: AgentSandbox, home: Path) -> dict[str, Any]:
+def extract_terminal_response_text(text: str) -> str | None:
+    """Return the final assistant text of one cleanly finished native stream.
+
+    Assistant text is weaker evidence than structured_output, so it is usable only
+    when the terminal event names the stream's own conversation, reports SUCCESS
+    and carries no error. Any malformed or conflicting event returns None.
+    """
+    stream = _Stream()
+    for line in text.split("\n"):
+        stream.feed(line)
+    terminal = stream.terminal
+    if (
+        stream.error is not None
+        or terminal is None
+        or stream.session is None
+        or terminal.get("conversation_id") != stream.session
+        or terminal.get("status") != "SUCCESS"
+        or terminal.get("error") is not None
+    ):
+        return None
+    response = terminal.get("response")
+    return response if isinstance(response, str) and response.strip() else None
+
+
+def _session_settings(
+    sandbox: AgentSandbox, home: Path, *, unattended: bool = False
+) -> dict[str, Any]:
     # --settings overrides object-valued keys too. Carry existing approval/deny
     # rules explicitly rather than replacing them with our MCP allow list.
     loaded = read_json_object(home / ".gemini/antigravity-cli/settings.json")
@@ -252,6 +280,9 @@ def _session_settings(sandbox: AgentSandbox, home: Path) -> dict[str, Any]:
         raise ValueError("Invalid Antigravity permission rules; review native settings locally.")
     if loaded.data.get("toolPermission") == "strict":
         raise ValueError("Antigravity strict tool approval requires an interactive native session.")
+    # Without a rule, tools a server calls read-only can run unasked. Only a deny rule wins.
+    rule = "deny" if unattended else "allow"
+    tools = ["mcp(*)"] if unattended else [f"mcp(stackos/{name})" for name in STACKOS_TOOLS]
     return {
         "agentMode": "accept-edits" if sandbox == "workspace-write" else "",
         "toolPermission": "proceed-in-sandbox",
@@ -259,14 +290,7 @@ def _session_settings(sandbox: AgentSandbox, home: Path) -> dict[str, Any]:
         "allowNonWorkspaceAccess": False,
         "permissions": {
             **permissions,
-            "allow": list(
-                dict.fromkeys(
-                    [
-                        *permissions.get("allow", []),
-                        *[f"mcp(stackos/{name})" for name in STACKOS_TOOLS],
-                    ]
-                )
-            ),
+            rule: list(dict.fromkeys([*permissions.get(rule, []), *tools])),
         },
     }
 
@@ -286,11 +310,12 @@ def run_agent(
     process_control: ManagedProcessControl | None = None,
     on_session: Callable[[str], None] | None = None,
     on_usage: Callable[[dict[str, Any] | None], None] | None = None,
+    unattended: bool = False,
 ) -> AgentRunResult:
     if sandbox not in {"workspace-write", "normal"} or provider is not None or profile is not None:
         return AgentRunResult(None, error="Unsupported Antigravity permissions/provider/profile.")
     try:
-        settings = _session_settings(sandbox, default_home())
+        settings = _session_settings(sandbox, default_home(), unattended=unattended)
     except ValueError as exc:
         return AgentRunResult(None, error=str(exc))
     cli = resolve_antigravity_bin()
@@ -317,6 +342,7 @@ def run_agent(
         command += ["--effort", model_reasoning_effort]
     if resume_thread_id is not None:
         command += ["--conversation", resume_thread_id]
+    env = {**subprocess_env_for_cli(cli), "STACKOS_WORKSPACE_ROOT": str(project_dir.resolve())}
     stream = _Stream(resumed=resume_thread_id is not None, project_dir=project_dir)
     attached = False
     last_usage = None
@@ -358,7 +384,7 @@ def run_agent(
         lambda text: decode_result(
             text, resumed=resume_thread_id is not None, project_dir=project_dir
         ),
-        {**subprocess_env_for_cli(cli), "STACKOS_WORKSPACE_ROOT": str(project_dir.resolve())},
+        unattended_env(env, project_dir) if unattended else env,
         process_control=process_control,
         stderr_error=diagnostic,
         on_output_line=observe if on_session is not None or on_usage is not None else None,

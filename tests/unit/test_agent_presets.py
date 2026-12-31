@@ -939,7 +939,7 @@ def test_sdlc_delegation_contracts_cover_handoffs_and_independent_acceptance() -
         "planning": "0.7.35",
         "architecture": "0.6.14",
         "test-designer": "0.6.19",
-        "delivery": "0.7.34",
+        "delivery": "0.7.35",
         "delivery-reviewer": "0.6.36",
         "rca-investigator": "0.1.2",
     }

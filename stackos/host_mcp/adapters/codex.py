@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import sys
 from collections.abc import Callable, Iterator, Sequence
@@ -24,7 +25,12 @@ from stackos.host_mcp.bridge import (
     resolve_bridge_command,
     token_preflight,
 )
-from stackos.host_mcp.discovery import iter_cli_bins, resolve_cli_bins, subprocess_env_for_cli
+from stackos.host_mcp.discovery import (
+    iter_cli_bins,
+    resolve_cli_bins,
+    subprocess_env_for_cli,
+    unattended_env,
+)
 from stackos.host_mcp.result import (
     AgentRunResult,
     AgentSandbox,
@@ -120,6 +126,7 @@ def run_agent(
     mcp_config_ref: dict[str, str] | None = None,
     native_settings: dict[str, Any] | None = None,
     process_control: ManagedProcessControl | None = None,
+    unattended: bool = False,
 ) -> AgentRunResult:
     """Run supplied instructions in a new or explicitly selected native thread."""
     if not instructions.strip():
@@ -129,13 +136,22 @@ def run_agent(
     if codex_bin is None:
         return AgentRunResult(None, error="No usable Codex CLI was found by host discovery.")
     try:
-        overrides = (
-            task_mcp_overrides(project_dir, mcp_config_ref, codex_bin=codex_bin)[1]
-            if mcp_config_ref is not None
-            else []
-        )
-        overrides += native_agent_overrides(native_settings or {})
+        if unattended and mcp_config_ref is not None:
+            raise ValueError("An unattended run cannot have an MCP route.")
+        overrides = [
+            *(
+                task_mcp_overrides(project_dir, mcp_config_ref, codex_bin=codex_bin)[1]
+                if mcp_config_ref is not None
+                else []
+            ),
+            *native_agent_overrides(native_settings or {}),
+        ]
         sandbox = native_agent_sandbox(sandbox, native_settings or {})
+        env = subprocess_env_for_cli(codex_bin)
+        if unattended:
+            overrides = without_mcp_servers(project_dir, codex_bin, overrides)
+            env = unattended_env(env, project_dir)
+            _require_shell_env(project_dir, codex_bin, env, overrides)
     except ValueError as error:
         return AgentRunResult(None, error=str(error))
     return _exec_agent(
@@ -151,7 +167,7 @@ def run_agent(
         resume_thread_id=resume_thread_id,
         on_session=on_session,
         process_control=process_control,
-        env=subprocess_env_for_cli(codex_bin),
+        env=env,
         inherited=(),
         private_diagnostics=mcp_config_ref is not None,
     )
@@ -352,7 +368,11 @@ def _exec_agent(
                 # No final is expected after a positively identified cancellation.
                 # Keep the native cause/exit/usage; this remains an unsuccessful call.
                 return AgentRunResult(
-                    exit_code, thread_id=thread_id, usage=usage, error=execution_error
+                    exit_code,
+                    thread_id=thread_id,
+                    usage=usage,
+                    error=execution_error,
+                    raw_text=None if private_diagnostics else stdout,
                 )
             if private_diagnostics:
                 return AgentRunResult(
@@ -372,6 +392,7 @@ def _exec_agent(
                 thread_id=thread_id,
                 usage=usage,
                 error=f"{native_detail}\n{detail}" if native_detail else detail,
+                raw_text=stdout,
             )
         validated = validate_agent_result(
             AgentRunResult(
@@ -380,6 +401,7 @@ def _exec_agent(
                 result=result,
                 usage=usage,
                 error=execution_error,
+                raw_text=None if private_diagnostics else stdout,
             ),
             output_schema,
             "Codex",
@@ -460,6 +482,67 @@ def native_agent_overrides(settings: dict[str, Any]) -> list[str]:
         if key != "sandbox_mode":
             append(key, value)
     return overrides
+
+
+_MCP_NAME = re.compile(r"[A-Za-z0-9_-]+\Z")
+
+
+def without_mcp_servers(
+    project_dir: Path, codex_bin: str, base_overrides: Sequence[str] = ()
+) -> list[str]:
+    """Switch every MCP server off over the full effective flag list, and prove none is left.
+
+    Native configuration layers are merged, so an empty mcp_servers table changes nothing.
+    Plugin and app servers cannot be named in an override, so both `--disable` and `-c` layers
+    turn those features off after native_agent_overrides.
+    """
+    overrides = [
+        *base_overrides,
+        "--disable",
+        "plugins",
+        "--disable",
+        "apps",
+        "-c",
+        "features.plugins=false",
+        "-c",
+        "features.apps=false",
+    ]
+    names: list[str] = []
+    for _ in range(2):
+        arguments = [*overrides, "--cd", str(project_dir), "mcp", "list", "--json"]
+        result = _run_codex(codex_bin, arguments, cwd=project_dir)
+        try:
+            names = [str(row["name"]) for row in json.loads(result.stdout) if row["enabled"]]
+        except (ValueError, TypeError, KeyError):
+            raise ValueError(
+                "Codex did not list its MCP servers, so none can be ruled out"
+            ) from None
+        if result.returncode == 0 and not names:
+            return overrides
+        if bad := next((n for n in names if not _MCP_NAME.fullmatch(n)), None):
+            raise ValueError(f"Codex MCP server {bad!r} cannot be switched off on the command line")
+        overrides += [arg for n in names for arg in ("-c", f"mcp_servers.{n}.enabled=false")]
+    raise ValueError(f"Codex keeps these MCP servers on: {', '.join(names) or 'unknown'}")
+
+
+def _require_shell_env(
+    project_dir: Path, codex_bin: str, env: dict[str, str], overrides: Sequence[str] = ()
+) -> None:
+    """Refuse a shell_environment_policy that hides the push and sign-in limits.
+
+    `codex sandbox --cd` requires `--permission-profile` in 0.180.0; `cwd` selects the project
+    config stack while `overrides` layers the effective flags onto the sandboxed probe.
+    """
+    root = project_dir.resolve()
+    shown = _run_codex(codex_bin, ["sandbox", *overrides, "--", "/usr/bin/env"], cwd=root, env=env)
+    if shown.returncode:
+        raise ValueError(f"Codex cannot run a sandboxed command: {shown.stderr.strip()[-300:]}")
+    names = ("GH_CONFIG_DIR", "GLAB_CONFIG_DIR", "GIT_CONFIG_PARAMETERS")
+    if missing := [name for name in names if f"{name}={env[name]}" not in shown.stdout]:
+        raise ValueError(
+            f"Codex does not pass {', '.join(missing)} to its commands, so pushes could not be "
+            "refused. Review shell_environment_policy in the Codex configuration."
+        )
 
 
 def task_mcp_overrides(
@@ -806,7 +889,11 @@ def _select_codex_bin() -> str | None:
 
 
 def _run_codex(
-    codex_bin: str, args: Sequence[str], *, cwd: Path | None = None
+    codex_bin: str,
+    args: Sequence[str],
+    *,
+    cwd: Path | None = None,
+    env: dict[str, str] | None = None,
 ) -> subprocess.CompletedProcess[str]:
     try:
         return subprocess.run(
@@ -816,7 +903,7 @@ def _run_codex(
             text=True,
             check=False,
             timeout=20,
-            env=subprocess_env_for_cli(codex_bin),
+            env=subprocess_env_for_cli(codex_bin) if env is None else env,
         )
     except subprocess.TimeoutExpired as exc:
         return subprocess.CompletedProcess(

@@ -282,7 +282,9 @@ def test_registered_saved_reasoning_reaches_distinct_native_role_commands(
         commands.append((phase, command))
         assert directory == tmp_path and options["process_control"] is not None
         assert env["STACKOS_WORKSPACE_ROOT"] == str(directory.resolve())
-        return AgentRunResult(0, thread_id=f"native-{phase}", result=generic_result())
+        return AgentRunResult(
+            0, thread_id=f"native-{phase}", result=generic_result(), raw_text="unvalidated stdout"
+        )
 
     monkeypatch.setattr(claude_code.claude_mcp, "resolve_claude_bin", lambda: "/fixture/claude")
     monkeypatch.setattr(claude_code, "subprocess_env_for_cli", lambda _: {})
@@ -309,6 +311,7 @@ def test_registered_saved_reasoning_reaches_distinct_native_role_commands(
     assert finished.wait(5), "Disposable native delivery did not retire"
     state = operation("tracker.get", task_key="reasoning", response_mode="raw")
     assert state["tasks"][0]["metadata_json"]["delivery"]["status"] == "complete", state
+    assert "unvalidated stdout" not in str(state) and "raw_text" not in str(state)
     assert state["tracker"]["config_json"]["delivery"] == saved
     frozen = state["tasks"][0]["metadata_json"]["delivery"]
     assert frozen["agents"]["review_agent"]["execution_requirements"] == {"filesystem_write": False}

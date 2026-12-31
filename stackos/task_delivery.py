@@ -43,6 +43,7 @@ from stackos.host_mcp.service import (
     cancel_task_invocations,
     codex_effort_conflicts,
     effective_agent_sandbox,
+    has_live_models,
     invocation_timings,
     managed_execution_error,
     quiesce_task_invocations,
@@ -3185,8 +3186,18 @@ def _refresh_runtime_evidence(repo, project_id, task_key, ticket_key, evidence, 
         )
 
 
-def _project_agent_source(session: Session, project_id: int, directory: Path, ref, binding_id=None):
-    """Explicit handoff/setup authorizes this bounded read in its bound workspace."""
+def _project_agent_source(
+    session: Session,
+    project_id: int,
+    directory: Path,
+    ref,
+    binding_id=None,
+    source_dir: Path | None = None,
+):
+    """Explicit handoff/setup authorizes this bounded read in its bound workspace.
+
+    ``source_dir`` holds the same workspace's files exported at one committed revision.
+    """
     from stackos.host_mcp.project_agents import ProjectAgentError, ProjectAgentService
     from stackos.repositories.workspaces import WorkspaceRepository
 
@@ -3209,7 +3220,7 @@ def _project_agent_source(session: Session, project_id: int, directory: Path, re
     if matching != {project_id}:
         raise ValidationError("Project agent missing_scope", data={"code": "missing_scope"})
     try:
-        return ProjectAgentService(directory).get(ref)
+        return ProjectAgentService(source_dir or directory).get(ref)
     except ProjectAgentError as error:
         raise ValidationError(f"Project agent {error.data['code']}", data=error.data) from None
 
@@ -3389,11 +3400,15 @@ def resolve_delivery_settings(
     _source_bindings: Mapping[str, int] | None = None,
     _verify_native_routes: bool = True,
     _setup_bootstrap: tuple[int, int, int] | None = None,
+    _source_dir: Path | None = None,
+    _ask_apps: bool = True,
 ) -> dict[str, Any]:
     """Read-only execution preflight for explicit task delivery.
 
     Resolve current settings here; only start_delivery freezes them on a task.
     Its internal retained map resumes an already admitted pre-source task.
+    Without ``_ask_apps`` no agent app is contacted, so a model that only its
+    live list could confirm is accepted unverified.
     """
     directory = Path(project_dir).expanduser().resolve()
     if not directory.is_dir():
@@ -3503,6 +3518,7 @@ def resolve_delivery_settings(
                 directory,
                 choice["source_ref"],
                 (_source_bindings or {}).get(role),
+                _source_dir,
             )
             execution_fields = {
                 "model",
@@ -3603,8 +3619,9 @@ def resolve_delivery_settings(
             model_reasoning_effort=explicit_effort,
             provider=agent.get("provider"),
             profile=agent.get("profile"),
-            refresh=_retained_agents is None,
-            retained=_retained_agents is not None,
+            refresh=_retained_agents is None and _ask_apps,
+            retained=_retained_agents is not None
+            or (not _ask_apps and has_live_models(agent["host_key"])),
         )
         if error:
             raise ValidationError(error)
@@ -5962,6 +5979,7 @@ def run_delivery(
                 ):
                     final_usage = observed["usage"]
                 result_evidence = asdict(result)
+                del result_evidence["raw_text"]
                 if result.result is not None:
                     # Every lifetime path below can persist this observation,
                     # including cancellation/reopen and nonzero native exits.

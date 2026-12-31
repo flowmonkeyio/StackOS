@@ -6,6 +6,7 @@ import json
 import os
 import signal
 import subprocess
+import sys
 from collections.abc import Callable, Mapping
 from contextlib import suppress
 from pathlib import Path
@@ -18,6 +19,32 @@ from stackos.host_mcp.result import AgentRunResult, validate_agent_result
 
 # Only short launch/abort/acceptance boundaries hold this lock, never native I/O.
 managed_launch_lock = RLock()
+
+
+def process_started(pid: int) -> str | None:
+    """Return when a live process started, None once it is gone, or raise OSError.
+
+    Each platform has exactly one source. Two sources word the same start differently,
+    and a live owner would then look like a reused process number.
+    """
+    with suppress(FileNotFoundError, ProcessLookupError, IndexError, subprocess.TimeoutExpired):
+        if sys.platform == "linux":
+            # Clock ticks since boot. The date `ps` derives from them can shift by a second.
+            stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8", errors="replace")
+            return stat.rpartition(")")[2].split()[19]
+        # A fixed zone keeps a live process recognizable after travel or a clock change.
+        env = {**os.environ, "TZ": "UTC", "LC_ALL": "C"}
+        command = ["ps", "-p", str(pid), "-o", "lstart="]
+        probe = subprocess.run(
+            command, capture_output=True, text=True, timeout=5, env=env, check=False
+        )
+        if started := " ".join(probe.stdout.split()):
+            return started
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return None
+    raise OSError(f"Cannot inspect process {pid}")
 
 
 class InvocationCancelled(Exception):
@@ -41,6 +68,11 @@ class ManagedProcessControl:
         self.identity: dict[str, Any] | None = None
         self._stop_lock = RLock()
         self.stop_error: str | None = None
+
+    @property
+    def pid(self) -> int | None:
+        """The launched process. On POSIX it leads a process group of the same number."""
+        return self._process.pid if self._process else None
 
     def spawn(self, command: list[str], **kwargs: Any) -> subprocess.Popen[str]:
         spawned = False
@@ -326,7 +358,11 @@ def execute_json_agent(
         native = decode(process.stdout)
     except (ValueError, KeyError, TypeError) as exc:
         detail = process.stderr.strip() or process.stdout.strip() or str(exc)
-        return AgentRunResult(process.returncode, error=f"Invalid {host} result: {detail}")
+        return AgentRunResult(
+            process.returncode,
+            error=f"Invalid {host} result: {detail}",
+            raw_text=process.stdout,
+        )
     # A host may use this hook to revoke unsupported counters even when another
     # error already explains the result. Diagnostics must always be consumed.
     diagnostic_error = stderr_error(process.stderr) if stderr_error is not None else None
@@ -339,6 +375,7 @@ def execute_json_agent(
         usage=None if usage_requires_complete_output and process_error else native.usage,
         model_observation=native.model_observation,
         diagnostics=native.diagnostics,
+        raw_text=process.stdout,
         error=process_error
         or native.error
         or diagnostic_error

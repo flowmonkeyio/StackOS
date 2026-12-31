@@ -11,10 +11,15 @@ import pytest
 import yaml
 
 import stackos.host_mcp.service as host_mcp_service
+from stackos import claude_mcp
 from stackos.config import Settings
 from stackos.host_mcp.adapters import antigravity, claude_desktop, codex, hermes
 from stackos.host_mcp.bridge import command_line_mentions, command_matches, resolve_bridge_command
-from stackos.host_mcp.discovery import subprocess_env_for_cli
+from stackos.host_mcp.discovery import (
+    CONTROLLER_SECRET_ENV_KEYS,
+    subprocess_env_for_cli,
+    unattended_env,
+)
 from stackos.host_mcp.restart_state import state_path
 from stackos.host_mcp.result import HostMcpResult
 from stackos.host_mcp.service import (
@@ -88,6 +93,107 @@ def test_host_subprocess_preserves_explicit_service_environment(
     env = subprocess_env_for_cli(overrides["STACKOS_PACKAGED_CLI"])
     assert {key: env[key] for key in overrides} == overrides
     assert env["PATH"] == f"{tmp_path / 'bin'}:/usr/bin:/bin"
+
+
+def test_host_subprocess_never_inherits_controller_credentials(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for key in CONTROLLER_SECRET_ENV_KEYS:
+        monkeypatch.setenv(key, "controller-only")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "native-sign-in")
+    for env in (subprocess_env_for_cli("/usr/bin/true"), claude_mcp._claude_subprocess_env()):
+        assert "controller-only" not in env.values()
+        assert env["ANTHROPIC_API_KEY"] == "native-sign-in"
+
+
+@pytest.mark.parametrize("earlier", [{}, {"GIT_CONFIG_PARAMETERS": "'test.kept'='yes'"}])
+def test_an_unattended_process_may_fetch_but_not_push_or_use_a_git_host_sign_in(
+    tmp_path: Path, earlier: dict[str, str]
+) -> None:
+    for name in ("work", "local"):
+        subprocess.run(["git", "init", "-q", str(tmp_path / name)], check=True)
+    given = {**os.environ, "GH_TOKEN": "secret", "GH_HOST": "h.invalid", **earlier}
+    env = unattended_env(given, tmp_path / "work")
+    assert not {"GH_TOKEN", "GH_HOST"} & env.keys() and given["GH_TOKEN"] == "secret"
+    assert not Path(env["GH_CONFIG_DIR"], "hosts.yml").exists()
+
+    def git(*args: str) -> str:
+        command = ["git", "-C", str(tmp_path / "work"), *args]
+        return subprocess.run(
+            command, env=env, check=True, capture_output=True, text=True
+        ).stdout.strip()
+
+    assert git("-c", "test.own=1", "config", "--default", "", "test.kept") == (
+        "yes" if earlier else ""
+    )
+    for url in ("https://h.invalid/a", "ssh://git@h.invalid/a", "git@h.invalid:a"):
+        git("config", "remote.origin.url", url)
+        assert git("remote", "get-url", "origin") == url
+        assert git("remote", "get-url", "--push", "origin").startswith("unattended-push-refused:")
+    # A test suite that pushes to a repository on this disk still works.
+    git("config", "remote.origin.url", str(tmp_path / "local"))
+    identity = ("-c", "user.name=x", "-c", "user.email=x@example.invalid")
+    git(*identity, "commit", "-q", "--allow-empty", "-m", "Start")
+    git("push", "-q", "origin", "HEAD:refs/heads/x")
+
+
+@pytest.mark.parametrize(
+    "url, push_url, rule",
+    [
+        ("https://h.invalid/o/r", "git@h.invalid:o/r", ""),
+        ("https://h.invalid/o/r", "/srv/it's here/r", ""),
+        ("https://h.invalid/o/r", "", '[url "git@h.invalid:"]\npushInsteadOf = https://h.invalid/'),
+        ("short:o/r", "", '[url "git@h.invalid:"]\ninsteadOf = short:'),
+        ("org-1@h.invalid:o/r", "", ""),
+        ("alias:o/r", "", ""),
+    ],
+)
+def test_an_unattended_push_is_refused_whatever_address_the_remote_uses(
+    tmp_path: Path, url: str, push_url: str, rule: str
+) -> None:
+    (tmp_path / "global").write_text(rule)
+    given = {**os.environ, "GIT_CONFIG_GLOBAL": str(tmp_path / "global"), "GIT_SSH_COMMAND": "true"}
+
+    def git(*args: str, env: dict[str, str] = given) -> subprocess.CompletedProcess[str]:
+        command = ["git", "-C", str(tmp_path), "-c", "user.name=x", "-c", "user.email=x@y", *args]
+        return subprocess.run(command, env=env, capture_output=True, text=True)
+
+    git("init", "-q")
+    git("commit", "-q", "--allow-empty", "-m", "Start")
+    git("config", "remote.origin.url", url)
+    git("config", "remote.other.pushurl", "")
+    if push_url:
+        git("config", "remote.origin.pushurl", push_url)
+    env = unattended_env(given, tmp_path)
+    assert "unattended-push-refused" in git("push", "origin", "HEAD:refs/heads/x", env=env).stderr
+    assert "refused" not in git("remote", "get-url", "origin", env=env).stdout, "fetching works"
+
+
+def test_codex_output_stays_readable_when_its_result_breaks_the_schema(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = tmp_path / "codex"
+    fake.write_text(
+        f"#!{sys.executable}\n"
+        "import json, sys\n"
+        "sys.stdin.read()\n"
+        "final = json.dumps({'answer': 'P1 finding', 'extra': 1})\n"
+        "open(sys.argv[sys.argv.index('-o') + 1], 'w').write(final)\n"
+        "print(json.dumps({'type': 'thread.started', 'thread_id': 't-1'}))\n"
+        "item = {'type': 'agent_message', 'text': final}\n"
+        "print(json.dumps({'type': 'item.completed', 'item': item}))\n",
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+    monkeypatch.setattr(codex, "_select_codex_bin", lambda: str(fake))
+    schema = {
+        "type": "object",
+        "additionalProperties": False,
+        "properties": {"answer": {"type": "string"}},
+    }
+    result = codex.run_agent(tmp_path, "Role", "Prompt", schema, sandbox="read-only")
+    assert result.result is None
+    assert result.raw_text is not None and "P1 finding" in result.raw_text
 
 
 @pytest.mark.parametrize("launcher", [["/app/stackos"], ["/venv/python", "-m", "stackos"]])

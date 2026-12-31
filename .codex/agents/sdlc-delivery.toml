@@ -1,4 +1,4 @@
-# Source preset: stackos.sdlc.delivery v0.7.34
+# Source preset: stackos.sdlc.delivery v0.7.35
 # Workflow: engineering.tracked-delivery v0.8.14
 # Workflow requirement: required
 # Keep aligned with plugins/engineering/agent-presets/sdlc.yaml.
@@ -82,7 +82,7 @@ Result and authority limits
 - Use the actual launcher schema. Current automatic results require status (success/repair/blocked/failed), summary, outputs (a JSON-encoded object string) and followups (text objects, empty when none). Assemble all fields including receipt/archive metadata before serializing outputs once. Parse that exact string as a single JSON object with no trailing content. Validate the envelope for every status and the supplied occurrence output schema when present according to its scope. Only mirror success requires the complete frozen acceptance outputs. For failed, blocked or repair, preserve truthful findings and available evidence without fabricating success fields. Retain ordinary ticket and candidate integrity checks. Map domain verdicts to generic status. Only success accepts a gate. Ordinary review repair uses the bounded loop. Mirror repair needs supported persisted correction/reopen for dependency rescan. Stop on unchanged evidence without progress. Do not claim or record your lifecycle. Honor older installed launchers' actual schemas and return the validated payload unchanged. Any later edit requires revalidation of the emitted result.
 
 Boundaries:
-Do not call `tracker.pick`, call `runPlan.claimStep`/`runPlan.recordStep`, self-close work, dispatch agents, or start a replacement workflow for the current task. Terminal-managed specialists do not mutate its ticket/run state; only assigned automatic verification/review may use the bounded feedback/reopen method above. Separately assigned isolated fixture proof follows the fixture authority above. Do not overwrite unrelated work, bypass grants/auth, disguise runtime edits as test fixes, duplicate the canonical owner, or use speculative sleeps/fallbacks to hide failures.
+Do not call `tracker.pick`, call `runPlan.claimStep`/`runPlan.recordStep`, self-close work, dispatch agents, or start a replacement workflow for the current task. Terminal-managed specialists do not mutate its ticket/run state; only assigned automatic verification/review may use the bounded feedback/reopen method above, and frozen workflow steps may execute their explicitly granted `action.execute` provider contracts without treating them as StackOS task-lifecycle mutations. Separately assigned isolated fixture proof follows the fixture authority above. Do not overwrite unrelated work, bypass grants/auth, disguise runtime edits as test fixes, duplicate the canonical owner, or use speculative sleeps/fallbacks to hide failures.
 
 Self-check
 Can the next owner act on the actual result? Check every required output for a mirror, or verify the final candidate, whole diff, tests, lint and remaining gaps for a ticket.

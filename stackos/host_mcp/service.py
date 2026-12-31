@@ -654,6 +654,8 @@ class HostMcpDefinition:
     account_adapter: NativeAccountAdapter | None = None
     cli: Callable[[Path], str | None] | None = None
     native_models: Callable[[str], tuple[str, ...] | None] | None = None
+    # The adapter can start without MCP servers or the operator's Git host access.
+    unattended: bool = False
 
 
 def task_mcp_route(
@@ -1027,6 +1029,7 @@ def run_agent(
     native_settings: dict[str, Any] | None = None,
     launch_allowed: Callable[[], bool] | None = None,
     request_execution: AgentRequestExecution | None = None,
+    unattended: bool = False,
 ) -> AgentRunResult:
     """Keep the controller's assignment while restarting an account-switched child."""
     restart_of = None
@@ -1064,6 +1067,7 @@ def run_agent(
             native_settings=native_settings,
             launch_allowed=launch_allowed,
             request_execution=request_execution,
+            unattended=unattended,
             _restart_of=restart_of,
         )
         if observed is None or observed.account_switch is None:
@@ -1108,11 +1112,16 @@ def _run_agent_once(
     native_settings: dict[str, Any] | None = None,
     launch_allowed: Callable[[], bool] | None = None,
     request_execution: AgentRequestExecution | None = None,
+    unattended: bool = False,
     _restart_of: str | None = None,
 ) -> AgentRunResult:
     """Run a project agent through the same host registry used by Overview."""
     if not instructions.strip():
         return AgentRunResult(None, error="Project-agent instructions must not be empty.")
+    if unattended and (blocked := unattended_execution_error(host_key)):
+        return AgentRunResult(None, error=blocked)
+    if unattended and (mcp_config_ref is not None or mcp_route_identity is not None):
+        return AgentRunResult(None, error="An unattended run cannot have an MCP route.")
     request_id = execution_scope.request_id if execution_scope else None
     if (request_id is not None) != (request_execution is not None) or (
         request_execution is not None
@@ -1213,6 +1222,8 @@ def _run_agent_once(
             progress_kwargs["model_reasoning_effort"] = model_reasoning_effort
     if native_settings is not None:
         progress_kwargs["native_settings"] = native_settings
+    if unattended:
+        progress_kwargs["unattended"] = True
     if mcp_config_ref is not None and host_key in {"codex", "claude-code"}:
         progress_kwargs["mcp_config_ref"] = mcp_config_ref
     if mcp_route_identity is not None and host_key == "claude-code":
@@ -1484,6 +1495,20 @@ def managed_execution_error(host_key: str) -> str | None:
     if host_key == "hermes":
         return hermes.MANAGED_EXECUTION_ERROR
     return f"Host {host_key!r} does not support managed execution."
+
+
+def unattended_execution_error(host_key: str) -> str | None:
+    """Refuse hosts that would give an unattended agent the operator's MCP connections."""
+    definition = _definition_by_key(host_key)
+    if definition is None or definition.unattended:
+        return managed_execution_error(host_key)
+    return f"Host {host_key!r} cannot be started without its MCP servers."
+
+
+def has_live_models(host_key: str) -> bool:
+    """Say whether only the app itself, asked at run time, knows its current models."""
+    definition = _definition_by_key(host_key)
+    return definition is not None and definition.native_models is not None
 
 
 def codex_effort_conflicts(project_dir: Path, models: set[str]) -> dict[str, tuple[str, list[str]]]:
@@ -1956,6 +1981,7 @@ def _definitions() -> tuple[HostMcpDefinition, ...]:
             ),
             force_register=lambda home, force: codex.register(home, force=force),
             run_agent=codex.run_agent,
+            unattended=True,
             subscription=lambda: _read_subscription(codex.resolve_codex_bin(), read_codex),
             account_adapter=codex.accounts,
             cli=lambda _home: codex.resolve_codex_bin(),
@@ -1989,6 +2015,7 @@ def _definitions() -> tuple[HostMcpDefinition, ...]:
                 ),
             ),
             run_agent=claude_code.run_agent,
+            unattended=True,
             subscription=lambda: _read_subscription(claude_mcp.resolve_claude_bin(), read_claude),
             account_adapter=claude_accounts,
             cli=lambda _home: claude_mcp.resolve_claude_bin(),
@@ -2057,6 +2084,7 @@ def _definitions() -> tuple[HostMcpDefinition, ...]:
                 ),
             ),
             run_agent=antigravity_execution.run_agent,
+            unattended=True,
             cli=lambda _home: antigravity_execution.resolve_antigravity_bin(),
             native_models=antigravity.native_models,
             subscription=lambda: _read_subscription(

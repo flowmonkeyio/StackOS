@@ -1194,6 +1194,7 @@ def test_codex_managed_cancellation_without_task_route(project, monkeypatch, pay
     assert result.result == (final if payload == "valid" else None)
     assert result.error.startswith("Codex invocation cancelled by managed process control.")
     assert ("Invalid Codex result" in result.error) is (payload in {"not JSON", "wrong schema"})
+    assert "cancelled-thread" in result.raw_text, "a caller must see what was already said"
 
 
 @pytest.mark.parametrize("valid_final", [True, False])
@@ -1683,3 +1684,145 @@ def test_plain_stdout_auth_failure_is_preserved_at_zero_exit(project, monkeypatc
     result = run_agent(host, project, "Instructions", "packet", SCHEMA)
     assert not result.ok
     assert "No credentials for selected model" in result.error
+
+
+@pytest.mark.parametrize("trouble", ["", "from_plugin", "GIT_CONFIG_PARAMETERS", "no sandbox"])
+def test_unattended_codex_starts_only_with_its_limits_in_place(tmp_path, monkeypatch, trouble):
+    """Native 0.180.0 merges an empty mcp_servers table, so each server is named instead."""
+    launched, stubborn = [], trouble == "from_plugin"
+
+    def listing(_binary, arguments, *, cwd, env=None):
+        assert cwd == tmp_path
+        if arguments[0] == "sandbox":
+            shown = [f"{name}={value}" for name, value in env.items() if name != trouble]
+            failed = trouble == "no sandbox"
+            return subprocess.CompletedProcess([], failed, "\n".join(shown), trouble)
+        off = {part for part in arguments if part.endswith(".enabled=false")}
+        servers = {"stackos": "mcp_servers.stackos.enabled=false", "saved_off": None}
+        rows = [{"name": n, "enabled": bool(o) and o not in off} for n, o in servers.items()]
+        if "plugins" not in arguments or stubborn:
+            rows.append({"name": "from_plugin", "enabled": True})
+        return subprocess.CompletedProcess([], 0, json.dumps(rows), "")
+
+    def execute(command, **kwargs):
+        if command[0] == "git":
+            return subprocess.CompletedProcess(command, 0, b"", b"")
+        launched.append((command, kwargs["env"]))
+        Path(command[command.index("-o") + 1]).write_text('{"summary":"checked"}')
+        return subprocess.CompletedProcess(
+            command, 0, '{"type":"thread.started","thread_id":"t"}', ""
+        )
+
+    monkeypatch.setattr(codex, "_select_codex_bin", lambda: "/native/codex")
+    monkeypatch.setattr(codex, "_run_codex", listing)
+    monkeypatch.setattr(codex.subprocess, "run", execute)
+    result = run_agent("codex", tmp_path, "role", "prompt", SCHEMA, unattended=True)
+    if trouble:
+        assert launched == [] and trouble in result.error
+        return
+    assert result.ok, result.error
+    ((command, env),) = launched
+    assert "mcp_servers.stackos.enabled=false" in command
+    assert (
+        command[command.index("plugins") - 1] == command[command.index("apps") - 1] == "--disable"
+    )
+    assert env["GH_CONFIG_DIR"] == "/dev/null"
+
+
+def test_unattended_claude_has_no_mcp_server_and_no_git_host_sign_in(tmp_path, monkeypatch):
+    launched = []
+    monkeypatch.setattr(claude_code.claude_mcp, "resolve_claude_bin", lambda: "/native/claude")
+    monkeypatch.setattr(claude_code, "_native_version", lambda *_: "2.1.353")
+    monkeypatch.setattr(
+        claude_code,
+        "execute_json_agent",
+        lambda *args, **_: launched.append((args[0], args[6])) or AgentRunResult(1),
+    )
+    for sandbox in ("workspace-write", "read-only"):
+        run_agent(
+            "claude-code", tmp_path, "role", "prompt", SCHEMA, sandbox=sandbox, unattended=True
+        )
+    run_agent("claude-code", tmp_path, "role", "prompt", SCHEMA)
+    for command, env in launched[:2]:
+        assert json.loads(command[command.index("--mcp-config") + 1]) == {"mcpServers": {}}
+        assert "--strict-mcp-config" in command
+        assert command[command.index("--disallowedTools") + 1] == "mcp__*"
+        assert env["GH_CONFIG_DIR"] == "/dev/null"
+    assert "--strict-mcp-config" not in launched[2][0], "tracked delivery keeps its connection"
+
+
+def test_a_host_that_cannot_drop_its_mcp_servers_never_runs_unattended(tmp_path, monkeypatch):
+    monkeypatch.setattr(grok, "resolve_grok_bin", lambda _: pytest.fail("must not be looked up"))
+    result = run_agent("grok", tmp_path, "role", "prompt", SCHEMA, unattended=True)
+    assert "without its MCP servers" in result.error
+    assert "without its MCP servers" in service.unattended_execution_error("grok")
+    assert "managed execution" in service.unattended_execution_error("nowhere").lower()
+    assert service.unattended_execution_error("codex") is None
+    routed = run_agent(
+        "codex", tmp_path, "role", "prompt", SCHEMA, unattended=True, mcp_config_ref={"path": "x"}
+    )
+    assert routed.error == "An unattended run cannot have an MCP route."
+
+
+@pytest.mark.parametrize("trouble", ["", "dotted.server"])
+def test_unattended_codex_overrides_native_settings_and_rejects_dotted_mcp_names(
+    tmp_path, monkeypatch, trouble
+):
+    seen, launched = [], []
+
+    def listing(_binary, arguments, *, cwd, env=None):
+        assert cwd == tmp_path.resolve()
+        seen.append(arguments)
+        if arguments[0] == "sandbox":
+            assert 'model_reasoning_summary="concise"' in arguments
+            assert "features.plugins=false" in arguments
+            shown = [f"{name}={value}" for name, value in env.items()]
+            return subprocess.CompletedProcess([], 0, "\n".join(shown), "")
+        assert arguments.index('model_reasoning_summary="concise"') < arguments.index(
+            "features.plugins=false"
+        )
+        plugins_on = "features.plugins=true" in arguments and arguments.index(
+            "features.plugins=true"
+        ) > arguments.index("features.plugins=false")
+        rows = [{"name": "plugin_srv", "enabled": True}] if plugins_on else []
+        if trouble and not any(a.endswith(".enabled=false") for a in arguments):
+            rows.append({"name": trouble, "enabled": True})
+        return subprocess.CompletedProcess([], 0, json.dumps(rows), "")
+
+    def execute(command, **kwargs):
+        if command[0] == "git":
+            return subprocess.CompletedProcess(command, 0, b"", b"")
+        launched.append(command)
+        Path(command[command.index("-o") + 1]).write_text('{"summary":"checked"}')
+        return subprocess.CompletedProcess(
+            command, 0, '{"type":"thread.started","thread_id":"t"}', ""
+        )
+
+    monkeypatch.setattr(codex, "_select_codex_bin", lambda: "/native/codex")
+    monkeypatch.setattr(codex, "_run_codex", listing)
+    monkeypatch.setattr(codex.subprocess, "run", execute)
+    if not trouble:
+        effective = codex.without_mcp_servers(
+            tmp_path,
+            "/native/codex",
+            ["-c", 'model_reasoning_summary="concise"', "-c", "features.plugins=true"],
+        )
+        assert effective.index("features.plugins=true") < effective.index("features.plugins=false")
+    result = run_agent(
+        "codex",
+        tmp_path,
+        "role",
+        "prompt",
+        SCHEMA,
+        unattended=True,
+        native_settings={"model_reasoning_summary": "concise", "features": {"shell_tool": False}},
+    )
+    if trouble:
+        assert launched == [] and "cannot be switched off" in result.error
+        return
+    assert result.ok, result.error
+    (command,) = launched
+    assert command.index('model_reasoning_summary="concise"') < command.index(
+        "features.plugins=false"
+    )
+    assert any(args[0] == "sandbox" and "features.plugins=false" in args for args in seen)

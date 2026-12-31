@@ -17,7 +17,7 @@ from stackos.host_mcp.bridge import (
     is_stackos_bridge_command,
     resolve_bridge_command,
 )
-from stackos.host_mcp.discovery import subprocess_env_for_cli
+from stackos.host_mcp.discovery import subprocess_env_for_cli, unattended_env
 from stackos.host_mcp.progress import MessagesStream
 from stackos.host_mcp.result import (
     AgentRunResult,
@@ -51,11 +51,16 @@ def run_agent(
     on_model: Callable[[ModelObservation], None] | None = None,
     mcp_config_ref: dict[str, str] | None = None,
     mcp_route_identity: dict[str, str] | None = None,
+    unattended: bool = False,
 ) -> AgentRunResult:
     cli = claude_mcp.resolve_claude_bin()
     if cli is None:
         return AgentRunResult(None, error="No Claude Code CLI was found by host discovery.")
     env = {**subprocess_env_for_cli(cli), "STACKOS_WORKSPACE_ROOT": str(project_dir.resolve())}
+    if unattended:
+        if mcp_config_ref is not None or mcp_route_identity is not None:
+            return AgentRunResult(None, error="An unattended run cannot have an MCP route.")
+        env = unattended_env(env, project_dir)
     try:
         routed = (
             task_mcp_config(project_dir, mcp_config_ref)
@@ -94,15 +99,18 @@ def run_agent(
         "auto" if sandbox == "workspace-write" else "dontAsk",
     ]
     if sandbox == "read-only":
-        command += ["--tools", "Read,Glob,Grep", "--disallowedTools", "mcp__*"]
+        command += ["--tools", "Read,Glob,Grep"]
+    if sandbox == "read-only" or unattended:
+        command += ["--disallowedTools", "mcp__*"]
     if model is not None:
         command += ["--model", model]
     if model_reasoning_effort is not None:
         command += ["--effort", model_reasoning_effort]
     if resume_thread_id is not None:
         command += ["--resume", resume_thread_id]
-    if mcp_config_ref is not None:
-        command += ["--mcp-config", json.dumps({"mcpServers": routed}), "--strict-mcp-config"]
+    if mcp_config_ref is not None or unattended:
+        servers = {"mcpServers": routed or {}}
+        command += ["--mcp-config", json.dumps(servers), "--strict-mcp-config"]
     native_version = _native_version(cli, project_dir)
 
     def decode(stdout: str) -> AgentRunResult:

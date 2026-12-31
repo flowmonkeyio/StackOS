@@ -14,8 +14,8 @@ import pytest
 from stackos.host_mcp import run_agent, service
 from stackos.host_mcp.adapters import antigravity_execution as native
 from stackos.host_mcp.adapters.retired_gemini import remove_owned_registration
-from stackos.host_mcp.agent_execution import ManagedProcessControl
-from stackos.host_mcp.result import normalize_usage
+from stackos.host_mcp.agent_execution import ManagedProcessControl, execute_json_agent
+from stackos.host_mcp.result import AgentRunResult, normalize_usage
 
 SCHEMA = {"type": "object", "properties": {"summary": {"type": "string"}}, "required": ["summary"]}
 COUNTS = {
@@ -842,6 +842,34 @@ def test_session_local_policy_keeps_scoped_mcp_and_sandbox_controls(tmp_path, mo
     )
 
 
+def test_an_unattended_session_denies_every_mcp_tool(tmp_path):
+    """Deny wins over ask and allow, and over tools a server declares read-only."""
+    path = tmp_path / ".gemini/antigravity-cli/settings.json"
+    path.parent.mkdir(parents=True)
+    saved = {"allow": ["mcp(stackos/toolbox_call)"], "deny": ["command(rm)"]}
+    path.write_text(json.dumps({"permissions": saved}))
+    for sandbox in ("normal", "workspace-write"):
+        rules = native._session_settings(sandbox, tmp_path, unattended=True)["permissions"]
+        assert rules["deny"] == ["command(rm)", "mcp(*)"]
+        assert rules["allow"] == saved["allow"]
+
+
+@pytest.mark.parametrize("unattended", [True, False])
+def test_only_an_unattended_launch_loses_its_connections(tmp_path, monkeypatch, unattended):
+    launched = {}
+
+    def execute(command, _folder, _input, _schema, _host, _decode, env, **_options):
+        settings = json.loads(command[command.index("--settings") + 1])
+        launched.update(rules=settings["permissions"], env=env)
+        return AgentRunResult(0, result={"summary": "done"})
+
+    monkeypatch.setattr(native, "resolve_antigravity_bin", lambda: "/bin/agy")
+    monkeypatch.setattr(native, "execute_json_agent", execute)
+    assert run_agent("antigravity", tmp_path, "role", "go", SCHEMA, unattended=unattended).ok
+    assert ("mcp(*)" in launched["rules"].get("deny", [])) is unattended
+    assert (launched["env"].get("GH_CONFIG_DIR") == "/dev/null") is unattended
+
+
 def test_session_policy_preserves_saved_ask_and_deny_without_writes(tmp_path):
     path = tmp_path / ".gemini/antigravity-cli/settings.json"
     path.parent.mkdir(parents=True)
@@ -1025,3 +1053,50 @@ def test_retired_cleanup_preserves_ambiguous_entries_byte_for_byte(tmp_path, ext
     )
     before = path.read_bytes()
     assert remove_owned_registration(tmp_path) is None and path.read_bytes() == before
+
+
+def test_terminal_response_text_requires_one_clean_matching_success():
+    def text(change=lambda events: None, **options):
+        events = documented_stream(**options)
+        change(events)
+        return native.extract_terminal_response_text("\n".join(json.dumps(e) for e in events))
+
+    expected = '{"summary":"untrusted assistant text"}'
+    assert text() == expected
+    assert text(structured=False) == expected
+    assert text(status="CANCELLED") is None
+    terminal_faults = (
+        {"conversation_id": "another-conversation"},
+        {"conversation_id": None},
+        {"error": "late failure"},
+        {"error": ""},
+        {"response": ""},
+    )
+    for fault in terminal_faults:
+        assert text(lambda events, fault=fault: events[-1]["result"].update(fault)) is None
+    assert text(lambda events: events.append(events[-1])) is None
+    assert native.extract_terminal_response_text('{"verdict": "PASS"}') is None
+    assert native.extract_terminal_response_text("") is None
+
+
+def test_raw_output_reaches_the_caller_without_changing_the_result(tmp_path, monkeypatch):
+    events = documented_stream(structured=False)
+    events[0]["init"]["cwd"] = str(tmp_path.resolve())
+    output = "\n".join(json.dumps(event) for event in events)
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda command, **kwargs: subprocess.CompletedProcess(command, 0, output, ""),
+    )
+    result = execute_json_agent(
+        [sys.executable],
+        tmp_path,
+        "prompt",
+        SCHEMA,
+        "Antigravity",
+        native.decode_result,
+        {},
+    )
+    assert result.result is None and result.error == native.MISSING_STRUCTURED_OUTPUT
+    assert result.raw_text == output
+    assert output not in repr(result)
