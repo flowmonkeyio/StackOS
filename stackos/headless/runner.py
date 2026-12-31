@@ -25,6 +25,7 @@ from stackos.db.connection import make_engine
 from stackos.db.models import TrackerTask
 from stackos.headless.config import (
     RepoContract,
+    _derive_default_gate_command,
     _load_bounded_slice_module,
     filter_contracts_by_project,
     inspect_repo_preset_pins,
@@ -63,6 +64,7 @@ from stackos.headless.tracker import (
     comment_author_ref,
     connect_tracker,
     evaluate_parked_issue_resume,
+    format_delivery_note,
     owner_hold_cleared,
     parse_iso,
 )
@@ -208,11 +210,23 @@ def _checkout_readiness(contract: RepoContract) -> dict[str, Any]:
     }
 
 
+def _missing_gate_error(contract: RepoContract) -> str:
+    return (
+        f"No deterministic gate command configured or detected for {contract.name}. "
+        "Supply --gate-cmd or optional gateCommand in canonical repos.yaml."
+    )
+
+
 def _delivery_base_readiness(
     contract: RepoContract, resolver: VersionedPresetResolver
 ) -> dict[str, Any]:
     presets = resolver.resolve_contract_presets(contract)
-    ok = contract.source_revision is not None and not any(p.hard_stop for p in presets)
+    error = None
+    if contract.source_revision is None:
+        error = f"Base branch {contract.base_branch!r} not found in {contract.repo_path}"
+    elif not contract.gate_command:
+        error = _missing_gate_error(contract)
+    ok = error is None and not any(p.hard_stop for p in presets)
     if contract.project_id is None:
         setup_receipt = "not_linked"
     elif resolver.setup_activation_pending(None, contract.project_id):
@@ -227,11 +241,7 @@ def _delivery_base_readiness(
         "ok": ok,
         "base_branch": contract.base_branch,
         "source_revision": contract.source_revision,
-        "error": (
-            None
-            if contract.source_revision
-            else f"Base branch {contract.base_branch!r} not found in {contract.repo_path}"
-        ),
+        "error": error,
         "root_checkout_dirty": _root_checkout_dirty(contract.repo_path),
         "gate_command": list(contract.gate_command) if contract.gate_command else None,
         "setup_receipt": setup_receipt,
@@ -933,10 +943,7 @@ def deliver_issue(
 
     effective_gate = gate_command_override or contract.gate_command
     if not effective_gate:
-        raise RuntimeError(
-            f"No deterministic gate command configured or detected for {contract.name}. "
-            "Supply --gate-cmd or optional gateCommand in canonical repos.yaml."
-        )
+        raise RuntimeError(_missing_gate_error(contract))
     effective_max_files = max_files_override or contract.max_files
     effective_globs = (
         allowed_globs_override
@@ -973,13 +980,19 @@ def deliver_issue(
         )
         lease_mgr.heartbeat(lease.leaseId, worktree_path=worktree)
         if base_sha != contract.source_revision:
-            # A fetch or a resumed worktree selected another revision. Its pins decide.
+            # A fetch or a resumed worktree selected another revision. Its files decide.
             contract = replace(
                 contract,
                 source_revision=base_sha,
                 base_ref_preset_pins=inspect_repo_preset_pins(contract.repo_path, git_ref=base_sha),
             )
             _require_presets(contract, resolver)
+            if contract.gate_is_derived:
+                gate = _derive_default_gate_command(contract.repo_path, base_sha)
+                contract = replace(contract, gate_command=gate)
+                effective_gate = gate_command_override or gate
+                if not effective_gate:
+                    raise RuntimeError(_missing_gate_error(contract))
         declared_paths = resolve_declared_paths(
             worktree, contract.declared_role_paths, repo_root=contract.repo_path
         )
@@ -1343,8 +1356,7 @@ def deliver_issue(
                     tracker.transition(issue, policy.review_state, attempt=lease.leaseId)
                     comment_id = tracker.post_comment(
                         issue,
-                        "Verified candidate passed deterministic proof and "
-                        f"independent review{quorum_note}.\nDraft PR opened: {pr_url}",
+                        format_delivery_note(issue_id=issue_key, pr_url=pr_url, note=quorum_note),
                         attempt=lease.leaseId,
                     )
                 except TrackerError as exc:
@@ -1699,6 +1711,12 @@ def _parked_reply_to_resume(
     cursor = _read_owner_reply_cursor(run_logs_dir)
     answered_through = _answered_through(cursor)
     authorized = tracker.authorized_owner_refs(issue)
+    if not authorized:
+        raise ValueError(
+            "Nobody may answer for the owner. Assign the issue to a person other than the "
+            "connected account, or list a user in owner_principal_refs. The connected "
+            f"account is {tracker.viewer_ref()}"
+        )
     active = cursor["active_claim"]
     if (
         active is not None
@@ -1803,17 +1821,23 @@ def watch_once(
         }
 
     def deliver(action: str, issue_id: str, project_id: int | None, **reply: Any) -> dict[str, Any]:
-        outcome = deliver_fn(
-            issue_id,
-            project_selector=project_selector or str(project_id),
-            reviewer_mode=reviewer_mode,
-            owner_label=owner_label,
-            settings=resolved_settings,
-            operation_call=operation_call,
-            cwd=cwd,
-            home=home,
-            **reply,
-        )
+        try:
+            outcome = deliver_fn(
+                issue_id,
+                project_selector=project_selector or str(project_id),
+                reviewer_mode=reviewer_mode,
+                owner_label=owner_label,
+                settings=resolved_settings,
+                operation_call=operation_call,
+                cwd=cwd,
+                home=home,
+                **reply,
+            )
+        except SliceLeaseCorruptError:
+            raise
+        except SliceLeaseConflictError as exc:
+            # Another delivery won the race after this tick's lease check. Poll again later.
+            return tick("busy", issue_id=issue_id, reason=str(exc))
         return tick(action, issue_id=issue_id, outcome=outcome.to_dict())
 
     # 1. Check parked worktrees for an owner reply.

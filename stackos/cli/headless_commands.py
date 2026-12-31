@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import json
 import shlex
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 import typer
 
@@ -189,11 +189,17 @@ def headless_watch(
     """Poll each project's tracker queue and resume parked issues that their owner answered."""
     from stackos.headless.runner import run_watch_loop
 
-    def _emit(tick: dict[str, object]) -> None:
+    def _emit(tick: dict[str, Any]) -> None:
         if json_output:
             typer.echo(json.dumps(tick))
         else:
             typer.echo(f"[watch] action={tick.get('action')} issue={tick.get('issue_id') or '-'}")
+            if tick.get("reason"):
+                typer.echo(f"    {tick['reason']}")
+            for parked in tick.get("parked_needs_attention") or []:
+                typer.echo(f"    {parked['issue_id']} needs attention: {parked['reason']}")
+            for skipped in tick.get("skipped_projects") or []:
+                typer.echo(f"    project {skipped['project_id']} skipped: {skipped['error']}")
 
     try:
         run_watch_loop(

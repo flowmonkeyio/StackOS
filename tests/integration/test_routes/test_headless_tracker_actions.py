@@ -254,6 +254,103 @@ def test_headless_delivery_escalates_and_resumes_through_action_run(
     assert credential_ref
 
 
+def test_single_owner_can_answer_through_the_connected_account(
+    call: OperationCall,
+    settings: Settings,
+    project_id: int,
+    linear: FakeLinear,
+    delivery_repo: Path,
+    tmp_path: Path,
+) -> None:
+    credential_ref = _seed_linear_credential(settings=settings, project_id=project_id)
+    linear.issue["assignee"] = _BOT
+    kwargs: dict[str, Any] = {"settings": settings, "operation_call": call, "home": tmp_path}
+    blocked = {"status": "blocked", "summary": "Which retry cap applies?"}
+    deliver_issue(
+        "PROJ-101",
+        **kwargs,
+        fetch_remote=False,
+        builder_fn=lambda *_a: blocked,
+        publish_fn=lambda *_a, **_k: _PR_URL,
+    )
+    linear.issue["labels"]["nodes"].pop()
+    later = datetime.now(tz=UTC) + timedelta(seconds=5)
+    # Headless wrote this card. A later provider clock must not turn it into a reply.
+    linear.comments[-1]["createdAt"] = later.isoformat()
+    tick = watch_once(**kwargs)
+    assert tick["action"] == "idle"
+    assert "owner_principal_refs" in tick["parked_needs_attention"][0]["reason"]
+
+    viewer = call(
+        "action.run",
+        {
+            "project_id": project_id,
+            "action_ref": "linear.viewer.get",
+            "input_json": {},
+            "credential_ref": credential_ref,
+            "output_policy_json": {"mode": "inline"},
+            "response_mode": "raw",
+        },
+    )
+    viewer_ref = viewer["data"]["output_json"]["data"]["viewer"]["user_ref"]
+    assert viewer_ref in tick["parked_needs_attention"][0]["reason"]
+    call(
+        "workflowExtension.upsert",
+        {
+            "project_id": project_id,
+            "workflow_key": "engineering.bounded-slice",
+            "input_defaults_json": {"owner_principal_refs": [viewer_ref]},
+        },
+    )
+    tick = watch_once(**kwargs)
+    assert (tick["action"], tick["parked_needs_attention"]) == ("idle", [])
+
+    linear.add_comment("Use one retry.", _BOT, later + timedelta(seconds=1))
+    replies: list[Any] = []
+
+    def _build(_c: Any, _wt: Path, prompt: dict[str, Any]) -> dict[str, Any]:
+        replies.append(prompt["owner_reply"])
+        return blocked
+
+    tick = watch_once(
+        **kwargs,
+        deliver_fn=lambda issue_id, **kw: deliver_issue(
+            issue_id,
+            **kw,
+            fetch_remote=False,
+            builder_fn=_build,
+            publish_fn=lambda *_a, **_k: _PR_URL,
+        ),
+    )
+    assert tick["action"] == "resumed_parked"
+    assert replies == ["Use one retry."]
+
+
+def test_poll_reads_are_not_stored_unless_they_are_too_large(
+    call: OperationCall, settings: Settings, project_id: int, linear: FakeLinear
+) -> None:
+    _seed_linear_credential(settings=settings, project_id=project_id)
+    tracker = connect_tracker(project_id, settings=settings, call=call)
+    linear.issue["description"] = "stored-text-sentinel"
+    assert [x["identifier"] for x in tracker.queue_candidates()] == ["PROJ-101"]
+    assert {v["first"] for root, v in linear.requests if root == "issues"} == {25}
+
+    def _stored() -> list[str]:
+        engine = make_engine(settings.db_path)
+        with Session(engine) as session:
+            rows = [json.dumps(x.response_json) for x in session.exec(select(ActionCall)).all()]
+        engine.dispose()
+        return rows
+
+    assert _stored()
+    assert not any("stored-text-sentinel" in row for row in _stored())
+
+    linear.add_comment("x" * 300_000, _OWNER, datetime.now(tz=UTC))
+    issue = tracker.fetch_issue("PROJ-101")
+    assert len(issue["comments"]["nodes"][0]["body"]) == 300_000
+    assert [root for root, _ in linear.requests].count("comments") == 2
+
+
 def test_headless_never_repeats_a_write_with_an_unknown_outcome(
     call: OperationCall,
     settings: Settings,

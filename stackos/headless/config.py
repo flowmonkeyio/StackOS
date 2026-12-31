@@ -106,6 +106,7 @@ class RepoContract:
     gate_command: tuple[str, ...] | None
     allowed_write_globs: tuple[str, ...] | None
     source_revision: str | None = None
+    gate_is_derived: bool = False
     base_ref_preset_pins: dict[str, RepoPresetPin] = field(default_factory=dict)
     delivery_config: dict[str, Any] = field(default_factory=dict)
 
@@ -557,11 +558,8 @@ def load_repo_contracts(
             base_branch = entry.base_branch or ext_branch or _detect_default_branch(entry.repo_path)
             max_files = entry.max_files or ext_max or 5
             revision = resolve_source_revision(entry.repo_path, base_branch)
-            gate_cmd = (
-                entry.gate_command
-                or tracker_gate
-                or _derive_default_gate_command(entry.repo_path, revision)
-            )
+            configured_gate = entry.gate_command or tracker_gate
+            gate_cmd = configured_gate or _derive_default_gate_command(entry.repo_path, revision)
             contracts[name] = RepoContract(
                 name=name,
                 repo_path=entry.repo_path,
@@ -576,6 +574,7 @@ def load_repo_contracts(
                 gate_command=gate_cmd,
                 allowed_write_globs=entry.allowed_write_globs,
                 source_revision=revision,
+                gate_is_derived=configured_gate is None,
                 base_ref_preset_pins=(
                     inspect_repo_preset_pins(entry.repo_path, git_ref=revision) if revision else {}
                 ),

@@ -22,6 +22,7 @@ from jsonschema import ValidationError as JsonSchemaValidationError
 from jsonschema import validate
 from sqlmodel import Session
 
+from stackos.actions.repository.execution import MAX_TRANSIENT_OUTPUT_BYTES
 from stackos.cli_transport import DaemonAPIError, _read_daemon_token, daemon_request
 from stackos.config import Settings
 from stackos.db.connection import make_engine
@@ -42,11 +43,13 @@ _CONTRACT_KEYS = (
     "escalate",
     "comment",
 )
-_PAGE_SIZE = 100
-_MAX_PAGES = 20
+# Linear charges for the page size requested, not for the rows returned.
+_PAGE_SIZE = 25
+_MAX_PAGES = 40
 # Native issue reads return at most this many labels and do not say if more exist.
 _NATIVE_LABEL_LIMIT = 50
-_DECISION_CARD_HEADING = "### StackOS Decision Card"
+# Every comment that headless posts starts with this, so none can pass as an owner reply.
+_HEADLESS_COMMENT_PREFIX = "### StackOS "
 
 OperationCall = Callable[[str, dict[str, Any]], Any]
 
@@ -240,6 +243,13 @@ def _read_operation(call: OperationCall, name: str, arguments: dict[str, Any]) -
         ) from None
 
 
+def _exceeds_transient_limit(exc: DaemonAPIError) -> bool:
+    data = exc.payload.get("data") if isinstance(exc.payload, dict) else None
+    size = data.get("output_bytes") if isinstance(data, dict) else None
+    limit = data.get("max_inline_bytes") if isinstance(data, dict) else None
+    return isinstance(size, int) and isinstance(limit, int) and size > limit
+
+
 def _write_was_rejected(exc: Exception) -> bool:
     """Return True only when the daemon shows that the provider did not apply the write."""
     if not isinstance(exc, DaemonAPIError) or not isinstance(exc.payload, dict):
@@ -314,8 +324,18 @@ class ProjectTracker:
             raise ValueError(f"missing {root}")
         return value
 
+    def _call_read(self, name: str, request: dict[str, Any]) -> Any:
+        """Read without storing the result. Store it only when it is too large for that."""
+        transient = {"mode": "transient", "max_inline_bytes": MAX_TRANSIENT_OUTPUT_BYTES}
+        try:
+            return self._call(name, request | {"output_policy_json": transient})
+        except DaemonAPIError as exc:
+            if not _exceeds_transient_limit(exc):
+                raise
+        return self._call(name, request)
+
     def _read(self, contract: str, root: str, **arguments: Any) -> dict[str, Any]:
-        result = _read_operation(self._call, "action.run", self._request(contract, arguments))
+        result = _read_operation(self._call_read, "action.run", self._request(contract, arguments))
         try:
             return self._root(result, root)
         except ValueError as exc:
@@ -376,7 +396,7 @@ class ProjectTracker:
         return [node for page in self._pages(contract, root, **arguments) for node in page]
 
     def viewer_ref(self) -> str:
-        """Return the connected account's own user, whose comments never grant authority."""
+        """Return the connected account's own user."""
         if self._viewer_ref is None:
             ref = self._read("viewer", "viewer").get("user_ref")
             if not isinstance(ref, str) or not ref:
@@ -406,12 +426,16 @@ class ProjectTracker:
         return {**issue, "comments": {"nodes": comments}}
 
     def authorized_owner_refs(self, issue: dict[str, Any]) -> set[str]:
-        """Return the assignee and configured principals, never the connected account."""
+        """Return the configured principals and the assignee.
+
+        The connected account counts only when the project lists it as a principal. Being the
+        assignee is not enough, because agents also comment through that account.
+        """
         refs = set(self.policy.owner_principal_refs)
         assignee = _nested_ref(issue, "assignee", "user_ref")
-        if assignee:
+        if assignee and assignee != self.viewer_ref():
             refs.add(assignee)
-        return refs - {self.viewer_ref()}
+        return refs
 
     def transition(self, issue: dict[str, Any], state_name: str, *, attempt: str) -> None:
         team_ref = _nested_ref(issue, "team", "team_ref")
@@ -531,7 +555,7 @@ def format_decision_card(
     *, question: str, recommendation: str, blocked_step: str, issue_id: str
 ) -> str:
     return (
-        f"{_DECISION_CARD_HEADING} ({issue_id})\n\n"
+        f"{_HEADLESS_COMMENT_PREFIX}Decision Card ({issue_id})\n\n"
         f"- **Question:** {question.strip()}\n"
         f"- **Recommendation:** {recommendation.strip()}\n"
         f"- **Blocked step:** {blocked_step.strip()}"
@@ -541,6 +565,14 @@ def format_decision_card(
 def parse_iso(ts: str) -> datetime:
     dt = datetime.fromisoformat(ts.replace("Z", "+00:00"))
     return dt.astimezone(UTC) if dt.tzinfo else dt.replace(tzinfo=UTC)
+
+
+def format_delivery_note(*, issue_id: str, pr_url: str, note: str) -> str:
+    return (
+        f"{_HEADLESS_COMMENT_PREFIX}Delivery ({issue_id})\n\n"
+        "Verified candidate passed deterministic proof and "
+        f"independent review{note}.\nDraft PR opened: {pr_url}"
+    )
 
 
 @dataclass(frozen=True)
@@ -578,7 +610,7 @@ def evaluate_parked_issue_resume(
         and c.get("comment_ref")
         and c["comment_ref"] not in excluded
         and parse_iso(c["createdAt"]) > after
-        and not c["body"].lstrip().startswith(_DECISION_CARD_HEADING)
+        and not c["body"].lstrip().startswith(_HEADLESS_COMMENT_PREFIX)
         and comment_author_ref(c) in authorized_owner_refs
     ]
     if not replies:

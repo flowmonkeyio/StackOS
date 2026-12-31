@@ -1262,8 +1262,9 @@ project. The CLI reads no tracker key from the environment. Setup:
 | `queue_label`, `queue_state` | `stackos`, `Todo` | Issues that `watch` may claim |
 | `owner_principal_refs` | `[]` | `user_ref` values that may answer for the owner |
 
-Read `user_ref` values with `linear.users.list` in the same project. They are
-valid only for that project and account.
+Read `user_ref` values with `linear.viewer.get` (the connected account) or
+`linear.users.list` in the same project. They are valid only for that project
+and account.
 
 Only Linear issues are supported. Any other provider stops with
 `UNSUPPORTED_TRACKER_PROVIDER`. Use `tracker.startDelivery` for StackOS tasks.
@@ -1271,10 +1272,15 @@ When the selected projects use different accounts, `deliver` stops with
 `PROJECT_REQUIRED` until you pass `--project`.
 
 **Owner replies.** A parked issue resumes after the owner label is removed and
-the assignee, or a user in `owner_principal_refs`, adds a comment. Comments from
-the connected account never count, so connect an account other than the owner's.
-Each reply is used once. An issue with 50 or more labels counts as held, because
-Linear reads through StackOS return at most 50.
+an authorized user adds a comment. Authorized users are everyone in
+`owner_principal_refs`, plus the assignee when that is not the connected account.
+Linear acts as the person who connected it. If you connected your own account,
+add its `user_ref` to `owner_principal_refs`, or your replies do not count.
+Headless ignores its own comments, which start with `### StackOS`. Any other
+comment made through a listed account counts as a reply, including one from
+another agent. A parked issue that nobody may answer is listed in
+`parked_needs_attention`. Each reply is used once. An issue with 50 or more
+labels counts as held, because Linear reads through StackOS return at most 50.
 
 **Publishing.** Every push URL of `origin` must be on `github.com`, and the
 GitHub CLI `gh` must be signed in. Other hosts, including SSH host aliases and
@@ -1287,7 +1293,8 @@ created. There is no local-only delivery setting.
   `ACTION_REQUIRED` entry for each selected repository, with its source revision
   and preset pins (`PRESET_OK`, `REPO_PIN_BEHIND_LATEST`,
   `PRESET_ACTIVATION_PENDING`, `PRESET_VERSION_DEPRECATED`,
-  `PRESET_VERSION_MISSING`, `PRESET_DIGEST_MISMATCH`). `ok` is true, and the exit
+  `PRESET_VERSION_MISSING`, `PRESET_DIGEST_MISMATCH`). A repository without a
+  proof command is `ACTION_REQUIRED`. `ok` is true, and the exit
   code is 0, only when `local_runtime` and every selected repository are ready.
   Use `--project` to leave out a repository that needs action. `--offline` makes
   no daemon, tracker, GitHub or agent call and reports those parts as
@@ -1303,7 +1310,9 @@ created. There is no local-only delivery setting.
 - `stackos headless watch [--interval 60] [--project <id|slug|repo>] [--queue-label L] [--queue-state S] [--owner-label L] [--reviewer-mode single|triad] [--once] [--json]`
   resumes answered issues, then claims queued ones. A label or state option
   overrides the policy of every selected project. Pass `''` to drop a queue
-  filter. Each tick lists `skipped_projects` and `parked_needs_attention`.
+  filter. Each tick lists `skipped_projects` and `parked_needs_attention`. If
+  another delivery takes the lease or the project first, the tick reports `busy`
+  with the reason and polling goes on.
 
 If a tracker write ends in `TRACKER_WRITE_OUTCOME_UNKNOWN`, StackOS does not
 repeat it. Check the issue, then run `stackos headless deliver` again. An issue

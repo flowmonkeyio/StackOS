@@ -68,8 +68,10 @@ inputs:
     type: array
     default: []
     description: >-
-      Tracker users besides the assignee whose reply may resume a parked headless delivery.
-      Use this project's user_ref values from linear.users.list.
+      Tracker users whose reply may resume a parked headless delivery, in addition to an
+      assignee other than the connected account. List the connected account's own user_ref when
+      the owner connected it. Use this project's user_ref values from linear.viewer.get or
+      linear.users.list.
     schema: {type: array, items: {type: string, pattern: '^provider-object:'}}
 capability_requirements:
   - key: issue-work

@@ -2009,18 +2009,24 @@ def test_round3_f08_lease_bound_cursor_contender_race_and_scoped_preflight(
         thread_a.start()
 
         # Contender B enters watch_once when lease is initially vacant, then hits
-        # SliceLeaseConflictError inside deliver_issue after A acquires lease_A
-        # (or sees live_lease busy check before dispatch; test direct deliver_fn race too!).
-        with pytest.raises(SliceLeaseConflictError):
-            watch_once(
-                project_selector="scopedRepo",
-                settings=settings,
-                operation_call=daemon_b,
-                deliver_fn=lambda issue_id, **kw: deliver_issue(
+        # SliceLeaseConflictError inside deliver_issue after A acquires lease_A.
+        # deliver_issue raises; the watch tick reports busy so that polling goes on.
+        def _deliver_b(issue_id: str, **kw: Any) -> Any:
+            with pytest.raises(SliceLeaseConflictError) as conflict:
+                deliver_issue(
                     issue_id, **kw, fetch_remote=False, publish_fn=lambda *_a, **_k: "unused"
-                ),
-                home=tmp_path,
-            )
+                )
+            raise conflict.value
+
+        tick_b = watch_once(
+            project_selector="scopedRepo",
+            settings=settings,
+            operation_call=daemon_b,
+            deliver_fn=_deliver_b,
+            home=tmp_path,
+        )
+        assert (tick_b["action"], tick_b["issue_id"]) == ("busy", "PROJ-910")
+        assert tick_b["reason"]
         b_finished_conflict.set()
         thread_a.join(timeout=15.0)
 
@@ -2087,14 +2093,15 @@ def test_round3_f08_lease_bound_cursor_contender_race_and_scoped_preflight(
 
         daemon_busy = FakeTrackerDaemon(issue_b, on_issue_read=_inject_busy_slice)
         try:
-            with pytest.raises(SliceLeaseConflictError):
-                watch_once(
-                    project_selector="scopedRepo",
-                    settings=settings,
-                    operation_call=daemon_busy,
-                    deliver_fn=_deliver_unpublished,
-                    home=tmp_path,
-                )
+            busy_tick = watch_once(
+                project_selector="scopedRepo",
+                settings=settings,
+                operation_call=daemon_busy,
+                deliver_fn=_deliver_unpublished,
+                home=tmp_path,
+            )
+            assert busy_tick["action"] == "busy"
+            assert "PROJ-OTHER" in busy_tick["reason"]
         finally:
             for held in busy_lease_holder:
                 lease_mgr.release(held.leaseId)

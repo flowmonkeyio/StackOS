@@ -16,14 +16,21 @@ from typer.testing import CliRunner
 from stackos.cli import app
 from stackos.cli_transport import DaemonAPIError
 from stackos.config import Settings
-from stackos.db.models import TaskTracker, WorkflowTemplateExtension
+from stackos.db.models import (
+    TaskTracker,
+    TrackerItemStatus,
+    TrackerSourceKind,
+    TrackerTask,
+    WorkflowTemplateExtension,
+)
 from stackos.headless.config import load_repo_contracts
 from stackos.headless.jail import (
     check_write_scope,
     resolve_declared_paths,
     snapshot_protected_control_state,
 )
-from stackos.headless.lease import SliceLeaseConflictError
+from stackos.headless.lease import SliceLeaseConflictError, SliceLeaseCorruptError
+from stackos.headless.review import RawReviewerInvocation
 from stackos.headless.runner import (
     _claim_owner_reply,
     deliver_issue,
@@ -202,7 +209,7 @@ def test_partial_lists_are_never_used(tmp_path: Path, settings: Settings) -> Non
     tracker = connect_tracker(17, settings=settings, call=_endless)
     with pytest.raises(TrackerError, match="TRACKER_PAGINATION_LIMIT"):
         tracker.fetch_issue("PROJ-101")
-    assert pages == 20
+    assert pages == 40
 
 
 def test_full_label_page_counts_as_a_possible_owner_hold(
@@ -220,16 +227,241 @@ def test_full_label_page_counts_as_a_possible_owner_hold(
     assert [x["identifier"] for x in tracker.queue_candidates()] == ["PROJ-3"]
 
 
-def test_connected_account_is_never_an_owner(tmp_path: Path, settings: Settings) -> None:
+def test_connected_account_is_an_owner_only_when_listed(tmp_path: Path, settings: Settings) -> None:
     bind_project(settings, _repo(tmp_path, "acme-web"))
-    _extend(
-        settings, 17, input_defaults_json={"owner_principal_refs": [BOT_REF, "provider-object:pm"]}
-    )
+    own_issue = issue_doc("PROJ-101", repo="acme-web", assignee=BOT_REF)
     tracker = connect_tracker(17, settings=settings, call=FakeTrackerDaemon())
+    assert tracker.authorized_owner_refs(own_issue) == set()
+    assert tracker.authorized_owner_refs(issue_doc("PROJ-102", repo="acme-web")) == {OWNER_REF}
+
+    _extend(settings, 17, input_defaults_json={"owner_principal_refs": [BOT_REF]})
+    tracker = connect_tracker(17, settings=settings, call=FakeTrackerDaemon())
+    assert tracker.authorized_owner_refs(own_issue) == {BOT_REF}
+
+
+@pytest.mark.parametrize("assignee", [BOT_REF, None])
+def test_parked_issue_that_nobody_may_answer_is_reported(
+    tmp_path: Path, settings: Settings, assignee: str | None
+) -> None:
+    repo = _repo(tmp_path, "acme-web")
+    _configure(tmp_path, repo)
+    bind_project(settings, repo)
+    _park(repo, "PROJ-101")
+    reply = comment("reply", "Go.", _REPLY_AT, BOT_REF)
+    issue = issue_doc(
+        "PROJ-101", repo="acme-web", assignee=assignee, comments=[reply], labels=("needs-owner",)
+    )
+    tick = watch_once(
+        settings=settings,
+        operation_call=FakeTrackerDaemon(issue),
+        deliver_fn=_forbid_deliver,
+        home=tmp_path,
+    )
+    (parked,) = tick["parked_needs_attention"]
+    assert parked["issue_id"] == "PROJ-101"
+    assert "owner_principal_refs" in parked["reason"]
+    assert BOT_REF in parked["reason"]
+
+
+def test_own_comments_never_answer_for_a_listed_account(tmp_path: Path, settings: Settings) -> None:
+    repo = _repo(tmp_path, "acme-web")
+    _configure(tmp_path, repo)
+    bind_project(settings, repo)
+    _extend(settings, 17, input_defaults_json={"owner_principal_refs": [BOT_REF]})
+    issue = issue_doc("PROJ-101", repo="acme-web", assignee=BOT_REF)
+    daemon = FakeTrackerDaemon(issue)
+
+    def _pass(_c: Any, _wt: Path, _mode: Any, ctx: dict[str, Any]) -> list[Any]:
+        verdict = {
+            "verdict": "PASS",
+            "tree": ctx["candidate_tree_sha"],
+            "evidence": "Verified.",
+            "findings": [],
+        }
+        return [("reviewer", lambda _a: RawReviewerInvocation(structured_output=verdict))]
+
+    def _build(_c: Any, worktree: Path, _prompt: dict[str, Any]) -> dict[str, Any]:
+        (worktree / "src" / "app.py").write_text("VALUE = 2\n", encoding="utf-8")
+        return {"status": "ready", "summary": "Done"}
+
+    kwargs: dict[str, Any] = {
+        "settings": settings,
+        "operation_call": daemon,
+        "publish_fn": lambda *_a, **_k: "https://github.com/acme/web/pull/1",
+        "fetch_remote": False,
+        "home": tmp_path,
+    }
+    deliver_issue("PROJ-101", builder_fn=_build, reviewer_factory=_pass, **kwargs)
+    blocked = {"status": "blocked", "summary": "Question"}
+    deliver_issue("PROJ-101", builder_fn=lambda *_a: blocked, **kwargs)
+    issue["labels"] = {"nodes": []}
+    # Both headless comments stay newer than the park time, as a slow local clock would show.
+    parked_file = repo / ".stackos" / "runs" / "PROJ-101" / "parked.json"
+    parked = json.loads(parked_file.read_text(encoding="utf-8"))
+    parked |= {"parked_at": "2020-01-01T00:00:00+00:00", "bot_comment_id": None}
+    parked_file.write_text(json.dumps(parked), encoding="utf-8")
+    assert len(issue["comments"]["nodes"]) == 2
+    tick = watch_once(
+        settings=settings, operation_call=daemon, deliver_fn=_forbid_deliver, home=tmp_path
+    )
+    assert (tick["action"], tick["parked_needs_attention"]) == ("idle", [])
+
+
+# --- Lease races -----------------------------------------------------------------------------
+
+
+def test_watch_stays_alive_when_a_daemon_delivery_owns_the_project(
+    tmp_path: Path, settings: Settings
+) -> None:
+    repo = _repo(tmp_path, "acme-web")
+    _configure(tmp_path, repo)
+    bind_project(settings, repo)
+    engine = create_engine(f"sqlite:///{settings.db_path}")
+    with Session(engine) as session:
+        tracker = TaskTracker(project_id=17, key="default", name="Tracker", config_json={})
+        session.add(tracker)
+        session.flush()
+        assert tracker.id is not None
+        session.add(
+            TrackerTask(
+                project_id=17,
+                tracker_id=tracker.id,
+                key="T-1",
+                title="Daemon delivery",
+                status=TrackerItemStatus.IN_PROGRESS,
+                source_kind=TrackerSourceKind.MANUAL,
+                metadata_json={"delivery": {"status": "running", "project_dir": str(repo)}},
+            )
+        )
+        session.commit()
+    engine.dispose()
+    kwargs: dict[str, Any] = {
+        "settings": settings,
+        "operation_call": FakeTrackerDaemon(issue_doc("PROJ-101", repo="acme-web")),
+        "home": tmp_path,
+    }
+
+    def _deliver(issue_id: str, **kw: Any) -> Any:
+        return deliver_issue(issue_id, **kw, publish_fn=lambda *_a, **_k: "unused")
+
+    with pytest.raises(SliceLeaseConflictError, match="Daemon task_delivery"):
+        _deliver("PROJ-101", **kwargs)
+    tick = watch_once(**kwargs, deliver_fn=_deliver)
+    assert (tick["action"], tick["issue_id"]) == ("busy", "PROJ-101")
+    assert "Daemon task_delivery" in tick["reason"]
+
+    def _corrupt(*_a: Any, **_k: Any) -> Any:
+        raise SliceLeaseCorruptError("unreadable")
+
+    with pytest.raises(SliceLeaseCorruptError):
+        watch_once(**kwargs, deliver_fn=_corrupt)
+
+
+# --- Proof gate revision ---------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("configured", "override", "scripts", "expected"),
+    [
+        (False, None, {"test": "true", "verify": "true"}, "npm run verify"),
+        (False, ("custom",), {"test": "true", "verify": "true"}, "custom"),
+        (True, None, {"test": "true", "verify": "true"}, f"{sys.executable} -c pass"),
+        (False, None, {}, None),
+        (False, ("custom",), {}, "custom"),
+    ],
+)
+def test_derived_gate_follows_the_fetched_base(
+    tmp_path: Path,
+    settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+    configured: bool,
+    override: tuple[str, ...] | None,
+    scripts: dict[str, str],
+    expected: str | None,
+) -> None:
+    repo = _repo(tmp_path, "acme-web")
+
+    def _commit_scripts(root: Path, value: dict[str, str]) -> None:
+        (root / "package.json").write_text(json.dumps({"scripts": value}), encoding="utf-8")
+        _git(root, "add", "package.json")
+        _git(root, "commit", "-m", "scripts")
+        _git(root, "push", "origin", "main")
+
+    _commit_scripts(repo, {"test": "true"})
+    other = tmp_path / "other"
+    _git(tmp_path, "clone", str(tmp_path / "acme-web-origin.git"), str(other))
+    _commit_scripts(other, scripts)
+    _configure(tmp_path, repo, gate=configured)
+    bind_project(settings, repo)
+    gates: list[str] = []
+
+    def _gate(_wt: Path, _logs: Path, command: Any, **_kwargs: Any) -> Any:
+        gates.append(" ".join(command))
+        raise RuntimeError("stop after the gate")
+
+    monkeypatch.setattr("stackos.headless.runner.run_deterministic_gate", _gate)
+    daemon = FakeTrackerDaemon(issue_doc("PROJ-101", repo="acme-web"))
+    built: list[bool] = []
+
+    def _build(*_a: Any) -> dict[str, Any]:
+        built.append(True)
+        return {"status": "ready", "summary": "Done"}
+
+    with pytest.raises(RuntimeError, match="stop after the gate" if expected else "gateCommand"):
+        deliver_issue(
+            "PROJ-101",
+            settings=settings,
+            operation_call=daemon,
+            gate_command_override=override,
+            builder_fn=_build,
+            publish_fn=lambda *_a, **_k: "unused",
+            home=tmp_path,
+        )
+    assert gates == ([expected] if expected else [])
+    if expected is None:
+        assert built == []
+        assert [args for _, args in daemon.calls if args.get("confirm_direct")] == []
+
+
+# --- Read cost -------------------------------------------------------------------------------
+
+
+def test_reads_are_small_and_stored_only_when_too_large(tmp_path: Path, settings: Settings) -> None:
+    bind_project(settings, _repo(tmp_path, "acme-web"))
+    failure: dict[str, Any] = {}
+
+    def _fail(action: str, arguments: dict[str, Any]) -> None:
+        transient = arguments["output_policy_json"]["mode"] == "transient"
+        if action == "linear.comments.list" and transient and failure:
+            raise DaemonAPIError(409, {"detail": "failed", "data": failure})
+
     issue = issue_doc("PROJ-101", repo="acme-web")
-    assert tracker.authorized_owner_refs(issue) == {OWNER_REF, "provider-object:pm"}
-    issue["assignee"] = {"user_ref": BOT_REF}
-    assert tracker.authorized_owner_refs(issue) == {"provider-object:pm"}
+    daemon = FakeTrackerDaemon(issue, before=_fail)
+    tracker = connect_tracker(17, settings=settings, call=daemon)
+
+    def _modes(action: str) -> list[str]:
+        return [x["output_policy_json"]["mode"] for x in daemon.requests(action)]
+
+    tracker.fetch_issue("PROJ-101")
+    tracker.queue_candidates()
+    reads = [args for name, args in daemon.calls if name != "toolProfile.resolve"]
+    assert {x["output_policy_json"]["mode"] for x in reads} == {"transient"}
+    assert all("idempotency_key" not in x for x in reads)
+    assert max(x["input_json"].get("first", 0) for x in reads) == 25
+
+    daemon.calls.clear()
+    failure |= {"output_bytes": 300_000, "max_inline_bytes": 262_144}
+    tracker.fetch_issue("PROJ-101")
+    assert _modes("linear.comments.list") == ["transient", "inline"]
+
+    daemon.calls.clear()
+    failure |= {"output_bytes": 10}
+    with pytest.raises(TrackerError, match="TRACKER_READ_FAILED"):
+        tracker.fetch_issue("PROJ-101")
+    assert _modes("linear.comments.list") == ["transient"]
+
+    tracker.post_comment(issue, "Hi", attempt="lease-1")
+    assert _modes("linear.comments.create") == ["inline"]
 
 
 # --- Writes ----------------------------------------------------------------------------------
@@ -557,6 +789,16 @@ def test_drifted_repo_does_not_block_a_healthy_selection(
     dirty = run_preflight(project_selector="acme-web", **offline)
     assert dirty.ok is True
     assert dirty.delivery_base[0]["root_checkout_dirty"] is True
+
+
+def test_preflight_needs_a_gate_command(tmp_path: Path, settings: Settings) -> None:
+    repo = _repo(tmp_path, "acme-web")
+    _configure(tmp_path, repo, gate=False)
+    report = run_preflight(settings=settings, skip_network=True, home=tmp_path)
+    assert report.ok is False
+    assert report.local_runtime["ok"] is True
+    assert report.delivery_base[0]["status"] == "ACTION_REQUIRED"
+    assert "gateCommand" in report.delivery_base[0]["error"]
 
 
 def test_online_preflight_reports_each_blocked_part(tmp_path: Path, settings: Settings) -> None:
