@@ -1,4 +1,4 @@
-"""End-to-end headless preflight, delivery runner, and Linear watch loop (Phase 5)."""
+"""End-to-end headless preflight, delivery runner, and tracker watch loop."""
 
 from __future__ import annotations
 
@@ -7,13 +7,11 @@ import inspect
 import json
 import os
 import re
-import shutil
 import subprocess
-import sys
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, suppress
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -29,12 +27,15 @@ from stackos.headless.config import (
     RepoContract,
     _load_bounded_slice_module,
     filter_contracts_by_project,
+    inspect_repo_preset_pins,
     load_repo_contracts,
     select_repo_contract_for_issue,
 )
 from stackos.headless.jail import (
     DeterministicGateResult,
     check_write_scope,
+    matches_declared_path,
+    resolve_declared_paths,
     run_deterministic_gate,
     snapshot_protected_control_state,
 )
@@ -46,15 +47,7 @@ from stackos.headless.lease import (
     SliceLeaseCorruptError,
     SliceLeaseManager,
 )
-from stackos.headless.linear_bus import (
-    LinearBusError,
-    LinearHeadlessClient,
-    _authorized_owner_principals,
-    _comment_author_principal,
-    _comment_from_authorized_owner,
-    evaluate_parked_issue_resume,
-)
-from stackos.headless.presets import PresetResolutionResult, VersionedPresetResolver
+from stackos.headless.presets import VersionedPresetResolver
 from stackos.headless.review import (
     ArbiterDecision,
     RawReviewerInvocation,
@@ -63,8 +56,20 @@ from stackos.headless.review import (
     arbitrate_reviews,
     execute_reviewer_with_fallback,
 )
+from stackos.headless.tracker import (
+    OperationCall,
+    ProjectTracker,
+    TrackerError,
+    comment_author_ref,
+    connect_tracker,
+    evaluate_parked_issue_resume,
+    owner_hold_cleared,
+    parse_iso,
+)
+from stackos.headless.vcs import github_auth_error, require_github_publisher
 from stackos.repositories.tracker.utils import TERMINAL_TRACKER_STATUSES
 
+DEFAULT_AGENT_HOSTS = {"delivery_agent": "codex", "review_agent": "antigravity"}
 _ISSUE_ID_RE = re.compile(r"^[A-Z][A-Z0-9]*-[1-9][0-9]*$")
 _BUILDER_OUTPUT_SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -83,79 +88,17 @@ def _utc_now_iso() -> str:
     return datetime.now(tz=UTC).isoformat()
 
 
-def _check_git_base(repo_path: Path, base_branch: str) -> dict[str, Any]:
-    bs = _load_bounded_slice_module()
-    if not (repo_path / ".git").exists():
-        return {"ok": False, "error": f"{repo_path} is not a Git checkout"}
-    env = bs.command_env()
-    ref_proc = subprocess.run(
-        ["git", "rev-parse", "--verify", f"refs/remotes/origin/{base_branch}"],
-        cwd=repo_path,
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=10,
-        check=False,
-    )
-    if ref_proc.returncode != 0:
-        ref_proc = subprocess.run(
-            ["git", "rev-parse", "--verify", f"refs/heads/{base_branch}"],
-            cwd=repo_path,
-            env=env,
-            capture_output=True,
-            text=True,
-            timeout=10,
-            check=False,
-        )
-    if ref_proc.returncode != 0:
-        return {
-            "ok": False,
-            "error": f"Base branch {base_branch!r} not found in {repo_path}",
-        }
-    status_proc = subprocess.run(
+def _root_checkout_dirty(repo_path: Path) -> bool:
+    proc = subprocess.run(
         ["git", "status", "--porcelain"],
         cwd=repo_path,
-        env=env,
+        env=_load_bounded_slice_module().command_env(),
         capture_output=True,
         text=True,
         timeout=10,
         check=False,
     )
-    root_dirty = bool(status_proc.stdout.strip()) if status_proc.returncode == 0 else False
-    return {
-        "ok": True,
-        "base_branch": base_branch,
-        "base_sha": ref_proc.stdout.strip(),
-        "root_checkout_dirty": root_dirty,
-    }
-
-
-def _check_github_cli_auth() -> dict[str, Any]:
-    gh_bin = shutil.which("gh")
-    if gh_bin:
-        try:
-            proc = subprocess.run(
-                [gh_bin, "auth", "status"],
-                capture_output=True,
-                text=True,
-                timeout=10,
-                check=False,
-            )
-            if proc.returncode == 0:
-                return {"ok": True, "provider": "gh"}
-        except OSError:
-            pass
-    gemini_gh = Path.home() / ".local" / "bin" / "gemini-gh"
-    gemini_tok = Path.home() / ".config" / "gemini-gh" / "token"
-    if gemini_gh.is_file() and gemini_tok.is_file():
-        return {"ok": True, "provider": "gemini-gh"}
-    if os.getenv("GH_TOKEN") or os.getenv("GITHUB_TOKEN"):
-        return {"ok": True, "provider": "env_token"}
-    return {
-        "ok": False,
-        "provider": None,
-        "error": "GitHub auth unavailable (run `gh auth login` or set GH_TOKEN)",
-    }
+    return proc.returncode == 0 and bool(proc.stdout.strip())
 
 
 def _assert_no_active_daemon_delivery(contract: RepoContract, settings: Settings) -> None:
@@ -219,15 +162,131 @@ def _assert_no_active_daemon_delivery(contract: RepoContract, settings: Settings
 
 @dataclass(frozen=True)
 class PreflightReport:
+    """`local_runtime` is this machine's readiness. `delivery_base` has one entry per repo."""
+
     ok: bool
-    repos_config_path: str
-    lease_health: dict[str, Any]
-    linear_auth: dict[str, Any]
-    github_auth: dict[str, Any]
-    repositories: list[dict[str, Any]] = field(default_factory=list)
+    repos_config_path: str | None
+    local_runtime: dict[str, Any]
+    delivery_base: list[dict[str, Any]]
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
+
+
+def _lease_store_readiness(settings: Settings) -> dict[str, Any]:
+    lease_mgr = SliceLeaseManager(Path(settings.state_dir))
+    try:
+        reap_outcome = lease_mgr.reap_if_stale()
+        snapshot = lease_mgr.inspect()
+    except SliceLeaseCorruptError as exc:
+        return {"ok": False, "store_path": str(lease_mgr.store_path), "error": str(exc)}
+    return {
+        "ok": True,
+        "store_path": str(lease_mgr.store_path),
+        "active_lease": snapshot.get("active_lease"),
+        "reaped_stale_lease": reap_outcome.reaped,
+        "reap_reason": reap_outcome.reason,
+        "history_count": len(snapshot.get("history") or []),
+    }
+
+
+def _checkout_readiness(contract: RepoContract) -> dict[str, Any]:
+    worktrees = contract.repo_path / ".worktrees"
+    parent = worktrees if worktrees.exists() else contract.repo_path
+    error = None
+    if not (contract.repo_path / ".git").exists():
+        error = f"{contract.repo_path} is not a Git checkout"
+    elif not os.access(parent, os.W_OK | os.X_OK):
+        error = f"{parent} is not writable, so no delivery worktree can be created"
+    return {
+        "name": contract.name,
+        "repo_path": str(contract.repo_path),
+        "project_id": contract.project_id,
+        "workspace_binding_id": contract.workspace_binding_id,
+        "ok": error is None,
+        "error": error,
+    }
+
+
+def _delivery_base_readiness(
+    contract: RepoContract, resolver: VersionedPresetResolver
+) -> dict[str, Any]:
+    presets = resolver.resolve_contract_presets(contract)
+    ok = contract.source_revision is not None and not any(p.hard_stop for p in presets)
+    if contract.project_id is None:
+        setup_receipt = "not_linked"
+    elif resolver.setup_activation_pending(None, contract.project_id):
+        setup_receipt = "activation_pending"
+    else:
+        setup_receipt = "no_pending_activation"
+    return {
+        "name": contract.name,
+        "project_id": contract.project_id,
+        "project_slug": contract.project_slug,
+        "status": "READY" if ok else "ACTION_REQUIRED",
+        "ok": ok,
+        "base_branch": contract.base_branch,
+        "source_revision": contract.source_revision,
+        "error": (
+            None
+            if contract.source_revision
+            else f"Base branch {contract.base_branch!r} not found in {contract.repo_path}"
+        ),
+        "root_checkout_dirty": _root_checkout_dirty(contract.repo_path),
+        "gate_command": list(contract.gate_command) if contract.gate_command else None,
+        "setup_receipt": setup_receipt,
+        "presets": [asdict(p) | {"preset_payload": None} for p in presets],
+    }
+
+
+def _probe_trackers(
+    contracts: dict[str, RepoContract], settings: Settings, call: OperationCall | None
+) -> dict[str, Any]:
+    probes: list[dict[str, Any]] = []
+    for project_id in dict.fromkeys(c.project_id for c in contracts.values()):
+        probe: dict[str, Any] = {"project_id": project_id}
+        try:
+            tracker = connect_tracker(project_id, settings=settings, call=call)
+            tracker.viewer_ref()
+            probe |= {"ok": True, "provider": tracker.policy.provider}
+        except TrackerError as exc:
+            probe |= {"ok": False, "code": exc.code, "error": str(exc)}
+        probes.append(probe)
+    return {"ok": all(p["ok"] for p in probes), "projects": probes}
+
+
+def _probe_publishers(contracts: dict[str, RepoContract]) -> dict[str, Any]:
+    probes: list[dict[str, Any]] = []
+    auth_errors: dict[str, str | None] = {}
+    for name, contract in contracts.items():
+        try:
+            gh_bin = require_github_publisher(contract)
+            if gh_bin not in auth_errors:
+                auth_errors[gh_bin] = github_auth_error(gh_bin)
+            error = auth_errors[gh_bin]
+        except RuntimeError as exc:
+            error = str(exc)
+        probes.append({"name": name, "ok": error is None, "error": error})
+    return {"ok": all(p["ok"] for p in probes), "repositories": probes}
+
+
+def _probe_agent_hosts(contracts: dict[str, RepoContract]) -> dict[str, Any]:
+    from stackos.host_mcp.service import _definition_by_key, managed_execution_error
+
+    errors: dict[str, str | None] = {}
+    for contract in contracts.values():
+        agents = contract.delivery_config.get("agents") or {}
+        for role, default in DEFAULT_AGENT_HOSTS.items():
+            host = str((agents.get(role) or {}).get("host_key") or default)
+            if host in errors:
+                continue
+            errors[host] = managed_execution_error(host)
+            definition = _definition_by_key(host)
+            cli = definition.cli if definition is not None else None
+            if errors[host] is None and (cli is None or cli(Path.home()) is None):
+                errors[host] = f"No {host} command was found"
+    probes = [{"host_key": h, "ok": e is None, "error": e} for h, e in errors.items()]
+    return {"ok": all(p["ok"] for p in probes), "hosts": probes}
 
 
 def run_preflight(
@@ -235,96 +294,47 @@ def run_preflight(
     project_selector: str | None = None,
     settings: Settings | None = None,
     skip_network: bool = False,
-    linear_client: LinearHeadlessClient | None = None,
+    operation_call: OperationCall | None = None,
     preset_resolver: VersionedPresetResolver | None = None,
     cwd: Path | None = None,
     home: Path | None = None,
 ) -> PreflightReport:
-    """Validate canonical repos.yaml, preset resolution, git base, lease health, and auth."""
+    """Report local runtime readiness and each selected repository's delivery base."""
     resolved_settings = settings if settings is not None else get_settings()
-    lease_mgr = SliceLeaseManager(Path(resolved_settings.state_dir))
-    try:
-        reap_outcome = lease_mgr.reap_if_stale()
-        lease_snapshot = lease_mgr.inspect()
-        lease_health: dict[str, Any] = {
-            "ok": True,
-            "store_path": str(lease_mgr.store_path),
-            "active_lease": lease_snapshot.get("active_lease"),
-            "reaped_stale_lease": reap_outcome.reaped,
-            "reap_reason": reap_outcome.reason,
-            "history_count": len(lease_snapshot.get("history") or []),
-        }
-    except SliceLeaseCorruptError as exc:
-        lease_health = {
-            "ok": False,
-            "store_path": str(lease_mgr.store_path),
-            "error": str(exc),
-        }
-
-    config_path, all_contracts = load_repo_contracts(
-        project_selector=project_selector, settings=resolved_settings, cwd=cwd, home=home
-    )
-    selected = filter_contracts_by_project(all_contracts, project_selector)
-    resolver = preset_resolver or VersionedPresetResolver(settings=resolved_settings)
-
-    repo_reports: list[dict[str, Any]] = []
-    all_repos_ok = True
-    for name, contract in selected.items():
-        git_check = _check_git_base(contract.repo_path, contract.base_branch)
-        preset_results: list[PresetResolutionResult] = resolver.resolve_contract_presets(contract)
-        preset_hard_stops = [r for r in preset_results if r.hard_stop]
-        repo_ok = bool(git_check["ok"]) and not preset_hard_stops
-        if not repo_ok:
-            all_repos_ok = False
-        repo_reports.append(
-            {
-                "name": name,
-                "repo_path": str(contract.repo_path),
-                "project_id": contract.project_id,
-                "project_slug": contract.project_slug,
-                "workspace_binding_id": contract.workspace_binding_id,
-                "base_branch": contract.base_branch,
-                "gate_command": list(contract.gate_command) if contract.gate_command else None,
-                "git": git_check,
-                "presets": [asdict(r) | {"preset_payload": None} for r in preset_results],
-                "ok": repo_ok,
-            }
+    config_path: Path | None = None
+    selected: dict[str, RepoContract] = {}
+    # Without --offline a missing repos.yaml is an error, because nothing can be delivered.
+    if not (
+        skip_network
+        and project_selector is None
+        and _load_bounded_slice_module().repos_config_absent(cwd=cwd, home=home)
+    ):
+        config_path, all_contracts = load_repo_contracts(
+            project_selector=project_selector, settings=resolved_settings, cwd=cwd, home=home
         )
+        selected = filter_contracts_by_project(all_contracts, project_selector)
 
-    has_linear_key = bool(os.getenv("LINEAR_API_KEY", "").strip()) or linear_client is not None
-    if not has_linear_key:
-        linear_auth: dict[str, Any] = {
-            "ok": False,
-            "error": "LINEAR_API_KEY is not set",
-        }
-    elif skip_network and linear_client is None:
-        linear_auth = {"ok": True, "mode": "env_present_offline"}
+    checkouts = [_checkout_readiness(c) for c in selected.values()]
+    local_runtime: dict[str, Any] = {
+        "lease_store": _lease_store_readiness(resolved_settings),
+        "checkouts": {"ok": all(c["ok"] for c in checkouts), "repositories": checkouts},
+    }
+    if skip_network:
+        for key in ("tracker", "vcs", "agent_hosts"):
+            local_runtime[key] = {"ok": True, "status": "skipped_offline"}
     else:
-        try:
-            client = linear_client or LinearHeadlessClient()
-            viewer = client.verify_viewer()
-            linear_auth = {
-                "ok": True,
-                "viewer_id": viewer.get("id"),
-                "viewer_name": viewer.get("name"),
-            }
-        except LinearBusError as exc:
-            linear_auth = {"ok": False, "error": str(exc)}
+        local_runtime["tracker"] = _probe_trackers(selected, resolved_settings, operation_call)
+        local_runtime["vcs"] = _probe_publishers(selected)
+        local_runtime["agent_hosts"] = _probe_agent_hosts(selected)
+    local_runtime["ok"] = all(part["ok"] for part in local_runtime.values())
 
-    gh_auth = {"ok": True, "mode": "skipped_offline"} if skip_network else _check_github_cli_auth()
-    overall_ok = (
-        all_repos_ok
-        and bool(lease_health["ok"])
-        and bool(linear_auth["ok"])
-        and bool(gh_auth["ok"])
-    )
+    resolver = preset_resolver or VersionedPresetResolver(settings=resolved_settings)
+    delivery_base = [_delivery_base_readiness(c, resolver) for c in selected.values()]
     return PreflightReport(
-        ok=overall_ok,
-        repos_config_path=str(config_path),
-        lease_health=lease_health,
-        linear_auth=linear_auth,
-        github_auth=gh_auth,
-        repositories=repo_reports,
+        ok=local_runtime["ok"] and all(entry["ok"] for entry in delivery_base),
+        repos_config_path=str(config_path) if config_path else None,
+        local_runtime=local_runtime,
+        delivery_base=delivery_base,
     )
 
 
@@ -415,10 +425,10 @@ def build_context_pack(
     *,
     owner_reply: str | None = None,
 ) -> Path:
-    """Assemble pre-computed issue + governance + Hoplon availability context pack."""
+    """Assemble the issue and governance context pack."""
     comments = [
         {
-            "id": c.get("id"),
+            "id": c.get("comment_ref"),
             "createdAt": c.get("createdAt"),
             "author": (c.get("user") or {}).get("name"),
             "body": c.get("body"),
@@ -437,11 +447,10 @@ def build_context_pack(
         )
         if (worktree / rel).is_file()
     ]
-    hoplon_bin = Path.home() / ".cargo" / "bin" / "hoplon"
     pack = {
         "generated_at": _utc_now_iso(),
         "issue": {
-            "id": issue.get("id"),
+            "id": issue.get("issue_ref"),
             "identifier": issue.get("identifier"),
             "title": issue.get("title"),
             "description": issue.get("description"),
@@ -460,7 +469,6 @@ def build_context_pack(
             ),
             "gate_command": list(contract.gate_command) if contract.gate_command else None,
             "doc_anchors": doc_anchors,
-            "hoplon_available": hoplon_bin.is_file(),
         },
     }
     pack_path = logs_dir / "context-pack.json"
@@ -482,13 +490,13 @@ def _default_host_builder_runner(
 
     agents_cfg = contract.delivery_config.get("agents") or {}
     builder_cfg = agents_cfg.get("delivery_agent") or {}
-    host_key = str(builder_cfg.get("host_key") or "codex")
+    host_key = str(builder_cfg.get("host_key") or DEFAULT_AGENT_HOSTS["delivery_agent"])
     model = builder_cfg.get("model")
     effort = builder_cfg.get("model_reasoning_effort")
     instructions = str(
         builder_cfg.get("instructions")
         or (
-            "Implement only the scoped Linear issue inside this isolated git worktree. "
+            "Implement only the scoped tracker issue inside this isolated git worktree. "
             "Follow AGENTS.md, never run destructive git operations, never edit .codex/agents/*, "
             "and leave uncommitted/staged changes ready for deterministic proof."
         )
@@ -562,7 +570,7 @@ def _default_host_reviewer_factory(
 
     agents_cfg = contract.delivery_config.get("agents") or {}
     rev_cfg = agents_cfg.get("review_agent") or {}
-    primary_host = str(rev_cfg.get("host_key") or "antigravity")
+    primary_host = str(rev_cfg.get("host_key") or DEFAULT_AGENT_HOSTS["review_agent"])
     primary_model = rev_cfg.get("model")
     base_instructions = str(
         rev_cfg.get("instructions")
@@ -695,27 +703,6 @@ def _extract_url_from_output(output: str) -> str | None:
     return None
 
 
-def _resolve_pr_publisher() -> tuple[Literal["gh", "gemini-gh"], str]:
-    gh_bin = shutil.which("gh")
-    if gh_bin:
-        with suppress(OSError):
-            auth = subprocess.run(
-                [gh_bin, "auth", "status"],
-                capture_output=True,
-                text=True,
-                timeout=10,
-                check=False,
-            )
-            if auth.returncode == 0:
-                return "gh", gh_bin
-    gemini_gh = Path.home() / ".local" / "bin" / "gemini-gh"
-    if gemini_gh.is_file():
-        return "gemini-gh", str(gemini_gh)
-    if gh_bin:
-        return "gh", gh_bin
-    raise RuntimeError("Neither authenticated `gh` CLI nor `~/.local/bin/gemini-gh` is available")
-
-
 def _publish_draft_pr(
     worktree: Path,
     logs_dir: Path,
@@ -727,6 +714,7 @@ def _publish_draft_pr(
     allowed_write_globs: tuple[str, ...] | None = None,
     max_files: int | None = None,
     baseline_control_snapshot: dict[str, str] | None = None,
+    declared_paths: tuple[str, ...] = (),
 ) -> str:
     """Verify approved candidate tree SHA, commit without drift, and open/update a `--draft` PR."""
     bs = _load_bounded_slice_module()
@@ -745,6 +733,7 @@ def _publish_draft_pr(
         max_files=effective_max,
         require_non_empty=True,
         baseline_control_snapshot=baseline_control_snapshot,
+        declared_paths=declared_paths,
     )
     if not pub_scope.ok:
         raise RuntimeError(
@@ -781,61 +770,10 @@ def _publish_draft_pr(
         "- Deterministic gate & StackOS independent review passed."
     )
 
-    provider, cli_path = _resolve_pr_publisher()
-    if provider == "gemini-gh":
-        if bs.git(worktree, logs_dir, "rev-parse", f"refs/heads/{branch}") != head_sha:
-            raise RuntimeError("Refusing gemini-gh push: branch tip moved after tree verification")
-        with NamedTemporaryFile(
-            "w", dir=logs_dir, prefix="pr-body-", suffix=".md", encoding="utf-8", delete=False
-        ) as tmp:
-            tmp.write(body)
-            body_file = Path(tmp.name)
-        try:
-            proc = subprocess.run(
-                [
-                    sys.executable,
-                    cli_path,
-                    "push-and-pr",
-                    "--repo",
-                    str(worktree),
-                    "--base",
-                    contract.base_branch,
-                    "--head",
-                    branch,
-                    "--title",
-                    title,
-                    "--body-file",
-                    str(body_file),
-                    "--draft",
-                ],
-                cwd=worktree,
-                capture_output=True,
-                text=True,
-                timeout=90,
-                check=True,
-            )
-        finally:
-            body_file.unlink(missing_ok=True)
-        stripped_out = proc.stdout.strip()
-        if stripped_out.startswith("{"):
-            with suppress(ValueError):
-                out_json = json.loads(stripped_out)
-                if (
-                    isinstance(out_json, dict)
-                    and isinstance(out_json.get("head_sha"), str)
-                    and out_json["head_sha"] != head_sha
-                ):
-                    raise RuntimeError(
-                        f"gemini-gh pushed unverified SHA {out_json['head_sha']} != {head_sha}"
-                    )
-        parsed_url = _extract_url_from_output(proc.stdout)
-        if parsed_url:
-            return parsed_url
-        raise RuntimeError("Draft PR created via gemini-gh, but GitHub URL could not be parsed")
-
+    gh_bin = require_github_publisher(contract)
     bs.git(worktree, logs_dir, "push", "-u", "origin", f"{head_sha}:refs/heads/{branch}")
     view_proc = subprocess.run(
-        [cli_path, "pr", "view", branch, "--json", "url"],
+        [gh_bin, "pr", "view", branch, "--json", "url"],
         cwd=worktree,
         capture_output=True,
         text=True,
@@ -849,7 +787,7 @@ def _publish_draft_pr(
 
     create_proc = subprocess.run(
         [
-            cli_path,
+            gh_bin,
             "pr",
             "create",
             "--draft",
@@ -895,6 +833,42 @@ class DeliverOutcome:
         return asdict(self)
 
 
+def _require_presets(contract: RepoContract, resolver: VersionedPresetResolver) -> None:
+    hard_stops = [p for p in resolver.resolve_contract_presets(contract) if p.hard_stop]
+    if hard_stops:
+        raise RuntimeError(
+            f"Preset preflight hard-stopped for {contract.name}: "
+            + "; ".join(f"{p.code} ({p.message})" for p in hard_stops)
+        )
+
+
+def _lookup_tracker(
+    contracts: dict[str, RepoContract], connect: Callable[[int | None], ProjectTracker]
+) -> ProjectTracker:
+    """Return the tracker that can look up an issue before it is routed to a repository."""
+    project_ids = list(dict.fromkeys(c.project_id for c in contracts.values()))
+    if len(project_ids) == 1:
+        return connect(project_ids[0])
+    trackers: dict[str, ProjectTracker] = {}
+    detail = "the selected projects use different accounts"
+    for project_id in project_ids:
+        try:
+            tracker = connect(project_id)
+        except TrackerError as exc:
+            if exc.code == "DAEMON_UNAVAILABLE":
+                raise
+            detail = str(exc)
+            break
+        trackers[tracker.credential_ref] = tracker
+    else:
+        if len(trackers) == 1:
+            return next(iter(trackers.values()))
+    raise TrackerError(
+        "PROJECT_REQUIRED",
+        f"No single tracker account covers this issue: {detail}. Pass --project.",
+    )
+
+
 def deliver_issue(
     issue_identifier: str,
     *,
@@ -909,10 +883,10 @@ def deliver_issue(
     owner_reply: str | None = None,
     owner_reply_id: str | None = None,
     owner_author_id: str | None = None,
-    owner_label: str = "needs-owner",
+    owner_label: str | None = None,
     increment_claim_resume: bool = False,
     settings: Settings | None = None,
-    linear_client: LinearHeadlessClient | None = None,
+    operation_call: OperationCall | None = None,
     preset_resolver: VersionedPresetResolver | None = None,
     builder_fn: Callable[[RepoContract, Path, dict[str, Any]], dict[str, Any]] | None = None,
     reviewer_factory: (
@@ -929,24 +903,30 @@ def deliver_issue(
 ) -> DeliverOutcome:
     """Execute one bounded headless delivery slice under the single-active-slice lease."""
     resolved_settings = settings if settings is not None else get_settings()
-    linear = linear_client or LinearHeadlessClient()
-    issue = linear.fetch_issue(issue_identifier)
-    issue_key = str(issue["identifier"]).upper()
+
+    def connect(project_id: int | None) -> ProjectTracker:
+        return connect_tracker(
+            project_id, settings=resolved_settings, call=operation_call, owner_label=owner_label
+        )
 
     _, all_contracts = load_repo_contracts(
         project_selector=project_selector, settings=resolved_settings, cwd=cwd, home=home
     )
     scoped_contracts = filter_contracts_by_project(all_contracts, project_selector)
+    tracker = _lookup_tracker(scoped_contracts, connect)
+    issue = tracker.fetch_issue(issue_identifier)
+    issue_key = str(issue["identifier"]).upper()
     contract = select_repo_contract_for_issue(scoped_contracts, issue)
+    if contract.project_id != tracker.policy.project_id:
+        # Refs belong to one project, so read the issue again as the routed project.
+        tracker = connect(contract.project_id)
+        issue = tracker.fetch_issue(issue_key)
+    policy = tracker.policy
 
     resolver = preset_resolver or VersionedPresetResolver(settings=resolved_settings)
-    preset_checks = resolver.resolve_contract_presets(contract)
-    hard_stops = [p for p in preset_checks if p.hard_stop]
-    if hard_stops:
-        raise RuntimeError(
-            f"Preset preflight hard-stopped for {contract.name}: "
-            + "; ".join(f"{p.code} ({p.message})" for p in hard_stops)
-        )
+    _require_presets(contract, resolver)
+    if publish_fn is None:
+        require_github_publisher(contract)
 
     effective_gate = gate_command_override or contract.gate_command
     if not effective_gate:
@@ -989,38 +969,44 @@ def deliver_issue(
             contract, issue_key, fetch_remote=fetch_remote
         )
         lease_mgr.heartbeat(lease.leaseId, worktree_path=worktree)
+        if base_sha != contract.source_revision:
+            # A fetch or a resumed worktree selected another revision. Its pins decide.
+            contract = replace(
+                contract,
+                source_revision=base_sha,
+                base_ref_preset_pins=inspect_repo_preset_pins(contract.repo_path, git_ref=base_sha),
+            )
+            _require_presets(contract, resolver)
+        declared_paths = resolve_declared_paths(
+            worktree, contract.declared_role_paths, repo_root=contract.repo_path
+        )
 
         if owner_reply_id is not None and not dry_run:
-            refreshed_issue = linear.fetch_issue(issue_key)
-            live_labels = {
-                str(lbl.get("name") or "").strip().casefold()
-                for lbl in (refreshed_issue.get("labels") or {}).get("nodes", [])
-                if isinstance(lbl, dict)
-            }
-            if owner_label.strip().casefold() in live_labels:
+            refreshed_issue = tracker.fetch_issue(issue_key)
+            if not owner_hold_cleared(refreshed_issue, policy.owner_label):
                 lease_final_status = "parked"
                 raise SliceLeaseConflictError(
-                    f"Refusing parked resume for {issue_key}: label {owner_label!r} re-appeared"
+                    f"Refusing parked resume for {issue_key}: label {policy.owner_label!r} "
+                    "re-appeared, or the label list may be incomplete"
                 )
-            authorized_principals = _authorized_owner_principals(refreshed_issue)
             matched_comments = [
                 c
-                for c in (refreshed_issue.get("comments") or {}).get("nodes", [])
-                if isinstance(c, dict) and str(c.get("id") or "") == owner_reply_id
+                for c in refreshed_issue["comments"]["nodes"]
+                if c.get("comment_ref") == owner_reply_id
             ]
-            if not matched_comments or not _comment_from_authorized_owner(
-                matched_comments[-1], authorized_principals
+            verified_author_id = (
+                comment_author_ref(matched_comments[-1]) if matched_comments else None
+            )
+            if (
+                verified_author_id is None
+                or verified_author_id not in tracker.authorized_owner_refs(refreshed_issue)
             ):
                 lease_final_status = "parked"
                 raise SliceLeaseConflictError(
                     f"Refusing parked resume for {issue_key}: comment {owner_reply_id!r} "
                     "is missing or not from an authorized owner"
                 )
-            verified_author_id = _comment_author_principal(matched_comments[-1])
-            if not verified_author_id or (
-                owner_author_id is not None
-                and verified_author_id.casefold() != owner_author_id.strip().casefold()
-            ):
+            if owner_author_id is not None and verified_author_id != owner_author_id:
                 lease_final_status = "parked"
                 raise SliceLeaseConflictError(
                     f"Refusing parked resume for {issue_key}: owner author mismatch "
@@ -1034,6 +1020,7 @@ def deliver_issue(
                     comment_id=owner_reply_id,
                     authorized_owner_id=verified_author_id,
                     reply_body=verified_body,
+                    reply_created_at=str(matched_comments[-1]["createdAt"]),
                     lease_id=lease.leaseId,
                     increment_resume=increment_claim_resume,
                     holder_owns_slice_lease=True,
@@ -1046,12 +1033,16 @@ def deliver_issue(
             issue = refreshed_issue
 
         baseline_snapshot_path = logs_dir / "control-snapshot.json"
+        baseline_control_snapshot = snapshot_protected_control_state(worktree, declared_paths)
         if baseline_snapshot_path.is_file():
-            baseline_control_snapshot = json.loads(
-                baseline_snapshot_path.read_text(encoding="utf-8")
-            )
+            # A role declared after the first run has no saved entry. Its earlier edits still
+            # show in the diff against the base commit.
+            baseline_control_snapshot = {
+                key: value
+                for key, value in baseline_control_snapshot.items()
+                if matches_declared_path(key, declared_paths)
+            } | json.loads(baseline_snapshot_path.read_text(encoding="utf-8"))
         else:
-            baseline_control_snapshot = snapshot_protected_control_state(worktree)
             baseline_snapshot_path.write_text(
                 json.dumps(baseline_control_snapshot, indent=2, sort_keys=True),
                 encoding="utf-8",
@@ -1074,13 +1065,57 @@ def deliver_issue(
                 ),
             )
 
+        def park(status: str, reason: str, **details: Any) -> None:
+            assert logs_dir is not None
+            _write_parked_state(
+                logs_dir, issue_id=issue_key, status=status, reason=reason, **details
+            )
+            if claimed_owner_reply and owner_reply_id is not None:
+                _complete_owner_reply_claim(
+                    logs_dir,
+                    issue_id=issue_key,
+                    comment_id=owner_reply_id,
+                    expected_lease_id=lease.leaseId,
+                )
+
+        def escalate(
+            fix_iter: int, *, question: str, recommendation: str, step: str, reason: str
+        ) -> DeliverOutcome:
+            nonlocal lease_final_status
+            try:
+                comment_id = tracker.escalate(
+                    issue,
+                    question=question,
+                    recommendation=recommendation,
+                    blocked_step=f"{step}: {reason}",
+                    attempt=lease.leaseId,
+                )
+            except TrackerError as exc:
+                park(
+                    "escalation_incomplete",
+                    f"{reason}. The issue was not fully updated: {exc}",
+                    comment_id=None,
+                )
+                raise
+            park("needs_owner", reason, comment_id=comment_id)
+            lease_final_status = "escalated"
+            return DeliverOutcome(
+                issue_id=issue_key,
+                status="escalated_needs_owner",
+                worktree_path=str(worktree),
+                logs_dir=str(logs_dir),
+                comment_id=comment_id,
+                fix_iterations_used=fix_iter,
+                reason=reason,
+            )
+
         with LeaseHeartbeatMonitor(
             lease_mgr,
             lease.leaseId,
             interval_seconds=heartbeat_interval_seconds,
             on_lease_lost=execution_fence.fence_lost_lease,
         ) as hb:
-            linear.transition_issue_state(issue, "In Progress")
+            tracker.transition(issue, policy.working_state, attempt=lease.leaseId)
             run_builder = builder_fn or (
                 lambda c, wt, pp: _default_host_builder_runner(
                     c, wt, pp, execution_fence=execution_fence
@@ -1118,33 +1153,15 @@ def deliver_issue(
                         builder_res.get("recommendation")
                         or (
                             "Clarify scope or grant the missing prerequisite, "
-                            "then remove `needs-owner`."
+                            f"then remove `{policy.owner_label}`."
                         )
                     )
-                    blocked = str(builder_res.get("summary") or "Builder reported blocked status")
-                    comment_id, _ = linear.escalate_needs_owner(
-                        issue,
+                    return escalate(
+                        fix_iter,
                         question=question,
                         recommendation=rec,
-                        blocked_step=f"build (iteration {fix_iter}): {blocked}",
-                    )
-                    _write_parked_state(
-                        logs_dir,
-                        issue_id=issue_key,
-                        status="needs_owner",
-                        comment_id=comment_id,
-                        reason=blocked,
-                        expected_lease_id=lease.leaseId,
-                    )
-                    lease_final_status = "escalated"
-                    return DeliverOutcome(
-                        issue_id=issue_key,
-                        status="escalated_needs_owner",
-                        worktree_path=str(worktree),
-                        logs_dir=str(logs_dir),
-                        comment_id=comment_id,
-                        fix_iterations_used=fix_iter,
-                        reason=blocked,
+                        step=f"build (iteration {fix_iter})",
+                        reason=str(builder_res.get("summary") or "Builder reported blocked status"),
                     )
 
                 hb.set_phase(f"gate_iter_{fix_iter}")
@@ -1156,13 +1173,13 @@ def deliver_issue(
                     allowed_write_globs=effective_globs,
                     max_files=effective_max_files,
                     baseline_control_snapshot=baseline_control_snapshot,
+                    declared_paths=declared_paths,
                     execution_fence=execution_fence,
                 )
                 # Write-scope or protected-file jail violations escalate immediately.
                 if not last_gate.write_scope.ok:
-                    reason = last_gate.write_scope.reason or "Write-scope jail violation"
-                    comment_id, _ = linear.escalate_needs_owner(
-                        issue,
+                    return escalate(
+                        fix_iter,
                         question=(
                             f"Authorize out-of-scope file edits for {issue_key} "
                             "or keep write scope strict?"
@@ -1170,25 +1187,8 @@ def deliver_issue(
                         recommendation=(
                             "Revert unauthorized edits or widen allowedWriteGlobs explicitly."
                         ),
-                        blocked_step=f"write-scope-jail: {reason}",
-                    )
-                    _write_parked_state(
-                        logs_dir,
-                        issue_id=issue_key,
-                        status="needs_owner",
-                        comment_id=comment_id,
-                        reason=reason,
-                        expected_lease_id=lease.leaseId,
-                    )
-                    lease_final_status = "escalated"
-                    return DeliverOutcome(
-                        issue_id=issue_key,
-                        status="escalated_needs_owner",
-                        worktree_path=str(worktree),
-                        logs_dir=str(logs_dir),
-                        comment_id=comment_id,
-                        fix_iterations_used=fix_iter,
-                        reason=reason,
+                        step="write-scope-jail",
+                        reason=last_gate.write_scope.reason or "Write-scope jail violation",
                     )
 
                 if not last_gate.ok:
@@ -1199,36 +1199,18 @@ def deliver_issue(
                             "log_path": last_gate.log_path,
                         }
                         continue
-                    reason = last_gate.reason or "Deterministic proof gate failed"
-                    comment_id, _ = linear.escalate_needs_owner(
-                        issue,
+                    return escalate(
+                        fix_iter,
                         question=(
                             f"How should {issue_key} resolve deterministic proof failure "
                             f"after {fix_iter + 1} pass(es)?"
                         ),
                         recommendation=(
                             f"Inspect {last_gate.log_path} in the preserved worktree "
-                            "and reply after clearing `needs-owner`."
+                            f"and reply after clearing `{policy.owner_label}`."
                         ),
-                        blocked_step=f"deterministic-gate: {reason}",
-                    )
-                    _write_parked_state(
-                        logs_dir,
-                        issue_id=issue_key,
-                        status="needs_owner",
-                        comment_id=comment_id,
-                        reason=reason,
-                        expected_lease_id=lease.leaseId,
-                    )
-                    lease_final_status = "escalated"
-                    return DeliverOutcome(
-                        issue_id=issue_key,
-                        status="escalated_needs_owner",
-                        worktree_path=str(worktree),
-                        logs_dir=str(logs_dir),
-                        comment_id=comment_id,
-                        fix_iterations_used=fix_iter,
-                        reason=reason,
+                        step="deterministic-gate",
+                        reason=last_gate.reason or "Deterministic proof gate failed",
                     )
 
                 hb.set_phase(f"review_iter_{fix_iter}")
@@ -1266,14 +1248,11 @@ def deliver_issue(
                 )
 
                 if last_arbiter.decision == "PARKED":
-                    _write_parked_state(
-                        logs_dir,
-                        issue_id=issue_key,
-                        status=last_arbiter.park_status or "review_transport_blocked",
+                    park(
+                        last_arbiter.park_status or "review_transport_blocked",
+                        last_arbiter.reason,
                         comment_id=None,
-                        reason=last_arbiter.reason,
                         raw_artifacts=list(last_arbiter.raw_artifact_paths),
-                        expected_lease_id=lease.leaseId,
                     )
                     lease_final_status = "parked"
                     return DeliverOutcome(
@@ -1300,34 +1279,17 @@ def deliver_issue(
                         top_finding = f"{f0.severity} {f0.file}:{f0.line} - {f0.title}"
                     else:
                         top_finding = last_arbiter.reason
-                    comment_id, _ = linear.escalate_needs_owner(
-                        issue,
+                    return escalate(
+                        fix_iter,
                         question=(
                             f"Reviewer remained BLOCK after {fix_iter + 1} pass(es) "
                             f"({top_finding}). How should we proceed?"
                         ),
                         recommendation=(
-                            "Provide architectural direction in a Linear comment "
-                            "and remove `needs-owner` to resume this worktree."
+                            "Provide architectural direction in an issue comment "
+                            f"and remove `{policy.owner_label}` to resume this worktree."
                         ),
-                        blocked_step=f"review-arbiter: {last_arbiter.reason}",
-                    )
-                    _write_parked_state(
-                        logs_dir,
-                        issue_id=issue_key,
-                        status="needs_owner",
-                        comment_id=comment_id,
-                        reason=last_arbiter.reason,
-                        expected_lease_id=lease.leaseId,
-                    )
-                    lease_final_status = "escalated"
-                    return DeliverOutcome(
-                        issue_id=issue_key,
-                        status="escalated_needs_owner",
-                        worktree_path=str(worktree),
-                        logs_dir=str(logs_dir),
-                        comment_id=comment_id,
-                        fix_iterations_used=fix_iter,
+                        step="review-arbiter",
                         reason=last_arbiter.reason,
                     )
 
@@ -1347,6 +1309,8 @@ def deliver_issue(
                     pub_kwargs["max_files"] = effective_max_files
                 if pub_var_kw or "baseline_control_snapshot" in pub_sig.parameters:
                     pub_kwargs["baseline_control_snapshot"] = baseline_control_snapshot
+                if pub_var_kw or "declared_paths" in pub_sig.parameters:
+                    pub_kwargs["declared_paths"] = declared_paths
                 pr_url = publish(
                     worktree,
                     logs_dir,
@@ -1354,6 +1318,7 @@ def deliver_issue(
                     issue,
                     **pub_kwargs,
                 )
+                lease_summary = {"pr_url": pr_url, "degraded_quorum": last_arbiter.degraded_quorum}
                 if owner_reply_id is not None:
                     _complete_owner_reply_claim(
                         logs_dir,
@@ -1362,21 +1327,25 @@ def deliver_issue(
                         expected_lease_id=lease.leaseId,
                     )
                 (logs_dir / "parked.json").unlink(missing_ok=True)
-                linear.transition_issue_state(issue, "In Review")
                 quorum_note = (
                     " (2-of-3 degraded quorum logged for audit)"
                     if last_arbiter.degraded_quorum
                     else ""
                 )
-                comment_id = linear.post_comment(
-                    str(issue["id"]),
-                    (
+                try:
+                    tracker.transition(issue, policy.review_state, attempt=lease.leaseId)
+                    comment_id = tracker.post_comment(
+                        issue,
                         "Verified candidate passed deterministic proof and "
-                        f"independent review{quorum_note}.\nDraft PR opened: {pr_url}"
-                    ),
-                )
+                        f"independent review{quorum_note}.\nDraft PR opened: {pr_url}",
+                        attempt=lease.leaseId,
+                    )
+                except TrackerError as exc:
+                    raise TrackerError(
+                        exc.code,
+                        f"Draft PR {pr_url} is open, but {issue_key} is out of date: {exc}",
+                    ) from None
                 lease_final_status = "completed"
-                lease_summary = {"pr_url": pr_url, "degraded_quorum": last_arbiter.degraded_quorum}
                 return DeliverOutcome(
                     issue_id=issue_key,
                     status="published_draft_pr",
@@ -1428,6 +1397,10 @@ def _owner_reply_cursor_lock(logs_dir: Path) -> Iterator[None]:
         os.close(fd)
 
 
+class OwnerReplyStateError(SliceLeaseConflictError):
+    """Raised when saved owner-reply state cannot prove which replies were already used."""
+
+
 def _read_owner_reply_cursor_unlocked(logs_dir: Path) -> dict[str, Any]:
     cursor_path = logs_dir / "consumed-owner-replies.json"
     default_state: dict[str, Any] = {
@@ -1436,32 +1409,42 @@ def _read_owner_reply_cursor_unlocked(logs_dir: Path) -> dict[str, Any]:
         "active_claim": None,
         "claims": {},
     }
-    if not cursor_path.is_file():
+    if not os.path.lexists(cursor_path):
         return default_state
     try:
         payload = json.loads(cursor_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return default_state
-    if not isinstance(payload, dict):
-        return default_state
-    raw_consumed = payload.get("consumed_comment_ids")
-    consumed_set = (
-        {str(cid) for cid in raw_consumed if cid} if isinstance(raw_consumed, list) else set()
-    )
-    raw_active = payload.get("active_claim")
-    active_claim = dict(raw_active) if isinstance(raw_active, dict) else None
-    raw_claims = payload.get("claims")
-    claims = (
-        {str(k): dict(v) for k, v in raw_claims.items() if isinstance(v, dict)}
-        if isinstance(raw_claims, dict)
-        else {}
-    )
-    return {
-        "issue_id": payload.get("issue_id"),
-        "consumed_comment_ids": consumed_set,
-        "active_claim": active_claim,
-        "claims": claims,
-    }
+        cursor = {
+            "issue_id": payload["issue_id"],
+            "consumed_comment_ids": {str(cid) for cid in payload["consumed_comment_ids"]},
+            "active_claim": dict(payload["active_claim"]) if payload["active_claim"] else None,
+            "claims": {str(k): dict(v) for k, v in payload["claims"].items()},
+        }
+    except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+        raise OwnerReplyStateError(f"{cursor_path} is unreadable: {type(exc).__name__}") from None
+    return cursor
+
+
+def _answered_through(cursor: dict[str, Any]) -> str | None:
+    """Return the creation time of the newest reply that was already used.
+
+    Comment refs can be reissued, for example after a database restore. A provider
+    timestamp cannot, so it is the guard against using one reply twice. Older files do
+    not record it and hold ids that no longer match, so they stop automatic resume.
+    """
+    used = [cursor["claims"].get(cid) or {} for cid in cursor["consumed_comment_ids"]]
+    active = cursor["active_claim"]
+    if active is not None and int(active.get("resume_count") or 0) >= 1:
+        used.append(active)
+    try:
+        stamps = [claim["reply_created_at"] for claim in used]
+        if active is not None:
+            parse_iso(active["reply_created_at"])
+        return max(stamps, key=parse_iso, default=None)
+    except (KeyError, TypeError, ValueError, AttributeError):
+        raise OwnerReplyStateError(
+            "Saved owner replies predate the current format, so a used reply cannot be told "
+            "from a new one. Run `stackos headless deliver` for this issue yourself"
+        ) from None
 
 
 def _write_owner_reply_cursor_unlocked(logs_dir: Path, cursor: dict[str, Any]) -> None:
@@ -1498,11 +1481,6 @@ def _read_owner_reply_cursor(logs_dir: Path) -> dict[str, Any]:
         return _read_owner_reply_cursor_unlocked(logs_dir)
 
 
-def _read_consumed_owner_reply_ids(logs_dir: Path) -> set[str]:
-    consumed: set[str] = _read_owner_reply_cursor(logs_dir)["consumed_comment_ids"]
-    return consumed
-
-
 def _claim_owner_reply(
     logs_dir: Path,
     *,
@@ -1510,6 +1488,7 @@ def _claim_owner_reply(
     comment_id: str,
     authorized_owner_id: str,
     reply_body: str,
+    reply_created_at: str,
     lease_id: str,
     increment_resume: bool = False,
     holder_owns_slice_lease: bool = False,
@@ -1520,7 +1499,11 @@ def _claim_owner_reply(
     with _owner_reply_cursor_lock(logs_dir):
         cursor = _read_owner_reply_cursor_unlocked(logs_dir)
         now_iso = _utc_now_iso()
-        if comment_id in cursor["consumed_comment_ids"]:
+        _answered_through(cursor)
+        answered = _answered_through({**cursor, "active_claim": None})
+        if comment_id in cursor["consumed_comment_ids"] or (
+            answered is not None and parse_iso(reply_created_at) <= parse_iso(answered)
+        ):
             raise SliceLeaseConflictError(
                 f"Refusing duplicate replay of already-consumed owner reply {comment_id}"
             )
@@ -1564,6 +1547,7 @@ def _claim_owner_reply(
             "comment_id": comment_id,
             "authorized_owner_id": authorized_owner_id,
             "reply_body": reply_body,
+            "reply_created_at": reply_created_at,
             "status": "in_progress",
             "lease_id": lease_id,
             "resume_count": prior_resumes + bump,
@@ -1677,7 +1661,6 @@ def _write_parked_state(
     comment_id: str | None,
     reason: str,
     raw_artifacts: list[str] | None = None,
-    expected_lease_id: str | None = None,
 ) -> None:
     logs_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     payload = {
@@ -1697,33 +1680,76 @@ def _write_parked_state(
         tmp_path = Path(tmp.name)
     os.chmod(tmp_path, 0o600)
     tmp_path.replace(logs_dir / "parked.json")
-    with _owner_reply_cursor_lock(logs_dir):
-        cursor = _read_owner_reply_cursor_unlocked(logs_dir)
-        active = cursor.get("active_claim")
-        if isinstance(active, dict) and isinstance(active.get("comment_id"), str):
-            _complete_owner_reply_claim_unlocked(
-                logs_dir,
-                cursor,
-                issue_id=issue_id,
-                comment_id=str(active["comment_id"]),
-                expected_lease_id=expected_lease_id,
-            )
+
+
+def _parked_reply_to_resume(
+    parked: dict[str, Any],
+    run_logs_dir: Path,
+    issue: dict[str, Any],
+    tracker: ProjectTracker,
+) -> dict[str, Any] | None:
+    """Return `deliver_issue` arguments for an owner reply that can resume a parked issue."""
+    cursor = _read_owner_reply_cursor(run_logs_dir)
+    answered_through = _answered_through(cursor)
+    authorized = tracker.authorized_owner_refs(issue)
+    active = cursor["active_claim"]
+    if (
+        active is not None
+        and str(active.get("issue_id") or "").upper() == str(issue["identifier"]).upper()
+        and int(active.get("resume_count") or 0) < 1
+        and owner_hold_cleared(issue, tracker.policy.owner_label)
+    ):
+        # The last run stopped before it finished with this reply. Offer it once more.
+        for comment in issue["comments"]["nodes"]:
+            author = comment_author_ref(comment)
+            if (
+                comment.get("comment_ref") == active.get("comment_id")
+                and author in authorized
+                and author == active.get("authorized_owner_id")
+            ):
+                return {
+                    "owner_reply": str(comment.get("body") or active.get("reply_body") or ""),
+                    "owner_reply_id": comment["comment_ref"],
+                    "owner_author_id": author,
+                    "increment_claim_resume": True,
+                }
+    check = evaluate_parked_issue_resume(
+        issue,
+        parked_at_iso=str(parked["parked_at"]),
+        owner_label=tracker.policy.owner_label,
+        authorized_owner_refs=authorized,
+        bot_comment_id=parked.get("bot_comment_id"),
+        consumed_comment_ids=cursor["consumed_comment_ids"],
+        answered_through_iso=answered_through,
+    )
+    if not check.ready_to_resume:
+        return None
+    return {
+        "owner_reply": check.owner_reply_body,
+        "owner_reply_id": check.owner_reply_id,
+        "owner_author_id": check.owner_author_id,
+        "increment_claim_resume": False,
+    }
 
 
 def watch_once(
     *,
     project_selector: str | None = None,
-    queue_label: str | None = "stackos",
-    queue_state: str | None = "Todo",
-    owner_label: str = "needs-owner",
+    queue_label: str | None = None,
+    queue_state: str | None = None,
+    owner_label: str | None = None,
     reviewer_mode: ReviewerMode = "single",
     settings: Settings | None = None,
-    linear_client: LinearHeadlessClient | None = None,
+    operation_call: OperationCall | None = None,
     deliver_fn: Callable[..., DeliverOutcome] = deliver_issue,
     cwd: Path | None = None,
     home: Path | None = None,
 ) -> dict[str, Any]:
-    """Execute one deterministic poll cycle of `stackos headless watch`."""
+    """Execute one deterministic poll cycle of `stackos headless watch`.
+
+    Each project uses its own tracker policy. An explicit argument overrides the policy of
+    every selected project, and an empty queue label or state removes that filter.
+    """
     resolved_settings = settings if settings is not None else get_settings()
     lease_mgr = SliceLeaseManager(Path(resolved_settings.state_dir))
     reap = lease_mgr.reap_if_stale()
@@ -1735,208 +1761,113 @@ def watch_once(
             "reaped": reap.reaped,
         }
 
-    linear = linear_client or LinearHeadlessClient()
     _, all_contracts = load_repo_contracts(
         project_selector=project_selector, settings=resolved_settings, cwd=cwd, home=home
     )
     contracts = filter_contracts_by_project(all_contracts, project_selector)
     transport_blocked_issues: list[str] = []
-
-    # 1. Check parked worktrees (`needs_owner` or `review_transport_blocked`) for owner reply.
-    for contract in contracts.values():
-        runs_root = contract.repo_path / ".stackos" / "runs"
-        if not runs_root.is_dir():
-            continue
-        for parked_file in sorted(runs_root.glob("*/parked.json")):
-            try:
-                parked = json.loads(parked_file.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                continue
-            if not isinstance(parked, dict):
-                continue
-            parked_status = parked.get("status")
-            if parked_status not in {"needs_owner", "review_transport_blocked"}:
-                continue
-            issue_id = str(parked.get("issue_id") or parked_file.parent.name).upper()
-            if parked_status == "review_transport_blocked":
-                transport_blocked_issues.append(issue_id)
-            parked_at = str(parked.get("parked_at") or "")
-            if not parked_at:
-                continue
-            run_logs_dir = parked_file.parent
-            cursor = _read_owner_reply_cursor(run_logs_dir)
-            consumed_ids: set[str] = set(cursor["consumed_comment_ids"])
-            active_claim = cursor.get("active_claim")
-            live_issue = linear.fetch_issue(issue_id)
-
-            target_reply_id: str | None = None
-            target_author_id: str | None = None
-            target_reply_body: str | None = None
-            resuming_active_claim = False
-
-            if isinstance(active_claim, dict) and (
-                str(active_claim.get("issue_id") or "").upper() == issue_id
-                and isinstance(active_claim.get("comment_id"), str)
-                and active_claim["comment_id"] not in consumed_ids
-            ):
-                live_lease = lease_mgr.inspect().get("active_lease")
-                if isinstance(live_lease, dict):
-                    return {
-                        "action": "busy",
-                        "active_lease": live_lease,
-                        "reaped": reap.reaped,
-                    }
-                claim_cid = str(active_claim["comment_id"])
-                if int(active_claim.get("resume_count") or 0) >= 1:
-                    consumed_ids.add(claim_cid)
-                else:
-                    # Interrupted claim exists on a vacant lease: verify labels + authorized owner.
-                    live_labels = {
-                        str(lbl.get("name") or "").strip().casefold()
-                        for lbl in (live_issue.get("labels") or {}).get("nodes", [])
-                        if isinstance(lbl, dict)
-                    }
-                    if owner_label.strip().casefold() not in live_labels:
-                        claim_owner = str(active_claim.get("authorized_owner_id") or "").strip()
-                        principals = _authorized_owner_principals(live_issue)
-                        matched = [
-                            c
-                            for c in (live_issue.get("comments") or {}).get("nodes", [])
-                            if isinstance(c, dict) and str(c.get("id") or "") == claim_cid
-                        ]
-                        if (
-                            matched
-                            and claim_owner
-                            and _comment_from_authorized_owner(matched[-1], principals)
-                            and (_comment_author_principal(matched[-1]) or "").casefold()
-                            == claim_owner.casefold()
-                        ):
-                            target_reply_id = claim_cid
-                            target_author_id = claim_owner
-                            target_reply_body = str(
-                                matched[-1].get("body") or active_claim.get("reply_body") or ""
-                            )
-                            resuming_active_claim = True
-                    else:
-                        consumed_ids.add(claim_cid)
-
-            if target_reply_id is None:
-                resume_check = evaluate_parked_issue_resume(
-                    live_issue,
-                    parked_at_iso=parked_at,
-                    owner_label=owner_label,
-                    bot_comment_id=parked.get("bot_comment_id"),
-                    consumed_comment_ids=consumed_ids,
-                )
-                if resume_check.ready_to_resume:
-                    target_reply_id = resume_check.owner_reply_id
-                    target_author_id = resume_check.owner_author_id
-                    target_reply_body = resume_check.owner_reply_body
-
-            if target_reply_id is not None and target_author_id is not None:
-                resume_kwargs: dict[str, Any] = {
-                    "project_selector": project_selector,
-                    "reviewer_mode": reviewer_mode,
-                    "owner_reply": target_reply_body,
-                    "settings": resolved_settings,
-                    "linear_client": linear,
-                    "cwd": cwd,
-                    "home": home,
-                }
-                sig = inspect.signature(deliver_fn)
-                accepts_var_kw = any(
-                    p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
-                )
-                if accepts_var_kw or "owner_reply_id" in sig.parameters:
-                    resume_kwargs["owner_reply_id"] = target_reply_id
-                if accepts_var_kw or "owner_author_id" in sig.parameters:
-                    resume_kwargs["owner_author_id"] = target_author_id
-                if accepts_var_kw or "owner_label" in sig.parameters:
-                    resume_kwargs["owner_label"] = owner_label
-                if accepts_var_kw or "increment_claim_resume" in sig.parameters:
-                    resume_kwargs["increment_claim_resume"] = resuming_active_claim
-                outcome = deliver_fn(issue_id, **resume_kwargs)
-                if (
-                    outcome.status != "dry_run_ready"
-                    and target_reply_id not in _read_consumed_owner_reply_ids(run_logs_dir)
-                ):
-                    # Support custom deliver_fn stubs in tests while still gating cursor mutation
-                    # strictly behind an acquired SliceLease + matching leaseId.
-                    stub_lease = lease_mgr.acquire(
-                        issue_id=issue_id,
-                        worktree_path=contract.repo_path / ".worktrees" / issue_id,
-                        project_id=contract.project_id,
-                        repo_path=contract.repo_path,
-                        phase="stub_cursor_commit",
-                    )
-                    try:
-                        _claim_owner_reply(
-                            run_logs_dir,
-                            issue_id=issue_id,
-                            comment_id=target_reply_id,
-                            authorized_owner_id=target_author_id,
-                            reply_body=target_reply_body or "",
-                            lease_id=stub_lease.leaseId,
-                            increment_resume=resuming_active_claim,
-                            holder_owns_slice_lease=True,
-                        )
-                        _complete_owner_reply_claim(
-                            run_logs_dir,
-                            issue_id=issue_id,
-                            comment_id=target_reply_id,
-                            expected_lease_id=stub_lease.leaseId,
-                        )
-                    finally:
-                        lease_mgr.release(
-                            stub_lease.leaseId,
-                            final_status="completed",
-                            summary={"outcome": outcome.status},
-                        )
-                return {
-                    "action": "resumed_parked",
-                    "issue_id": issue_id,
-                    "reaped": reap.reaped,
-                    "parked_transport_blocked": transport_blocked_issues,
-                    "outcome": outcome.to_dict(),
-                }
-
-    # 2. Poll Linear queue for eligible new tickets without `needs-owner`.
-    candidates = linear.list_queue_candidates(
-        queue_label=queue_label,
-        queue_state=queue_state,
-        owner_label=owner_label,
-    )
-    for issue in candidates:
-        issue_id = str(issue.get("identifier") or "").upper()
+    needs_attention: list[dict[str, str]] = []
+    skipped: dict[int | None, TrackerError] = {}
+    trackers: dict[int | None, ProjectTracker] = {}
+    for project_id in dict.fromkeys(c.project_id for c in contracts.values()):
         try:
-            contract = select_repo_contract_for_issue(contracts, issue)
-        except ValueError:
-            continue
-        parked_marker = contract.repo_path / ".stackos" / "runs" / issue_id / "parked.json"
-        if parked_marker.is_file():
-            continue
-        outcome = deliver_fn(
-            issue_id,
-            project_selector=project_selector,
-            reviewer_mode=reviewer_mode,
-            settings=resolved_settings,
-            linear_client=linear,
-            cwd=cwd,
-            home=home,
-        )
+            trackers[project_id] = connect_tracker(
+                project_id,
+                settings=resolved_settings,
+                call=operation_call,
+                owner_label=owner_label,
+                queue_label=queue_label,
+                queue_state=queue_state,
+            )
+        except TrackerError as exc:
+            skipped[project_id] = exc
+
+    def tick(action: str, **details: Any) -> dict[str, Any]:
         return {
-            "action": "claimed_queue",
-            "issue_id": issue_id,
+            "action": action,
             "reaped": reap.reaped,
             "parked_transport_blocked": transport_blocked_issues,
-            "outcome": outcome.to_dict(),
+            "parked_needs_attention": needs_attention,
+            "skipped_projects": [
+                {"project_id": pid, "code": exc.code, "error": str(exc)}
+                for pid, exc in skipped.items()
+            ],
+            **details,
         }
 
-    return {
-        "action": "idle",
-        "reaped": reap.reaped,
-        "parked_transport_blocked": transport_blocked_issues,
-    }
+    def deliver(action: str, issue_id: str, project_id: int | None, **reply: Any) -> dict[str, Any]:
+        outcome = deliver_fn(
+            issue_id,
+            project_selector=project_selector or str(project_id),
+            reviewer_mode=reviewer_mode,
+            owner_label=owner_label,
+            settings=resolved_settings,
+            operation_call=operation_call,
+            cwd=cwd,
+            home=home,
+            **reply,
+        )
+        return tick(action, issue_id=issue_id, outcome=outcome.to_dict())
+
+    # 1. Check parked worktrees for an owner reply.
+    for contract in contracts.values():
+        tracker = trackers.get(contract.project_id)
+        runs_root = contract.repo_path / ".stackos" / "runs"
+        if tracker is None or not runs_root.is_dir():
+            continue
+        for parked_file in sorted(runs_root.glob("*/parked.json")):
+            issue_id = parked_file.parent.name.upper()
+            try:
+                parked = json.loads(parked_file.read_text(encoding="utf-8"))
+                parse_iso(parked["parked_at"])
+                issue_id = str(parked.get("issue_id") or issue_id).upper()
+                if parked.get("status") not in {"needs_owner", "review_transport_blocked"}:
+                    raise ValueError(str(parked.get("reason") or parked.get("status")))
+                if parked["status"] == "review_transport_blocked":
+                    transport_blocked_issues.append(issue_id)
+                issue = tracker.fetch_issue(issue_id)
+                reply = _parked_reply_to_resume(parked, parked_file.parent, issue, tracker)
+            except TrackerError as exc:
+                if exc.code != "TRACKER_ISSUE_NOT_FOUND":
+                    skipped[contract.project_id] = exc
+                    del trackers[contract.project_id]
+                    break
+                needs_attention.append({"issue_id": issue_id, "reason": str(exc)})
+                continue
+            except (
+                OSError,
+                ValueError,
+                TypeError,
+                KeyError,
+                AttributeError,
+                OwnerReplyStateError,
+            ) as exc:
+                needs_attention.append({"issue_id": issue_id, "reason": str(exc)})
+                continue
+            if reply is not None:
+                return deliver("resumed_parked", issue_id, contract.project_id, **reply)
+
+    # 2. Poll each project's queue for new issues without the owner hold.
+    for project_id, tracker in list(trackers.items()):
+        try:
+            candidates = tracker.queue_candidates()
+        except TrackerError as exc:
+            skipped[project_id] = exc
+            continue
+        own_contracts = {n: c for n, c in contracts.items() if c.project_id == project_id}
+        for issue in candidates:
+            issue_id = str(issue.get("identifier") or "").upper()
+            try:
+                contract = select_repo_contract_for_issue(own_contracts, issue)
+            except ValueError:
+                continue
+            if (contract.repo_path / ".stackos" / "runs" / issue_id / "parked.json").is_file():
+                continue
+            return deliver("claimed_queue", issue_id, project_id)
+
+    if skipped and len(skipped) == len({c.project_id for c in contracts.values()}):
+        raise next(iter(skipped.values()))
+    return tick("idle")
 
 
 def run_watch_loop(
@@ -1944,13 +1875,13 @@ def run_watch_loop(
     interval_seconds: int = 60,
     once: bool = False,
     project_selector: str | None = None,
-    queue_label: str | None = "stackos",
-    queue_state: str | None = "Todo",
-    owner_label: str = "needs-owner",
+    queue_label: str | None = None,
+    queue_state: str | None = None,
+    owner_label: str | None = None,
     reviewer_mode: ReviewerMode = "single",
     on_tick: Callable[[dict[str, Any]], None] | None = None,
 ) -> dict[str, Any]:
-    """Continuously poll Linear every `interval_seconds` (or run a single tick when `once=True`)."""
+    """Poll the tracker every `interval_seconds` (or run a single tick when `once=True`)."""
     sleep_s = max(5, interval_seconds)
     while True:
         tick = watch_once(

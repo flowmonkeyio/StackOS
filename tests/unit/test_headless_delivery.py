@@ -7,12 +7,10 @@ import os
 import subprocess
 import sys
 import threading
-from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-import httpx
 import pytest
 from sqlmodel import Session, SQLModel, create_engine
 from typer.testing import CliRunner
@@ -45,7 +43,6 @@ from stackos.headless.lease import (
     SliceLeaseConflictError,
     SliceLeaseManager,
 )
-from stackos.headless.linear_bus import LinearHeadlessClient
 from stackos.headless.presets import VersionedPresetResolver
 from stackos.headless.review import (
     RawReviewerInvocation,
@@ -55,12 +52,21 @@ from stackos.headless.review import (
     validate_review_verdict_dict,
 )
 from stackos.headless.runner import _publish_draft_pr, deliver_issue, watch_once
+from stackos.headless.tracker import TrackerError
 from stackos.host_mcp.adapters.antigravity_execution import (
     decode_result,
     extract_terminal_response_text,
 )
 from stackos.repositories.base import ValidationError
 from stackos.task_delivery import _headless_lease_conflicts, _require_delivery_directory
+from tests.unit.headless_tracker_double import (
+    OWNER_REF,
+    FakeTrackerDaemon,
+    bind_project,
+    comment,
+    issue_doc,
+    label,
+)
 
 _GH_HOST = "github" + ".com"
 
@@ -128,30 +134,30 @@ def test_canonical_repos_yaml_binding_projects_17_and_18(
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.delenv("STACKOS_REPOS_FILE", raising=False)
 
-    mybrickstack_repo = _init_repo_with_origin(
+    web_repo = _init_repo_with_origin(
         tmp_path,
-        "myBrickStack",
+        "acme-web",
         delivery_toml_name="delivery.toml",
         delivery_pin_line="Preset: stackos.sdlc.delivery v0.7.35 (required)",
         reviewer_toml_name="delivery-reviewer.toml",
         reviewer_pin_line="Preset: stackos.sdlc.delivery-reviewer v0.6.36 (required)",
     )
-    formabrick_repo = _init_repo_with_origin(
+    api_repo = _init_repo_with_origin(
         tmp_path,
-        "FormABrick",
-        delivery_toml_name="formabrick-delivery.toml",
+        "acme-api",
+        delivery_toml_name="acme-api-delivery.toml",
         delivery_pin_line=(
             "StackOS source stackos.sdlc.delivery v0.7.34, "
             "SHA-256 d773f076de638e09a76233a949a817f7d8a2aa0fcff24ca50aea83982a47ef46."
         ),
-        reviewer_toml_name="formabrick-delivery-reviewer.toml",
+        reviewer_toml_name="acme-api-delivery-reviewer.toml",
         reviewer_pin_line=(
             "StackOS source stackos.sdlc.delivery-reviewer v0.6.36, "
             "SHA-256 61f2f9b388325c348bced8627aa871b4795e034e8d0e4127bc0e1945cd3084f6."
         ),
         stackos_md=(
             "Required main skill preset `stackos.sdlc.delivery-orchestrator` v0.8.46.\n"
-            "| [delivery](../../.codex/agents/formabrick-delivery.toml) | required | "
+            "| [delivery](../../.codex/agents/acme-api-delivery.toml) | required | "
             "`stackos.sdlc.delivery` 0.7.34 | verify-delivery |\n"
         ),
     )
@@ -159,13 +165,13 @@ def test_canonical_repos_yaml_binding_projects_17_and_18(
     canonical_yaml = tmp_path / ".config" / "stackos" / "repos.yaml"
     canonical_yaml.parent.mkdir(parents=True)
     canonical_yaml.write_text(
-        f'repos:\n  FormABrick: "{formabrick_repo}"\n  myBrickStack: "{mybrickstack_repo}"\n',
+        f'repos:\n  acme-api: "{api_repo}"\n  acme-web: "{web_repo}"\n',
         encoding="utf-8",
     )
 
     raw_map = load_repos()
-    assert raw_map["myBrickStack"].resolve() == mybrickstack_repo.resolve()
-    assert raw_map["FormABrick"].resolve() == formabrick_repo.resolve()
+    assert raw_map["acme-web"].resolve() == web_repo.resolve()
+    assert raw_map["acme-api"].resolve() == api_repo.resolve()
 
     db_path = tmp_path / "stackos.db"
     engine = create_engine(f"sqlite:///{db_path}")
@@ -173,18 +179,18 @@ def test_canonical_repos_yaml_binding_projects_17_and_18(
     with Session(engine) as session:
         p17 = Project(
             id=17,
-            slug="mybrickstack",
-            name="myBrickStack",
-            domain="mybrickstack.local",
+            slug="acme-web",
+            name="acme-web",
+            domain="acme-web.local",
             locale="en-US",
             is_active=True,
             primary_workspace_binding_id=17,
         )
         p18 = Project(
             id=18,
-            slug="formabrick",
-            name="Formabrick",
-            domain="formabrick.local",
+            slug="acme-api",
+            name="Acme-Api",
+            domain="acme-api.local",
             locale="en-US",
             is_active=True,
             primary_workspace_binding_id=48,
@@ -193,17 +199,17 @@ def test_canonical_repos_yaml_binding_projects_17_and_18(
             id=17,
             project_id=17,
             repo_fingerprint="path:17",
-            git_remote_url=f"git@{_GH_HOST}:justguy/myBrickStack.git",
-            normalized_repo_name="myBrickStack",
-            last_known_root=str(mybrickstack_repo),
+            git_remote_url=f"git@{_GH_HOST}:acme-org/acme-web.git",
+            normalized_repo_name="acme-web",
+            last_known_root=str(web_repo),
         )
         wb48 = WorkspaceBinding(
             id=48,
             project_id=18,
             repo_fingerprint="path:48",
-            git_remote_url=f"git@{_GH_HOST}:justguy/FormABrick.git",
-            normalized_repo_name="FormABrick",
-            last_known_root=str(formabrick_repo),
+            git_remote_url=f"git@{_GH_HOST}:acme-org/acme-api.git",
+            normalized_repo_name="acme-api",
+            last_known_root=str(api_repo),
         )
         tt17 = TaskTracker(
             project_id=17,
@@ -217,49 +223,49 @@ def test_canonical_repos_yaml_binding_projects_17_and_18(
         cfg_path, contracts = load_repo_contracts(session=session, home=tmp_path)
 
     assert cfg_path == canonical_yaml
-    c17 = contracts["myBrickStack"]
-    c18 = contracts["FormABrick"]
+    c17 = contracts["acme-web"]
+    c18 = contracts["acme-api"]
     assert c17.project_id == 17
-    assert c17.project_slug == "mybrickstack"
+    assert c17.project_slug == "acme-web"
     assert c17.workspace_binding_id == 17
-    assert c17.preset_pins["stackos.sdlc.delivery"].version == "0.7.35"
-    assert c17.preset_pins["stackos.sdlc.delivery-reviewer"].version == "0.6.36"
+    assert c17.base_ref_preset_pins["stackos.sdlc.delivery"].version == "0.7.35"
+    assert c17.base_ref_preset_pins["stackos.sdlc.delivery-reviewer"].version == "0.6.36"
 
     assert c18.project_id == 18
-    assert c18.project_slug == "formabrick"
+    assert c18.project_slug == "acme-api"
     assert c18.workspace_binding_id == 48
-    assert c18.preset_pins["stackos.sdlc.delivery"].version == "0.7.34"
-    assert c18.preset_pins["stackos.sdlc.delivery-orchestrator"].version == "0.8.46"
+    assert c18.base_ref_preset_pins["stackos.sdlc.delivery"].version == "0.7.34"
+    assert c18.base_ref_preset_pins["stackos.sdlc.delivery-orchestrator"].version == "0.8.46"
 
-    assert list(filter_contracts_by_project(contracts, "17")) == ["myBrickStack"]
-    assert list(filter_contracts_by_project(contracts, "formabrick")) == ["FormABrick"]
+    assert list(filter_contracts_by_project(contracts, "17")) == ["acme-web"]
+    assert list(filter_contracts_by_project(contracts, "acme-api")) == ["acme-api"]
 
     routed = select_repo_contract_for_issue(
         contracts,
         {
-            "identifier": "MYB-325",
+            "identifier": "PROJ-325",
             "description": "Fix cart filter",
-            "project": {"name": "myBrickStack"},
-            "team": {"name": "MYB"},
+            "project": {"name": "acme-web"},
+            "team": {"name": "PROJ"},
         },
     )
     assert routed.project_id == 17
 
     canonical_yaml.write_text(
         "repos:\n"
-        f'  myBrickStack:\n    path: "{mybrickstack_repo}"\n'
+        f'  acme-web:\n    path: "{web_repo}"\n'
         '    gateCommand: ["pytest", "-q"]\n'
         '    allowedWriteGlobs: ["src/**"]\n'
-        f'  FormABrick: "{formabrick_repo}"\n',
+        f'  acme-api: "{api_repo}"\n',
         encoding="utf-8",
     )
-    assert load_repos()["myBrickStack"].resolve() == mybrickstack_repo.resolve()
+    assert load_repos()["acme-web"].resolve() == web_repo.resolve()
     _, extended_contracts = load_repo_contracts(
         home=tmp_path,
         settings=Settings(data_dir=tmp_path, state_dir=tmp_path),
     )
-    assert extended_contracts["myBrickStack"].gate_command == ("pytest", "-q")
-    assert extended_contracts["myBrickStack"].allowed_write_globs == ("src/**",)
+    assert extended_contracts["acme-web"].gate_command == ("pytest", "-q")
+    assert extended_contracts["acme-web"].allowed_write_globs == ("src/**",)
     engine.dispose()
 
 
@@ -277,8 +283,8 @@ def test_stale_pid_and_post_sleep_lease_reaper(tmp_path: Path) -> None:
         reviewer_toml_name="delivery-reviewer.toml",
         reviewer_pin_line="Preset: stackos.sdlc.delivery-reviewer v0.6.36 (required)",
     )
-    worktree = repo / ".worktrees" / "MYB-271"
-    _git(repo, "worktree", "add", "-b", "stackos/MYB-271", str(worktree), "main")
+    worktree = repo / ".worktrees" / "PROJ-271"
+    _git(repo, "worktree", "add", "-b", "stackos/PROJ-271", str(worktree), "main")
     (worktree / "src" / "app.py").write_text("VALUE = 2\n", encoding="utf-8")
     expected_head = _git(worktree, "rev-parse", "HEAD")
 
@@ -297,7 +303,7 @@ def test_stale_pid_and_post_sleep_lease_reaper(tmp_path: Path) -> None:
     dead_pid = 999_999_123
     live_pids.add(dead_pid)
     orphan_lease = mgr.acquire(
-        issue_id="MYB-271",
+        issue_id="PROJ-271",
         worktree_path=worktree,
         project_id=17,
         repo_path=repo,
@@ -312,7 +318,7 @@ def test_stale_pid_and_post_sleep_lease_reaper(tmp_path: Path) -> None:
     assert reap_res.reaped is True
     assert reap_res.interrupted_receipt is not None
     assert reap_res.interrupted_receipt["status"] == "interrupted"
-    assert reap_res.interrupted_receipt["issueId"] == "MYB-271"
+    assert reap_res.interrupted_receipt["issueId"] == "PROJ-271"
     assert reap_res.interrupted_receipt["worktreeHeadSha"] == expected_head
     assert "M src/app.py" in (reap_res.interrupted_receipt["worktreeGitStatus"] or "")
     assert worktree.is_dir()
@@ -323,13 +329,15 @@ def test_stale_pid_and_post_sleep_lease_reaper(tmp_path: Path) -> None:
     assert len(persisted["history"]) == 1
     assert persisted["history"][0]["status"] == "interrupted"
     wt_receipts = json.loads(
-        (repo / ".stackos" / "runs" / "MYB-271" / "lease-receipts.json").read_text(encoding="utf-8")
+        (repo / ".stackos" / "runs" / "PROJ-271" / "lease-receipts.json").read_text(
+            encoding="utf-8"
+        )
     )
     assert wt_receipts[0]["status"] == "interrupted"
     assert wt_receipts[0]["worktreeHeadSha"] == expected_head
 
     live_lease = mgr.acquire(
-        issue_id="MYB-256",
+        issue_id="PROJ-256",
         worktree_path=worktree,
         project_id=17,
         repo_path=repo,
@@ -341,7 +349,7 @@ def test_stale_pid_and_post_sleep_lease_reaper(tmp_path: Path) -> None:
     assert wake_reap.reaped is False
     assert wake_reap.reason == "live_pid_wake_grace"
     with pytest.raises(SliceLeaseConflictError):
-        mgr.acquire(issue_id="MYB-325", worktree_path=worktree, pid=os.getpid())
+        mgr.acquire(issue_id="PROJ-325", worktree_path=worktree, pid=os.getpid())
 
     prev_hb = mgr.inspect()["active_lease"]["heartbeatAt"]
     clock[0] = clock[0] + timedelta(seconds=15)
@@ -534,13 +542,13 @@ def test_write_scope_jail_blocks_unauthorized_and_codex_agents_edits(tmp_path: P
         reviewer_pin_line="Preset: stackos.sdlc.delivery-reviewer v0.6.36 (required)",
     )
     base_sha = _git(repo, "rev-parse", "HEAD")
-    wt = repo / ".worktrees" / "MYB-400"
-    _git(repo, "worktree", "add", "-b", "stackos/MYB-400", str(wt), base_sha)
+    wt = repo / ".worktrees" / "PROJ-400"
+    _git(repo, "worktree", "add", "-b", "stackos/PROJ-400", str(wt), base_sha)
 
     (wt / "README.md").write_text("unauthorized doc edit\n", encoding="utf-8")
     out_of_glob = run_deterministic_gate(
         wt,
-        repo / ".stackos" / "runs" / "MYB-400",
+        repo / ".stackos" / "runs" / "PROJ-400",
         [sys.executable, "-c", "print('ok')"],
         base_sha=base_sha,
         allowed_write_globs=("src/**",),
@@ -564,7 +572,7 @@ def test_write_scope_jail_blocks_unauthorized_and_codex_agents_edits(tmp_path: P
     (wt / "src" / "app.py").write_text("VALUE = 42\n", encoding="utf-8")
     passed = run_deterministic_gate(
         wt,
-        repo / ".stackos" / "runs" / "MYB-400",
+        repo / ".stackos" / "runs" / "PROJ-400",
         [
             sys.executable,
             "-c",
@@ -629,23 +637,21 @@ def test_repo_pinned_preset_version_tolerance(tmp_path: Path) -> None:
     )
 
     r_34 = resolver.resolve_pin(
-        RepoPresetPin("stackos.sdlc.delivery", "0.7.34", ".codex/agents/formabrick-delivery.toml")
+        RepoPresetPin("stackos.sdlc.delivery", "0.7.34", ".codex/agents/acme-api-delivery.toml")
     )
     assert r_34.hard_stop is False
     assert r_34.code == "REPO_PIN_BEHIND_LATEST"
     assert r_34.resolved_version == "0.7.34"
 
     r_33 = resolver.resolve_pin(
-        RepoPresetPin("stackos.sdlc.delivery", "0.7.33", ".codex/agents/formabrick-delivery.toml"),
+        RepoPresetPin("stackos.sdlc.delivery", "0.7.33", ".codex/agents/acme-api-delivery.toml"),
         project_id=18,
     )
     assert r_33.hard_stop is False
     assert r_33.resolved_from == "project_setup_receipt"
 
     r_33_other_proj = resolver.resolve_pin(
-        RepoPresetPin(
-            "stackos.sdlc.delivery", "0.7.33", ".codex/agents/mybrickstack-delivery.toml"
-        ),
+        RepoPresetPin("stackos.sdlc.delivery", "0.7.33", ".codex/agents/acme-web-delivery.toml"),
         project_id=17,
     )
     assert r_33_other_proj.hard_stop is True
@@ -675,12 +681,12 @@ def test_headless_deliver_watch_and_cli_preflight(
 ) -> None:
     sample_pr_url = f"https://{_GH_HOST}/example/project/pull/42"
     monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.setenv("LINEAR_API_KEY", "lin_api_test_token")
+    monkeypatch.delenv("LINEAR_API_KEY", raising=False)
     monkeypatch.delenv("STACKOS_REPOS_FILE", raising=False)
 
     repo = _init_repo_with_origin(
         tmp_path,
-        "myBrickStack",
+        "acme-web",
         delivery_toml_name="delivery.toml",
         delivery_pin_line="Preset: stackos.sdlc.delivery v0.7.35 (required)",
         reviewer_toml_name="delivery-reviewer.toml",
@@ -690,7 +696,7 @@ def test_headless_deliver_watch_and_cli_preflight(
     cfg.parent.mkdir(parents=True)
     cfg.write_text(
         "repos:\n"
-        "  myBrickStack:\n"
+        "  acme-web:\n"
         f'    path: "{repo}"\n'
         f'    gateCommand: ["{sys.executable}", "-c", "print(\'gate-green\')"]\n',
         encoding="utf-8",
@@ -705,120 +711,18 @@ def test_headless_deliver_watch_and_cli_preflight(
     assert res.exit_code == 0, res.output
     preflight_json = json.loads(res.stdout)
     assert preflight_json["ok"] is True
-    assert preflight_json["repositories"][0]["name"] == "myBrickStack"
+    assert preflight_json["delivery_base"][0]["name"] == "acme-web"
+    assert preflight_json["delivery_base"][0]["setup_receipt"] == "not_linked"
+    for probe in ("tracker", "vcs", "agent_hosts"):
+        assert preflight_json["local_runtime"][probe]["status"] == "skipped_offline"
 
-    issue_state: dict[str, Any] = {
-        "id": "iss-325",
-        "identifier": "MYB-325",
-        "number": 325,
-        "title": "Fix structured review stall",
-        "description": "Harden structured review fallback.",
-        "url": "",
-        "updatedAt": "2026-12-30T10:00:00Z",
-        "creator": {"id": "u-adi", "name": "Adi", "email": "adi@example.org"},
-        "state": {"id": "st-todo", "name": "Todo", "type": "unstarted"},
-        "team": {"id": "team-myb", "key": "MYB", "name": "MYB"},
-        "project": {"id": "proj-17", "name": "myBrickStack"},
-        "labels": {"nodes": [{"id": "lbl-q", "name": "stackos"}]},
-        "comments": {"nodes": []},
-    }
-    label_catalog = [
-        {"id": "lbl-q", "name": "stackos"},
-        {"id": "lbl-owner", "name": "needs-owner"},
-        {"id": "lbl-urgent", "name": "urgent"},
-    ]
-    state_catalog = [
-        {"id": "st-todo", "name": "Todo", "type": "unstarted"},
-        {"id": "st-prog", "name": "In Progress", "type": "started"},
-        {"id": "st-rev", "name": "In Review", "type": "started"},
-    ]
-    seen_queue_filters: list[dict[str, Any]] = []
-
-    def _linear_handler(request: httpx.Request) -> httpx.Response:
-        body = json.loads(request.content.decode("utf-8"))
-        q = body["query"]
-        v = body.get("variables") or {}
-        if "query StackOSHeadlessIssue(" in q:
-            return httpx.Response(200, json={"data": {"issues": {"nodes": [issue_state]}}})
-        if "StackOSHeadlessIssueLabels" in q:
-            return httpx.Response(
-                200,
-                json={
-                    "data": {
-                        "issue": {
-                            "id": issue_state["id"],
-                            "labels": {
-                                "nodes": issue_state["labels"]["nodes"],
-                                "pageInfo": {"hasNextPage": False},
-                            },
-                        }
-                    }
-                },
-            )
-        if "StackOSHeadlessTeamMeta" in q:
-            return httpx.Response(
-                200,
-                json={
-                    "data": {
-                        "team": {
-                            "id": "team-myb",
-                            "key": "MYB",
-                            "name": "MYB",
-                            "states": {"nodes": state_catalog},
-                            "labels": {"nodes": label_catalog},
-                        },
-                        "issueLabels": {"nodes": label_catalog},
-                    }
-                },
-            )
-        if "StackOSHeadlessIssueUpdate" in q:
-            inp = v["input"]
-            if "stateId" in inp:
-                issue_state["state"] = next(s for s in state_catalog if s["id"] == inp["stateId"])
-            if "labelIds" in inp:
-                issue_state["labels"] = {
-                    "nodes": [lbl for lbl in label_catalog if lbl["id"] in inp["labelIds"]]
-                }
-            return httpx.Response(
-                200, json={"data": {"issueUpdate": {"success": True, "issue": issue_state}}}
-            )
-        if "StackOSHeadlessCommentCreate" in q:
-            cid = f"cmt-{len(issue_state['comments']['nodes']) + 1}"
-            now_str = datetime.now(tz=UTC).isoformat()
-            issue_state["comments"]["nodes"].append(
-                {
-                    "id": cid,
-                    "body": v["body"],
-                    "createdAt": now_str,
-                    "user": {"id": "u-bot", "name": "StackOS"},
-                }
-            )
-            return httpx.Response(
-                200,
-                json={
-                    "data": {
-                        "commentCreate": {
-                            "success": True,
-                            "comment": {"id": cid, "createdAt": now_str},
-                        }
-                    }
-                },
-            )
-        if "StackOSHeadlessQueue" in q:
-            seen_queue_filters.append(v.get("filter") or {})
-            has_owner = any(lbl["name"] == "needs-owner" for lbl in issue_state["labels"]["nodes"])
-            nodes = [] if has_owner or issue_state["state"]["name"] != "Todo" else [issue_state]
-            return httpx.Response(200, json={"data": {"issues": {"nodes": nodes}}})
-        raise AssertionError(f"Unexpected GraphQL query: {q}")
-
-    linear = LinearHeadlessClient(
-        api_key="lin_api_test_token",
-        transport=httpx.MockTransport(_linear_handler),
-    )
+    bind_project(settings, repo)
+    issue_state = issue_doc("PROJ-325", repo="acme-web")
+    daemon = FakeTrackerDaemon(issue_state)
 
     def _concurrent_label_builder(_c: Any, _wt: Path, _p: dict[str, Any]) -> dict[str, Any]:
         # Simulate another user adding `urgent` in Linear while builder runs (F-09).
-        issue_state["labels"]["nodes"].append({"id": "lbl-urgent", "name": "urgent"})
+        issue_state["labels"]["nodes"].append(label("urgent"))
         return {
             "status": "blocked",
             "summary": "Clarify fallback retry cap",
@@ -827,30 +731,32 @@ def test_headless_deliver_watch_and_cli_preflight(
         }
 
     first_outcome = deliver_issue(
-        "MYB-325",
+        "PROJ-325",
         settings=settings,
-        linear_client=linear,
+        operation_call=daemon,
         home=tmp_path,
         fetch_remote=False,
         builder_fn=_concurrent_label_builder,
+        publish_fn=lambda *_a, **_k: sample_pr_url,
     )
     assert first_outcome.status == "escalated_needs_owner"
     applied_label_names = {n["name"] for n in issue_state["labels"]["nodes"]}
     assert {"stackos", "urgent", "needs-owner"} <= applied_label_names
     assert "### StackOS Decision Card" in issue_state["comments"]["nodes"][-1]["body"]
 
-    idle_tick = watch_once(settings=settings, linear_client=linear, home=tmp_path)
+    idle_tick = watch_once(settings=settings, operation_call=daemon, home=tmp_path)
     assert idle_tick["action"] == "idle"
-    assert seen_queue_filters and "and" in seen_queue_filters[0]
+    queue_input = daemon.requests("linear.issues.list")[0]["input_json"]
+    assert queue_input["issue_label_ref"] == label("stackos")["issue_label_ref"]
+    assert queue_input["workflow_state_ref"] == "provider-object:state-Todo"
 
-    issue_state["labels"] = {"nodes": [{"id": "lbl-q", "name": "stackos"}]}
+    issue_state["labels"] = {"nodes": [label("stackos")]}
     issue_state["comments"]["nodes"].append(
-        {
-            "id": "cmt-owner-reply",
-            "body": "Approved: use 1 automatic retry.",
-            "createdAt": (datetime.now(tz=UTC) + timedelta(seconds=5)).isoformat(),
-            "user": {"id": "u-adi", "name": "Adi"},
-        }
+        comment(
+            "cmt-owner-reply",
+            "Approved: use 1 automatic retry.",
+            (datetime.now(tz=UTC) + timedelta(seconds=5)).isoformat(),
+        )
     )
     captured_replies: list[str | None] = []
 
@@ -878,7 +784,7 @@ def test_headless_deliver_watch_and_cli_preflight(
 
     resumed_tick = watch_once(
         settings=settings,
-        linear_client=linear,
+        operation_call=daemon,
         home=tmp_path,
         deliver_fn=lambda issue_id, **kw: deliver_issue(
             issue_id,
@@ -901,7 +807,7 @@ def test_headless_deliver_watch_and_cli_preflight(
 # ---------------------------------------------------------------------------
 
 
-def test_round1_regressions_jail_symlinks_and_gemini_gh_publisher(
+def test_round1_regressions_jail_and_symlinks(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # F-01: single-segment `*` must never cross `/` directory boundaries.
@@ -932,8 +838,8 @@ def test_round1_regressions_jail_symlinks_and_gemini_gh_publisher(
 
     # F-11: protected control-plane paths & intermediate directory symlink escape.
     base_sha = _git(real_repo, "rev-parse", "HEAD")
-    wt = real_repo / ".worktrees" / "MYB-501"
-    _git(real_repo, "worktree", "add", "-b", "stackos/MYB-501", str(wt), base_sha)
+    wt = real_repo / ".worktrees" / "PROJ-501"
+    _git(real_repo, "worktree", "add", "-b", "stackos/PROJ-501", str(wt), base_sha)
 
     (wt / "AGENTS.md").write_text("tampered governance\n", encoding="utf-8")
     gov_scope = check_write_scope(wt, base_sha, allowed_write_globs=("**",))
@@ -949,47 +855,6 @@ def test_round1_regressions_jail_symlinks_and_gemini_gh_publisher(
     assert sym_scope.ok is False
     assert "src/escape" in sym_scope.unauthorized_files
     (wt / "src" / "escape").unlink()
-
-    # F-03: `_publish_draft_pr` with `gemini-gh` uses `push-and-pr --body-file --draft`.
-    expected_pr_url = f"https://{_GH_HOST}/example/real-repo/pull/99"
-    fake_gemini_gh = tmp_path / ".local" / "bin" / "gemini-gh"
-    fake_gemini_gh.parent.mkdir(parents=True)
-    cmd_log = tmp_path / "gemini-gh-args.json"
-    fake_gemini_gh.write_text(
-        "import json, sys\n"
-        f"open({str(cmd_log)!r}, 'w').write(json.dumps(sys.argv[1:]))\n"
-        f"print(json.dumps({{'url': {expected_pr_url!r}}}))\n",
-        encoding="utf-8",
-    )
-    monkeypatch.setattr(
-        "stackos.headless.runner._resolve_pr_publisher",
-        lambda: ("gemini-gh", str(fake_gemini_gh)),
-    )
-    (wt / "src" / "app.py").write_text("VALUE = 501\n", encoding="utf-8")
-    logs_dir = real_repo / ".stackos" / "runs" / "MYB-501"
-    logs_dir.mkdir(parents=True, exist_ok=True)
-    good_cfg = tmp_path / ".config" / "stackos" / "repos.yaml"
-    good_cfg.parent.mkdir(parents=True, exist_ok=True)
-    good_cfg.write_text(f'repos:\n  realRepo: "{real_repo}"\n', encoding="utf-8")
-    _, contracts = load_repo_contracts(
-        home=tmp_path,
-        settings=Settings(data_dir=tmp_path / "d", state_dir=tmp_path / "s"),
-    )
-    from stackos.headless.jail import compute_worktree_tree_sha
-
-    pr_url = _publish_draft_pr(
-        wt,
-        logs_dir,
-        contracts["realRepo"],
-        {"identifier": "MYB-501", "title": "Verify gemini-gh publisher"},
-        tree_sha=compute_worktree_tree_sha(wt),
-        base_sha=base_sha,
-    )
-    assert pr_url == expected_pr_url
-    recorded_args = json.loads(cmd_log.read_text(encoding="utf-8"))
-    assert recorded_args[0] == "push-and-pr"
-    assert "--draft" in recorded_args
-    assert "--body-file" in recorded_args
 
 
 def test_round1_regressions_lease_toctou_and_bidirectional_daemon_exclusion(
@@ -1013,7 +878,7 @@ def test_round1_regressions_lease_toctou_and_bidirectional_daemon_exclusion(
         )
         inner.reap_if_stale()
         live_pids.add(777_777)
-        inner.acquire(issue_id="MYB-NEW", worktree_path=wt, pid=777_777)
+        inner.acquire(issue_id="PROJ-NEW", worktree_path=wt, pid=777_777)
 
     mgr = SliceLeaseManager(
         state_dir,
@@ -1026,14 +891,14 @@ def test_round1_regressions_lease_toctou_and_bidirectional_daemon_exclusion(
     )
 
     live_pids.add(111_111)
-    mgr.acquire(issue_id="MYB-OLD", worktree_path=wt, pid=111_111)
+    mgr.acquire(issue_id="PROJ-OLD", worktree_path=wt, pid=111_111)
     live_pids.remove(111_111)
     clock[0] = clock[0] + timedelta(minutes=5)
 
     outcome = mgr.reap_if_stale()
     assert outcome.reaped is False
     assert outcome.reason == "lease_replaced"
-    assert mgr.inspect()["active_lease"]["issueId"] == "MYB-NEW"
+    assert mgr.inspect()["active_lease"]["issueId"] == "PROJ-NEW"
 
     # F-12: history bounded at max_history_entries=3.
     simple_mgr = SliceLeaseManager(
@@ -1045,16 +910,16 @@ def test_round1_regressions_lease_toctou_and_bidirectional_daemon_exclusion(
         pid_alive_fn=lambda _p, _s: True,
     )
     for idx in range(5):
-        ls = simple_mgr.acquire(issue_id=f"MYB-{idx}", worktree_path=wt, pid=100 + idx)
+        ls = simple_mgr.acquire(issue_id=f"PROJ-{idx}", worktree_path=wt, pid=100 + idx)
         simple_mgr.release(ls.leaseId, final_status="completed")
     hist = simple_mgr.inspect()["history"]
     assert len(hist) == 3
-    assert [h["issueId"] for h in hist] == ["MYB-2", "MYB-3", "MYB-4"]
+    assert [h["issueId"] for h in hist] == ["PROJ-2", "PROJ-3", "PROJ-4"]
 
     # F-05: Bidirectional exclusion between daemon task_delivery and CLI headless runner.
     repo = _init_repo_with_origin(
         tmp_path,
-        "myBrickStack",
+        "acme-web",
         delivery_toml_name="delivery.toml",
         delivery_pin_line="Preset: stackos.sdlc.delivery v0.7.35 (required)",
         reviewer_toml_name="delivery-reviewer.toml",
@@ -1064,7 +929,7 @@ def test_round1_regressions_lease_toctou_and_bidirectional_daemon_exclusion(
     cfg.parent.mkdir(parents=True, exist_ok=True)
     cfg.write_text(
         "repos:\n"
-        "  myBrickStack:\n"
+        "  acme-web:\n"
         f'    path: "{repo}"\n'
         f'    gateCommand: ["{sys.executable}", "-c", "print(\'ok\')"]\n',
         encoding="utf-8",
@@ -1079,9 +944,9 @@ def test_round1_regressions_lease_toctou_and_bidirectional_daemon_exclusion(
     with Session(engine) as session:
         p17 = Project(
             id=17,
-            slug="mybrickstack",
-            name="myBrickStack",
-            domain="mybrickstack.local",
+            slug="acme-web",
+            name="acme-web",
+            domain="acme-web.local",
             locale="en-US",
             is_active=True,
             primary_workspace_binding_id=17,
@@ -1090,8 +955,8 @@ def test_round1_regressions_lease_toctou_and_bidirectional_daemon_exclusion(
             id=17,
             project_id=17,
             repo_fingerprint="path:17",
-            git_remote_url=f"git@{_GH_HOST}:justguy/myBrickStack.git",
-            normalized_repo_name="myBrickStack",
+            git_remote_url=f"git@{_GH_HOST}:acme-org/acme-web.git",
+            normalized_repo_name="acme-web",
             last_known_root=str(repo),
         )
         tracker = TaskTracker(project_id=17, key="default", name="Tracker", config_json={})
@@ -1118,37 +983,13 @@ def test_round1_regressions_lease_toctou_and_bidirectional_daemon_exclusion(
         session.add_all([active_task, other_task])
         session.commit()
 
-    linear = LinearHeadlessClient(
-        api_key="lin_test",
-        transport=httpx.MockTransport(
-            lambda _req: httpx.Response(
-                200,
-                json={
-                    "data": {
-                        "issues": {
-                            "nodes": [
-                                {
-                                    "id": "iss-900",
-                                    "identifier": "MYB-900",
-                                    "title": "Blocked by daemon",
-                                    "description": "",
-                                    "project": {"name": "myBrickStack"},
-                                    "team": {"key": "MYB", "name": "MYB"},
-                                    "labels": {"nodes": []},
-                                    "comments": {"nodes": []},
-                                }
-                            ]
-                        }
-                    }
-                },
-            )
-        ),
-    )
+    daemon = FakeTrackerDaemon(issue_doc("PROJ-900", repo="acme-web"))
     with pytest.raises(SliceLeaseConflictError, match="Daemon task_delivery"):
         deliver_issue(
-            "MYB-900",
+            "PROJ-900",
             settings=settings,
-            linear_client=linear,
+            publish_fn=lambda *_a, **_k: "unused",
+            operation_call=daemon,
             home=tmp_path,
             fetch_remote=False,
         )
@@ -1164,8 +1005,8 @@ def test_round1_regressions_lease_toctou_and_bidirectional_daemon_exclusion(
 
         daemon_lease_mgr = SliceLeaseManager(settings.state_dir)
         hl = daemon_lease_mgr.acquire(
-            issue_id="MYB-901",
-            worktree_path=repo / ".worktrees" / "MYB-901",
+            issue_id="PROJ-901",
+            worktree_path=repo / ".worktrees" / "PROJ-901",
             project_id=17,
             repo_path=repo,
             pid=os.getpid(),
@@ -1173,7 +1014,7 @@ def test_round1_regressions_lease_toctou_and_bidirectional_daemon_exclusion(
         assert _headless_lease_conflicts(hl.to_dict(), project_id=17, directory=repo) is True
         with pytest.raises(ValidationError, match="already owned by an active task") as exc_info:
             _require_delivery_directory(session, task2, repo.resolve())
-        assert (exc_info.value.data or {}).get("headless_issue_id") == "MYB-901"
+        assert (exc_info.value.data or {}).get("headless_issue_id") == "PROJ-901"
         daemon_lease_mgr.release(hl.leaseId)
     engine.dispose()
 
@@ -1266,7 +1107,6 @@ def test_round1_regressions_verdict_validation_base_pins_and_transport_parked_wa
     _, contracts = load_repo_contracts(home=tmp_path, settings=settings)
     contract = contracts["pinRepo"]
     assert contract.base_ref_preset_pins["stackos.sdlc.delivery"].version == "0.7.34"
-    assert contract.preset_pins["stackos.sdlc.delivery"].version == "0.9.99"
 
     store_dir = tmp_path / "store"
     (store_dir / "stackos.sdlc.delivery").mkdir(parents=True)
@@ -1302,35 +1142,9 @@ def test_round1_regressions_verdict_validation_base_pins_and_transport_parked_wa
         ),
         encoding="utf-8",
     )
-    linear = LinearHeadlessClient(
-        api_key="lin_test",
-        transport=httpx.MockTransport(
-            lambda req: httpx.Response(
-                200,
-                json={
-                    "data": {
-                        "issues": {
-                            "nodes": (
-                                []
-                                if "StackOSHeadlessQueue"
-                                in json.loads(req.content.decode("utf-8"))["query"]
-                                else [
-                                    {
-                                        "id": "iss-pin-10",
-                                        "identifier": "PIN-10",
-                                        "title": "Transport parked",
-                                        "labels": {"nodes": []},
-                                        "comments": {"nodes": []},
-                                    }
-                                ]
-                            )
-                        }
-                    }
-                },
-            )
-        ),
-    )
-    tick = watch_once(settings=settings, linear_client=linear, home=tmp_path)
+    bind_project(settings, repo, name="pinRepo")
+    daemon = FakeTrackerDaemon(issue_doc("PIN-10", repo="pinRepo", labels=()))
+    tick = watch_once(settings=settings, operation_call=daemon, home=tmp_path)
     assert tick["action"] == "idle"
     assert tick["parked_transport_blocked"] == ["PIN-10"]
 
@@ -1371,10 +1185,10 @@ def test_round2_f01_f06_f13_tree_locked_publish_setup_conflict_and_pre_prepare_l
 
     # F01: Publication refuses post-review tree drift or unauthorized file injection.
     base_sha = _git(repo, "rev-parse", "HEAD")
-    wt = repo / ".worktrees" / "MYB-701"
-    logs = repo / ".stackos" / "runs" / "MYB-701"
+    wt = repo / ".worktrees" / "PROJ-701"
+    logs = repo / ".stackos" / "runs" / "PROJ-701"
     logs.mkdir(parents=True)
-    _git(repo, "worktree", "add", "-b", "stackos/MYB-701", str(wt), base_sha)
+    _git(repo, "worktree", "add", "-b", "stackos/PROJ-701", str(wt), base_sha)
     baseline_snap = snapshot_protected_control_state(wt)
     (wt / "src" / "app.py").write_text("VALUE = 701\n", encoding="utf-8")
     approved_tree = compute_worktree_tree_sha(wt)
@@ -1386,7 +1200,7 @@ def test_round2_f01_f06_f13_tree_locked_publish_setup_conflict_and_pre_prepare_l
             wt,
             logs,
             contract,
-            {"identifier": "MYB-701", "title": "Tree lock"},
+            {"identifier": "PROJ-701", "title": "Tree lock"},
             tree_sha=approved_tree,
             base_sha=base_sha,
             baseline_control_snapshot=baseline_snap,
@@ -1402,27 +1216,25 @@ def test_round2_f01_f06_f13_tree_locked_publish_setup_conflict_and_pre_prepare_l
     )
     fake_gh.chmod(0o755)
     monkeypatch.setattr(
-        "stackos.headless.runner._resolve_pr_publisher", lambda: ("gh", str(fake_gh))
+        "stackos.headless.runner.require_github_publisher", lambda _contract: str(fake_gh)
     )
     pr_url = _publish_draft_pr(
         wt,
         logs,
         contract,
-        {"identifier": "MYB-701", "title": "Tree lock"},
+        {"identifier": "PROJ-701", "title": "Tree lock"},
         tree_sha=approved_tree,
         base_sha=base_sha,
         baseline_control_snapshot=baseline_snap,
     )
     assert pr_url.endswith("/pull/701")
     pushed_tree = _git(
-        repo.parent / "pub-repo-origin.git", "rev-parse", "refs/heads/stackos/MYB-701^{tree}"
+        repo.parent / "pub-repo-origin.git", "rev-parse", "refs/heads/stackos/PROJ-701^{tree}"
     )
     assert pushed_tree == approved_tree
 
     # F06: setup_directories conflict and unexpected setup errors must NOT be swallowed.
-    engine = create_engine(f"sqlite:///{settings.db_path}")
-    SQLModel.metadata.create_all(engine)
-    engine.dispose()
+    bind_project(settings, repo, name="pubRepo")
     import stackos.project_setup_execution as pse
 
     monkeypatch.setattr(pse, "setup_directories", lambda _session: [str(repo)])
@@ -1439,43 +1251,20 @@ def test_round2_f01_f06_f13_tree_locked_publish_setup_conflict_and_pre_prepare_l
 
     # F13: deliver_issue (both dry_run and full) acquires lease BEFORE creating worktree/logs.
     lease_mgr = SliceLeaseManager(Path(settings.state_dir), pid_alive_fn=lambda _p, _s: True)
-    held = lease_mgr.acquire(issue_id="MYB-HELD", worktree_path=wt, pid=os.getpid())
-    linear = LinearHeadlessClient(
-        api_key="lin_test",
-        transport=httpx.MockTransport(
-            lambda _req: httpx.Response(
-                200,
-                json={
-                    "data": {
-                        "issues": {
-                            "nodes": [
-                                {
-                                    "id": "u-702",
-                                    "identifier": "MYB-702",
-                                    "title": "Blocked before worktree",
-                                    "description": "Repo: pubRepo",
-                                    "labels": {"nodes": []},
-                                    "comments": {"nodes": []},
-                                }
-                            ]
-                        }
-                    }
-                },
-            )
-        ),
-    )
+    held = lease_mgr.acquire(issue_id="PROJ-HELD", worktree_path=wt, pid=os.getpid())
+    daemon = FakeTrackerDaemon(issue_doc("PROJ-702", repo="pubRepo"))
     for is_dry in (True, False):
         with pytest.raises(SliceLeaseConflictError):
             deliver_issue(
-                "MYB-702",
+                "PROJ-702",
                 dry_run=is_dry,
                 settings=settings,
-                linear_client=linear,
+                operation_call=daemon,
                 fetch_remote=False,
                 home=tmp_path,
             )
-        assert not (repo / ".worktrees" / "MYB-702").exists()
-        assert not (repo / ".stackos" / "runs" / "MYB-702").exists()
+        assert not (repo / ".worktrees" / "PROJ-702").exists()
+        assert not (repo / ".stackos" / "runs" / "PROJ-702").exists()
     lease_mgr.release(held.leaseId)
 
 
@@ -1591,14 +1380,13 @@ def test_round2_f02_f03_f11_f15_production_raw_text_p1_preservation_and_redactio
         config_path=tmp_path / "repos.yaml",
         base_branch="main",
         project_id=18,
-        project_slug="formabrick",
-        project_name="FormABrick",
+        project_slug="acme-api",
+        project_name="acme-api",
         workspace_binding_id=18,
         git_remote_url=None,
         gate_command=(sys.executable, "-c", "pass"),
         allowed_write_globs=("**",),
         max_files=5,
-        preset_pins=(),
         delivery_config={
             "agents": {
                 "review_agent": {
@@ -1609,13 +1397,15 @@ def test_round2_f02_f03_f11_f15_production_raw_text_p1_preservation_and_redactio
         },
     )
     full_fence_mgr = SliceLeaseManager(tmp_path / "f02-lease-state", wake_grace_seconds=0.0)
-    full_lease = full_fence_mgr.acquire(issue_id="MYB-F02", worktree_path=tmp_path, pid=os.getpid())
+    full_lease = full_fence_mgr.acquire(
+        issue_id="PROJ-F02", worktree_path=tmp_path, pid=os.getpid()
+    )
     full_fence = HeadlessExecutionFence(full_fence_mgr, full_lease.leaseId)
     callers = _default_host_reviewer_factory(
         dummy_contract,
         tmp_path.resolve(),
         "single",
-        {"issue_id": "MYB-F02", "candidate_tree_sha": tree_sha},
+        {"issue_id": "PROJ-F02", "candidate_tree_sha": tree_sha},
         execution_fence=full_fence,
     )
     full_recovered = execute_reviewer_with_fallback(
@@ -1750,7 +1540,7 @@ def test_round2_f04_f05_f12_corrupt_lease_child_group_retirement_and_fencing(
     with pytest.raises(SliceLeaseCorruptError):
         corrupt_mgr.inspect()
     with pytest.raises(SliceLeaseCorruptError):
-        corrupt_mgr.acquire(issue_id="MYB-1", worktree_path=tmp_path)
+        corrupt_mgr.acquire(issue_id="PROJ-1", worktree_path=tmp_path)
     assert store_file.read_text(encoding="utf-8") == "{corrupt-json"
     assert list(corrupt_dir.glob("slice_leases.corrupt.*.json"))
     daemon_view = read_active_lease_for_daemon(corrupt_dir)
@@ -1765,7 +1555,7 @@ def test_round2_f04_f05_f12_corrupt_lease_child_group_retirement_and_fencing(
         wake_grace_seconds=0.0,
         pid_probe_fn=lambda _p, _s: "unknown",
     )
-    ls_a = mgr_a.acquire(issue_id="MYB-DHCP", worktree_path=tmp_path, pid=42424)
+    ls_a = mgr_a.acquire(issue_id="PROJ-DHCP", worktree_path=tmp_path, pid=42424)
     mgr_b = SliceLeaseManager(
         dhcp_dir,
         hostname="MacBook-2.local",
@@ -1781,7 +1571,7 @@ def test_round2_f04_f05_f12_corrupt_lease_child_group_retirement_and_fencing(
     # F05 & F12: Child process-group persistence, unretired survival block, and lost-lease fencing.
     fence_dir = tmp_path / "fence-state"
     fence_mgr = SliceLeaseManager(fence_dir, wake_grace_seconds=0.0)
-    fence_lease = fence_mgr.acquire(issue_id="MYB-FENCE", worktree_path=tmp_path, pid=os.getpid())
+    fence_lease = fence_mgr.acquire(issue_id="PROJ-FENCE", worktree_path=tmp_path, pid=os.getpid())
     fence = HeadlessExecutionFence(fence_mgr, fence_lease.leaseId)
 
     ctrl = ManagedProcessControl()
@@ -1813,7 +1603,7 @@ def test_round2_f04_f05_f12_corrupt_lease_child_group_retirement_and_fencing(
         pid_probe_fn=lambda _p, _s: "dead",
         child_observer_fn=lambda _rec: "surviving_native_group",
     )
-    surv_lease = dead_ctrl_mgr.acquire(issue_id="MYB-SURV", worktree_path=tmp_path, pid=55555)
+    surv_lease = dead_ctrl_mgr.acquire(issue_id="PROJ-SURV", worktree_path=tmp_path, pid=55555)
     dead_ctrl_mgr.register_child_group(
         surv_lease.leaseId,
         {"token": "t1", "pid": 55556, "pgid": 55556, "started": "Wed Dec 30", "retired": False},
@@ -1829,8 +1619,8 @@ def test_round2_f07_f08_f09_f14_jail_owner_cursor_bindings_and_preset_digests(
     tmp_path: Path,
 ) -> None:
     from stackos.headless.jail import snapshot_protected_control_state
-    from stackos.headless.linear_bus import evaluate_parked_issue_resume
     from stackos.headless.presets import canonical_preset_digests
+    from stackos.headless.tracker import evaluate_parked_issue_resume
 
     repo = _init_repo_with_origin(
         tmp_path,
@@ -1846,8 +1636,8 @@ def test_round2_f07_f08_f09_f14_jail_owner_cursor_bindings_and_preset_digests(
     _git(repo, "push", "origin", "main")
     base_sha = _git(repo, "rev-parse", "HEAD")
 
-    wt = repo / ".worktrees" / "MYB-801"
-    _git(repo, "worktree", "add", "-b", "stackos/MYB-801", str(wt), base_sha)
+    wt = repo / ".worktrees" / "PROJ-801"
+    _git(repo, "worktree", "add", "-b", "stackos/PROJ-801", str(wt), base_sha)
     baseline = snapshot_protected_control_state(wt)
 
     # F07: .codex/agents/* cannot be unlocked even by explicit glob + allow_protected_writes=True.
@@ -1886,70 +1676,43 @@ def test_round2_f07_f08_f09_f14_jail_owner_cursor_bindings_and_preset_digests(
     hook_file.unlink()
 
     # F08: Authorized owner validation and non-replaying consumption cursor.
-    issue_payload: dict[str, Any] = {
-        "id": "iss-801",
-        "identifier": "MYB-801",
-        "creator": {"id": "owner-1", "name": "Adi", "email": "owner@example.org"},
-        "labels": {"nodes": []},
-        "comments": {
-            "nodes": [
-                {
-                    "id": "cmt-stranger",
-                    "body": "Ship it!",
-                    "createdAt": "2026-12-30T12:05:00+00:00",
-                    "user": {"id": "stranger-9", "name": "Rando", "email": "r@example.org"},
-                }
-            ]
-        },
-    }
-    unauthorized_resume = evaluate_parked_issue_resume(
-        issue_payload, parked_at_iso="2026-12-30T12:00:00+00:00"
+    parked_at = "2026-12-30T12:00:00+00:00"
+    owner_reply = comment("cmt-owner-1", "Approved scope change.", "2026-12-30T12:06:00+00:00")
+    stranger = comment(
+        "cmt-stranger", "Ship it!", "2026-12-30T12:05:00+00:00", "provider-object:stranger"
     )
-    assert unauthorized_resume.ready_to_resume is False
 
-    issue_payload["comments"]["nodes"].append(
-        {
-            "id": "cmt-owner-1",
-            "body": "Approved scope change.",
-            "createdAt": "2026-12-30T12:06:00+00:00",
-            "user": {"id": "owner-1", "name": "Adi", "email": "owner@example.org"},
-        }
-    )
-    valid_resume = evaluate_parked_issue_resume(
-        issue_payload, parked_at_iso="2026-12-30T12:00:00+00:00"
-    )
+    def _check(
+        comments: list[dict[str, Any]],
+        *,
+        owners: set[str] | None = None,
+        labels: tuple[str, ...] = (),
+        **kwargs: Any,
+    ) -> Any:
+        return evaluate_parked_issue_resume(
+            issue_doc("PROJ-801", repo="gov-repo", comments=comments, labels=labels),
+            parked_at_iso=parked_at,
+            owner_label="needs-owner",
+            authorized_owner_refs={OWNER_REF} if owners is None else owners,
+            **kwargs,
+        )
+
+    assert _check([stranger]).ready_to_resume is False
+    valid_resume = _check([stranger, owner_reply])
     assert valid_resume.ready_to_resume is True
-    assert valid_resume.owner_reply_id == "cmt-owner-1"
-
-    replayed_resume = evaluate_parked_issue_resume(
-        issue_payload,
-        parked_at_iso="2026-12-30T12:00:00+00:00",
-        consumed_comment_ids={"cmt-owner-1"},
-    )
-    assert replayed_resume.ready_to_resume is False
-
-    # Fail closed when issue has neither creator/assignee nor STACKOS_LINEAR_OWNER_IDS.
-    ownerless_issue = {
-        "id": "iss-802",
-        "identifier": "MYB-802",
-        "labels": {"nodes": []},
-        "comments": {
-            "nodes": [
-                {
-                    "id": "cmt-anyone",
-                    "body": "Proceed",
-                    "createdAt": "2026-12-30T12:10:00+00:00",
-                    "user": {"id": "u-anyone", "name": "Anyone"},
-                }
-            ]
-        },
-    }
+    assert valid_resume.owner_reply_id == owner_reply["comment_ref"]
+    assert _check([owner_reply], labels=("needs-owner",)).ready_to_resume is False
     assert (
-        evaluate_parked_issue_resume(
-            ownerless_issue, parked_at_iso="2026-12-30T12:00:00+00:00"
-        ).ready_to_resume
+        _check([owner_reply], consumed_comment_ids={owner_reply["comment_ref"]}).ready_to_resume
         is False
     )
+    # A used reply stays used when its reference is reissued.
+    reissued = {**owner_reply, "comment_ref": "provider-object:reissued"}
+    assert (
+        _check([reissued], answered_through_iso=owner_reply["createdAt"]).ready_to_resume is False
+    )
+    # No assignee and no configured principal means that nobody can resume the issue.
+    assert _check([owner_reply], owners=set()).ready_to_resume is False
 
     # Interrupted claim resumption: in-progress claim survives mid-delivery crash and resumes,
     # then transitions to completed so subsequent polls never replay it.
@@ -1962,16 +1725,17 @@ def test_round2_f07_f08_f09_f14_jail_owner_cursor_bindings_and_preset_digests(
     claim_logs = tmp_path / "claim-logs"
     _claim_owner_reply(
         claim_logs,
-        issue_id="MYB-801",
+        issue_id="PROJ-801",
         comment_id="cmt-owner-1",
         authorized_owner_id="owner-1",
         reply_body="Approved scope change.",
+        reply_created_at="2026-12-30T12:06:00+00:00",
         lease_id="dead-lease-1",
     )
     mid_cursor = _read_owner_reply_cursor(claim_logs)
     assert mid_cursor["active_claim"]["comment_id"] == "cmt-owner-1"
     assert "cmt-owner-1" not in mid_cursor["consumed_comment_ids"]
-    _complete_owner_reply_claim(claim_logs, issue_id="MYB-801", comment_id="cmt-owner-1")
+    _complete_owner_reply_claim(claim_logs, issue_id="PROJ-801", comment_id="cmt-owner-1")
     done_cursor = _read_owner_reply_cursor(claim_logs)
     assert done_cursor["active_claim"] is None
     assert "cmt-owner-1" in done_cursor["consumed_comment_ids"]
@@ -2050,9 +1814,7 @@ def test_round2_f07_f08_f09_f14_jail_owner_cursor_bindings_and_preset_digests(
 def test_round3_f08_lease_bound_cursor_contender_race_and_scoped_preflight(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from stackos.headless.linear_bus import LinearBusError
     from stackos.headless.runner import (
-        _read_consumed_owner_reply_ids,
         _read_owner_reply_cursor,
         run_preflight,
     )
@@ -2081,7 +1843,8 @@ def test_round3_f08_lease_bound_cursor_contender_race_and_scoped_preflight(
         )
         settings = Settings(data_dir=tmp_path / "r3-data", state_dir=tmp_path / "r3-state")
         settings.ensure_dirs()
-        monkeypatch.setenv("LINEAR_API_KEY", "lin_offline_probe")
+        monkeypatch.delenv("LINEAR_API_KEY", raising=False)
+        bind_project(settings, repo, name="scopedRepo")
 
         # Scoped preflight --project scopedRepo succeeds without probing unconnectedSibling/.git.
         report = run_preflight(
@@ -2091,83 +1854,7 @@ def test_round3_f08_lease_bound_cursor_contender_race_and_scoped_preflight(
             home=tmp_path,
         )
         assert report.ok is True
-        assert [r["name"] for r in report.repositories] == ["scopedRepo"]
-
-        state_catalog = [
-            {"id": "st-todo", "name": "Todo", "type": "unstarted"},
-            {"id": "st-prog", "name": "In Progress", "type": "started"},
-            {"id": "st-rev", "name": "In Review", "type": "started"},
-        ]
-        label_catalog = [
-            {"id": "lbl-q", "name": "stackos"},
-            {"id": "lbl-owner", "name": "needs-owner"},
-        ]
-
-        def _make_linear_for_issue(
-            issue_doc: dict[str, Any],
-            *,
-            on_fetch_issue: Callable[[int], None] | None = None,
-        ) -> LinearHeadlessClient:
-            fetch_count = 0
-
-            def _handler(req: httpx.Request) -> httpx.Response:
-                nonlocal fetch_count
-                body = json.loads(req.content.decode("utf-8"))
-                q = body["query"]
-                v = body.get("variables") or {}
-                if "query StackOSHeadlessIssue(" in q:
-                    fetch_count += 1
-                    if on_fetch_issue is not None:
-                        on_fetch_issue(fetch_count)
-                    return httpx.Response(200, json={"data": {"issues": {"nodes": [issue_doc]}}})
-                if "StackOSHeadlessTeamMeta" in q:
-                    return httpx.Response(
-                        200,
-                        json={
-                            "data": {
-                                "team": {
-                                    "id": "team-myb",
-                                    "key": "MYB",
-                                    "name": "MYB",
-                                    "states": {"nodes": state_catalog},
-                                    "labels": {"nodes": label_catalog},
-                                },
-                                "issueLabels": {"nodes": label_catalog},
-                            }
-                        },
-                    )
-                if "StackOSHeadlessIssueUpdate" in q:
-                    inp = v["input"]
-                    if "stateId" in inp:
-                        issue_doc["state"] = next(
-                            s for s in state_catalog if s["id"] == inp["stateId"]
-                        )
-                    return httpx.Response(
-                        200,
-                        json={"data": {"issueUpdate": {"success": True, "issue": issue_doc}}},
-                    )
-                if "StackOSHeadlessCommentCreate" in q:
-                    cid = f"cmt-post-{len(issue_doc['comments']['nodes']) + 1}"
-                    now_str = datetime.now(tz=UTC).isoformat()
-                    return httpx.Response(
-                        200,
-                        json={
-                            "data": {
-                                "commentCreate": {
-                                    "success": True,
-                                    "comment": {"id": cid, "createdAt": now_str},
-                                }
-                            }
-                        },
-                    )
-                if "StackOSHeadlessQueue" in q:
-                    return httpx.Response(200, json={"data": {"issues": {"nodes": []}}})
-                raise AssertionError(f"Unexpected GraphQL query: {q}")
-
-            return LinearHeadlessClient(
-                api_key="lin_test",
-                transport=httpx.MockTransport(_handler),
-            )
+        assert [r["name"] for r in report.delivery_base] == ["scopedRepo"]
 
         # -------------------------------------------------------------------
         # Test A: Concurrent contender race (Process A holds SliceLease +
@@ -2175,12 +1862,13 @@ def test_round3_f08_lease_bound_cursor_contender_race_and_scoped_preflight(
         # SliceLeaseConflictError -> does NOT burn cmt-reply-1 or clobber
         # lease_A's active_claim, and Process A completes cleanly).
         # -------------------------------------------------------------------
-        logs_a = repo / ".stackos" / "runs" / "MYB-910"
+        reply_ref = "provider-object:cmt-reply-1"
+        logs_a = repo / ".stackos" / "runs" / "PROJ-910"
         logs_a.mkdir(parents=True)
         (logs_a / "parked.json").write_text(
             json.dumps(
                 {
-                    "issue_id": "MYB-910",
+                    "issue_id": "PROJ-910",
                     "status": "needs_owner",
                     "parked_at": "2026-12-30T12:00:00+00:00",
                     "bot_comment_id": "cmt-bot-a",
@@ -2189,27 +1877,12 @@ def test_round3_f08_lease_bound_cursor_contender_race_and_scoped_preflight(
             ),
             encoding="utf-8",
         )
-        issue_a: dict[str, Any] = {
-            "id": "u-910",
-            "identifier": "MYB-910",
-            "title": "Concurrent contender safety",
-            "description": "Repo: scopedRepo",
-            "creator": {"id": "owner-1", "name": "Adi", "email": "adi@example.org"},
-            "state": {"id": "st-todo", "name": "Todo", "type": "unstarted"},
-            "team": {"id": "team-myb", "key": "MYB", "name": "MYB"},
-            "labels": {"nodes": [{"id": "lbl-q", "name": "stackos"}]},
-            "comments": {
-                "nodes": [
-                    {
-                        "id": "cmt-reply-1",
-                        "body": "Ship MYB-910.",
-                        "createdAt": "2026-12-30T12:05:00+00:00",
-                        "user": {"id": "owner-1", "name": "Adi", "email": "adi@example.org"},
-                    }
-                ]
-            },
-        }
-        linear_a = _make_linear_for_issue(issue_a)
+        issue_a = issue_doc(
+            "PROJ-910",
+            repo="scopedRepo",
+            comments=[comment("cmt-reply-1", "Ship PROJ-910.", "2026-12-30T12:05:00+00:00")],
+        )
+        daemon_a = FakeTrackerDaemon(issue_a)
 
         b_passed_initial_inspect = threading.Event()
         a_claimed_under_lease = threading.Event()
@@ -2221,7 +1894,7 @@ def test_round3_f08_lease_bound_cursor_contender_race_and_scoped_preflight(
                 b_passed_initial_inspect.set()
                 assert a_claimed_under_lease.wait(timeout=10.0)
 
-        linear_b = _make_linear_for_issue(issue_a, on_fetch_issue=_on_b_fetch)
+        daemon_b = FakeTrackerDaemon(issue_a, on_issue_read=_on_b_fetch)
         lease_a_box: list[str] = []
 
         def _builder_a(_c: Any, wt: Path, _prompt: dict[str, Any]) -> dict[str, Any]:
@@ -2231,7 +1904,7 @@ def test_round3_f08_lease_bound_cursor_contender_race_and_scoped_preflight(
             cur = _read_owner_reply_cursor(logs_a)
             assert isinstance(cur["active_claim"], dict)
             assert cur["active_claim"]["lease_id"] == active["leaseId"]
-            assert "cmt-reply-1" not in cur["consumed_comment_ids"]
+            assert reply_ref not in cur["consumed_comment_ids"]
             a_claimed_under_lease.set()
             # Wait for concurrent contender B to hit SliceLeaseConflictError while A holds lease_A.
             assert b_finished_conflict.wait(timeout=10.0)
@@ -2240,30 +1913,24 @@ def test_round3_f08_lease_bound_cursor_contender_race_and_scoped_preflight(
             state_str = str(settings.state_dir)
             home_str = str(tmp_path)
             sub_script = (
-                "import httpx, json\n"
+                "import json\n"
                 "from pathlib import Path\n"
                 "from stackos.config import Settings\n"
                 "from stackos.headless.lease import SliceLeaseConflictError\n"
-                "from stackos.headless.linear_bus import LinearHeadlessClient\n"
                 "from stackos.headless.runner import deliver_issue, watch_once\n"
-                f"issue_doc = json.loads({json.dumps(issue_a)!r})\n"
-                "def _h(req):\n"
-                "    q = json.loads(req.content.decode())['query']\n"
-                "    nodes = [] if 'StackOSHeadlessQueue' in q else [issue_doc]\n"
-                "    return httpx.Response(200, json={'data': {'issues': {'nodes': nodes}}})\n"
-                "lin = LinearHeadlessClient(\n"
-                "    api_key='lin_sub', transport=httpx.MockTransport(_h)\n"
-                ")\n"
+                "from tests.unit.headless_tracker_double import FakeTrackerDaemon\n"
+                f"daemon = FakeTrackerDaemon(json.loads({json.dumps(issue_a)!r}))\n"
                 f"st = Settings(data_dir=Path({data_str!r}), state_dir=Path({state_str!r}))\n"
                 "try:\n"
                 "    deliver_issue(\n"
-                "        'MYB-910',\n"
+                "        'PROJ-910',\n"
                 "        project_selector='scopedRepo',\n"
-                "        owner_reply='Ship MYB-910.',\n"
-                "        owner_reply_id='cmt-reply-1',\n"
-                "        owner_author_id='owner-1',\n"
+                "        owner_reply='Ship PROJ-910.',\n"
+                f"        owner_reply_id={reply_ref!r},\n"
+                f"        owner_author_id={OWNER_REF!r},\n"
+                "        publish_fn=lambda *a, **k: 'unused',\n"
                 "        settings=st,\n"
-                "        linear_client=lin,\n"
+                "        operation_call=daemon,\n"
                 "        fetch_remote=False,\n"
                 f"        home=Path({home_str!r}),\n"
                 "    )\n"
@@ -2274,7 +1941,7 @@ def test_round3_f08_lease_bound_cursor_contender_race_and_scoped_preflight(
                 "tick = watch_once(\n"
                 "    project_selector='scopedRepo',\n"
                 "    settings=st,\n"
-                "    linear_client=lin,\n"
+                "    operation_call=daemon,\n"
                 f"    home=Path({home_str!r}),\n"
                 ")\n"
                 "assert tick['action'] == 'busy'\n"
@@ -2292,9 +1959,9 @@ def test_round3_f08_lease_bound_cursor_contender_race_and_scoped_preflight(
             cur_after_b = _read_owner_reply_cursor(logs_a)
             assert isinstance(cur_after_b["active_claim"], dict)
             assert cur_after_b["active_claim"]["lease_id"] == active["leaseId"]
-            assert "cmt-reply-1" not in cur_after_b["consumed_comment_ids"]
+            assert reply_ref not in cur_after_b["consumed_comment_ids"]
             (wt / "src" / "app.py").write_text("VALUE = 910\n", encoding="utf-8")
-            return {"status": "ready", "summary": "Built MYB-910"}
+            return {"status": "ready", "summary": "Built PROJ-910"}
 
         def _reviewers_ok(
             _c: Any, _wt: Path, _mode: Any, ctx: dict[str, Any]
@@ -2320,13 +1987,13 @@ def test_round3_f08_lease_bound_cursor_contender_race_and_scoped_preflight(
             assert b_passed_initial_inspect.wait(timeout=10.0)
             try:
                 out = deliver_issue(
-                    "MYB-910",
+                    "PROJ-910",
                     project_selector="scopedRepo",
-                    owner_reply="Ship MYB-910.",
-                    owner_reply_id="cmt-reply-1",
-                    owner_author_id="owner-1",
+                    owner_reply="Ship PROJ-910.",
+                    owner_reply_id=reply_ref,
+                    owner_author_id=OWNER_REF,
                     settings=settings,
-                    linear_client=linear_a,
+                    operation_call=daemon_a,
                     fetch_remote=False,
                     builder_fn=_builder_a,
                     reviewer_factory=_reviewers_ok,
@@ -2348,8 +2015,10 @@ def test_round3_f08_lease_bound_cursor_contender_race_and_scoped_preflight(
             watch_once(
                 project_selector="scopedRepo",
                 settings=settings,
-                linear_client=linear_b,
-                deliver_fn=lambda issue_id, **kw: deliver_issue(issue_id, **kw, fetch_remote=False),
+                operation_call=daemon_b,
+                deliver_fn=lambda issue_id, **kw: deliver_issue(
+                    issue_id, **kw, fetch_remote=False, publish_fn=lambda *_a, **_k: "unused"
+                ),
                 home=tmp_path,
             )
         b_finished_conflict.set()
@@ -2360,22 +2029,22 @@ def test_round3_f08_lease_bound_cursor_contender_race_and_scoped_preflight(
         assert a_outcome_box[0].status == "published_draft_pr"
         final_cur_a = _read_owner_reply_cursor(logs_a)
         assert final_cur_a["active_claim"] is None
-        assert "cmt-reply-1" in final_cur_a["consumed_comment_ids"]
-        assert final_cur_a["claims"]["cmt-reply-1"]["lease_id"] == lease_a_box[0]
-        assert final_cur_a["claims"]["cmt-reply-1"]["status"] == "completed"
+        assert reply_ref in final_cur_a["consumed_comment_ids"]
+        assert final_cur_a["claims"][reply_ref]["lease_id"] == lease_a_box[0]
+        assert final_cur_a["claims"][reply_ref]["status"] == "completed"
         assert (logs_a / "consumed-owner-replies.json.lock").is_file()
 
         # -------------------------------------------------------------------
         # Test B: Single-watcher pre-lease SliceLeaseConflictError (busy slice)
-        # AND transient pre-lease LinearBusError leave cmt-reply-1 unconsumed
+        # AND transient pre-lease TrackerError leave cmt-reply-1 unconsumed
         # so the next watch_once tick succeeds cleanly!
         # -------------------------------------------------------------------
-        logs_b = repo / ".stackos" / "runs" / "MYB-920"
+        logs_b = repo / ".stackos" / "runs" / "PROJ-920"
         logs_b.mkdir(parents=True)
         (logs_b / "parked.json").write_text(
             json.dumps(
                 {
-                    "issue_id": "MYB-920",
+                    "issue_id": "PROJ-920",
                     "status": "needs_owner",
                     "parked_at": "2026-12-30T12:00:00+00:00",
                     "bot_comment_id": "cmt-bot-b",
@@ -2384,26 +2053,22 @@ def test_round3_f08_lease_bound_cursor_contender_race_and_scoped_preflight(
             ),
             encoding="utf-8",
         )
-        issue_b: dict[str, Any] = {
-            "id": "u-920",
-            "identifier": "MYB-920",
-            "title": "Transient pre-lease retry",
-            "description": "Repo: scopedRepo",
-            "creator": {"id": "owner-1", "name": "Adi", "email": "adi@example.org"},
-            "state": {"id": "st-todo", "name": "Todo", "type": "unstarted"},
-            "team": {"id": "team-myb", "key": "MYB", "name": "MYB"},
-            "labels": {"nodes": [{"id": "lbl-q", "name": "stackos"}]},
-            "comments": {
-                "nodes": [
-                    {
-                        "id": "cmt-reply-1",
-                        "body": "Retry cleanly after transient fault.",
-                        "createdAt": "2026-12-30T12:06:00+00:00",
-                        "user": {"id": "owner-1", "name": "Adi", "email": "adi@example.org"},
-                    }
-                ]
-            },
-        }
+        issue_b = issue_doc(
+            "PROJ-920",
+            repo="scopedRepo",
+            comments=[
+                comment(
+                    "cmt-reply-1",
+                    "Retry cleanly after transient fault.",
+                    "2026-12-30T12:06:00+00:00",
+                )
+            ],
+        )
+
+        def _deliver_unpublished(issue_id: str, **kw: Any) -> Any:
+            return deliver_issue(
+                issue_id, **kw, fetch_remote=False, publish_fn=lambda *_a, **_k: "unused"
+            )
 
         # B1: Busy SliceLease acquired between watch_once inspect() and deliver_issue acquire().
         busy_lease_holder: list[Any] = []
@@ -2413,88 +2078,75 @@ def test_round3_f08_lease_bound_cursor_contender_race_and_scoped_preflight(
             if n == 1:
                 busy_lease_holder.append(
                     lease_mgr.acquire(
-                        issue_id="MYB-OTHER",
-                        worktree_path=repo / ".worktrees" / "MYB-OTHER",
+                        issue_id="PROJ-OTHER",
+                        worktree_path=repo / ".worktrees" / "PROJ-OTHER",
                         repo_path=repo,
                         pid=os.getpid(),
                     )
                 )
 
-        linear_busy = _make_linear_for_issue(issue_b, on_fetch_issue=_inject_busy_slice)
+        daemon_busy = FakeTrackerDaemon(issue_b, on_issue_read=_inject_busy_slice)
         try:
             with pytest.raises(SliceLeaseConflictError):
                 watch_once(
                     project_selector="scopedRepo",
                     settings=settings,
-                    linear_client=linear_busy,
+                    operation_call=daemon_busy,
+                    deliver_fn=_deliver_unpublished,
                     home=tmp_path,
                 )
         finally:
             for held in busy_lease_holder:
                 lease_mgr.release(held.leaseId)
 
-        assert "cmt-reply-1" not in _read_consumed_owner_reply_ids(logs_b)
+        assert reply_ref not in _read_owner_reply_cursor(logs_b)["consumed_comment_ids"]
         assert _read_owner_reply_cursor(logs_b)["active_claim"] is None
 
-        # B2: Transient LinearBusError on deliver_issue's pre-lease fetch_issue (fetch #2).
-        def _inject_transient_linear_err(n: int) -> None:
+        # B2: Transient TrackerError on deliver_issue's pre-lease fetch_issue (fetch #2).
+        def _inject_transient_err(n: int) -> None:
             if n == 2:
-                raise LinearBusError("Linear GraphQL transport failed: transient timeout")
+                raise OSError("transient timeout")
 
-        linear_flaky = _make_linear_for_issue(issue_b, on_fetch_issue=_inject_transient_linear_err)
-        with pytest.raises(LinearBusError, match="transient timeout"):
+        with pytest.raises(TrackerError, match="DAEMON_UNAVAILABLE"):
             watch_once(
                 project_selector="scopedRepo",
                 settings=settings,
-                linear_client=linear_flaky,
+                operation_call=FakeTrackerDaemon(issue_b, on_issue_read=_inject_transient_err),
+                deliver_fn=_deliver_unpublished,
                 home=tmp_path,
             )
 
-        assert "cmt-reply-1" not in _read_consumed_owner_reply_ids(logs_b)
+        assert reply_ref not in _read_owner_reply_cursor(logs_b)["consumed_comment_ids"]
         assert _read_owner_reply_cursor(logs_b)["active_claim"] is None
         assert (logs_b / "parked.json").is_file()
 
-        # B2b: Pre-builder transient LinearBusError after lease acquisition releases claim cleanly.
-        fail_once_transition = [True]
-        orig_transition = LinearHeadlessClient.transition_issue_state
+        # B2b: Pre-builder TrackerError after lease acquisition releases claim cleanly.
+        def _fail_transition(action: str, _arguments: dict[str, Any]) -> None:
+            if action == "linear.issues.update":
+                raise OSError("connection reset before builder dispatch")
 
-        def _flaky_transition(
-            self_lin: LinearHeadlessClient, iss: dict[str, Any], target: str
-        ) -> None:
-            if fail_once_transition[0] and target == "In Progress":
-                fail_once_transition[0] = False
-                raise LinearBusError("Linear transition failed before builder dispatch")
-            orig_transition(self_lin, iss, target)
+        with pytest.raises(TrackerError, match="TRACKER_WRITE_OUTCOME_UNKNOWN"):
+            watch_once(
+                project_selector="scopedRepo",
+                settings=settings,
+                operation_call=FakeTrackerDaemon(issue_b, before=_fail_transition),
+                deliver_fn=_deliver_unpublished,
+                home=tmp_path,
+            )
 
-        monkeypatch.setattr(LinearHeadlessClient, "transition_issue_state", _flaky_transition)
-        try:
-            with pytest.raises(LinearBusError, match="before builder dispatch"):
-                watch_once(
-                    project_selector="scopedRepo",
-                    settings=settings,
-                    linear_client=_make_linear_for_issue(issue_b),
-                    deliver_fn=lambda issue_id, **kw: deliver_issue(
-                        issue_id, **kw, fetch_remote=False
-                    ),
-                    home=tmp_path,
-                )
-        finally:
-            monkeypatch.setattr(LinearHeadlessClient, "transition_issue_state", orig_transition)
-
-        assert "cmt-reply-1" not in _read_consumed_owner_reply_ids(logs_b)
+        assert reply_ref not in _read_owner_reply_cursor(logs_b)["consumed_comment_ids"]
         assert _read_owner_reply_cursor(logs_b)["active_claim"] is None
         assert (logs_b / "parked.json").is_file()
 
         # B3: Next watch_once poll tick succeeds cleanly!
         def _builder_b(_c: Any, wt: Path, _p: dict[str, Any]) -> dict[str, Any]:
             (wt / "src" / "app.py").write_text("VALUE = 920\n", encoding="utf-8")
-            return {"status": "ready", "summary": "Built MYB-920"}
+            return {"status": "ready", "summary": "Built PROJ-920"}
 
-        linear_healthy = _make_linear_for_issue(issue_b)
         recovered_tick = watch_once(
             project_selector="scopedRepo",
             settings=settings,
-            linear_client=linear_healthy,
+            operation_call=FakeTrackerDaemon(issue_b),
             deliver_fn=lambda issue_id, **kw: deliver_issue(
                 issue_id,
                 **kw,
@@ -2507,7 +2159,7 @@ def test_round3_f08_lease_bound_cursor_contender_race_and_scoped_preflight(
         )
         assert recovered_tick["action"] == "resumed_parked"
         assert recovered_tick["outcome"]["status"] == "published_draft_pr"
-        assert "cmt-reply-1" in _read_consumed_owner_reply_ids(logs_b)
+        assert reply_ref in _read_owner_reply_cursor(logs_b)["consumed_comment_ids"]
         assert not (logs_b / "parked.json").exists()
     finally:
         unconnected_dir.chmod(0o700)

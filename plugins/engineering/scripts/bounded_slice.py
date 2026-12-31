@@ -140,6 +140,17 @@ def _parse_repo_entry(value: Any) -> dict[str, Any]:
     raise ValueError("Expected repository names and paths")
 
 
+def repos_config_absent(*, cwd: Path | None = None, home: Path | None = None) -> bool:
+    """Return True when no repos.yaml was named or exists in a trusted location."""
+    return os.getenv("STACKOS_REPOS_FILE") is None and not any(
+        os.path.lexists(path)
+        for path in (
+            (home if home is not None else Path.home()) / ".config/stackos/repos.yaml",
+            (cwd if cwd is not None else Path.cwd()) / "repos.yaml",
+        )
+    )
+
+
 def resolve_repos_config_path(*, cwd: Path | None = None, home: Path | None = None) -> Path:
     """Resolve the single trusted repos.yaml path."""
     override = os.getenv("STACKOS_REPOS_FILE")

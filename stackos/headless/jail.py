@@ -9,6 +9,7 @@ import re
 import shutil
 import stat
 import subprocess
+from contextlib import suppress
 from dataclasses import asdict, dataclass
 from pathlib import Path, PurePosixPath
 from tempfile import NamedTemporaryFile
@@ -122,8 +123,55 @@ def path_matches_any_glob(rel_posix_path: str, globs: tuple[str, ...] | list[str
     return False
 
 
-def _is_unconditionally_protected_path(rel_posix_path: str) -> bool:
+def resolve_declared_paths(
+    worktree: Path, declared: tuple[str, ...], *, repo_root: Path
+) -> tuple[str, ...]:
+    """Map declared role files to worktree-relative paths that the jail must also protect.
+
+    A declaration that is a symlink, or passes through one, protects both the link and
+    its target. A path outside the repository adds nothing because the jail covers only
+    the worktree. The result can only extend the static protected paths.
+    """
+    real_worktree = worktree.resolve(strict=True)
+    roots = (worktree, real_worktree, repo_root, repo_root.resolve(strict=True))
+    protected: set[str] = set()
+    for raw in declared:
+        path = Path(raw)
+        if path.is_absolute():
+            parts = Path(os.path.normpath(path)).parts
+            root = next(
+                (
+                    r.parts
+                    for r in roots
+                    if [x.casefold() for x in parts[: len(r.parts)]]
+                    == [x.casefold() for x in r.parts]
+                ),
+                None,
+            )
+            if root is None:
+                continue
+            path = Path(*parts[len(root) :])
+        lexical = os.path.normpath(path)
+        if lexical != ".." and not lexical.startswith("../"):
+            protected.add(PurePosixPath(lexical).as_posix())
+        with suppress(OSError, RuntimeError):
+            target = (real_worktree / path).resolve()
+            if target.is_relative_to(real_worktree):
+                protected.add(target.relative_to(real_worktree).as_posix())
+    return tuple(sorted(protected - {"."}))
+
+
+def matches_declared_path(rel_posix_path: str, declared: tuple[str, ...]) -> bool:
+    folded = _clean_rel(rel_posix_path).casefold()
+    return any(folded == p.casefold() or folded.startswith(f"{p.casefold()}/") for p in declared)
+
+
+def _is_unconditionally_protected_path(
+    rel_posix_path: str, declared_paths: tuple[str, ...] = ()
+) -> bool:
     """Return True for control files that cannot be unlocked by any glob or flag."""
+    if matches_declared_path(rel_posix_path, declared_paths):
+        return True
     clean = _clean_rel(rel_posix_path)
     folded = clean.casefold()
     folded_exact = {name.casefold() for name in UNCONDITIONAL_PROTECTED_EXACT_NAMES}
@@ -232,7 +280,9 @@ def _hash_filesystem_entry(path: Path) -> str:
     return f"mode:{st.st_mode:o}"
 
 
-def snapshot_protected_control_state(worktree_path: Path) -> dict[str, str]:
+def snapshot_protected_control_state(
+    worktree_path: Path, declared_paths: tuple[str, ...] = ()
+) -> dict[str, str]:
     """Capture SHA-256/lstat snapshot of protected control paths and Git hooks/config."""
     bs = _load_bounded_slice_module()
     env = bs.command_env()
@@ -290,6 +340,9 @@ def snapshot_protected_control_state(worktree_path: Path) -> dict[str, str]:
             if fname.casefold() == "repos.yaml":
                 fpath = cur / fname
                 snapshot[fpath.relative_to(wt_root).as_posix()] = _hash_filesystem_entry(fpath)
+
+    for declared in declared_paths:
+        _walk_rel_tree(wt_root, "", wt_root / declared)
 
     # 2. Independent snapshot of worktree-specific and common Git hooks/config/exclude.
     for flag, label in (("--git-dir", ".git-admin/"), ("--git-common-dir", ".git-common/")):
@@ -362,6 +415,7 @@ def check_write_scope(
     allow_protected_writes: bool = False,
     require_non_empty: bool = False,
     baseline_control_snapshot: dict[str, str] | None = None,
+    declared_paths: tuple[str, ...] = (),
 ) -> WriteScopeCheckResult:
     """Enforce write-scope globs, unconditional control-file jail, and file budget."""
     wt_root = worktree_path.resolve(strict=True)
@@ -369,7 +423,7 @@ def check_write_scope(
 
     snapshot_drift: tuple[str, ...] = ()
     if baseline_control_snapshot is not None:
-        current_snapshot = snapshot_protected_control_state(wt_root)
+        current_snapshot = snapshot_protected_control_state(wt_root, declared_paths)
         snapshot_drift = diff_protected_control_snapshots(
             baseline_control_snapshot, current_snapshot
         )
@@ -401,7 +455,7 @@ def check_write_scope(
             unauthorized.append(rel)
             continue
 
-        if _is_unconditionally_protected_path(rel):
+        if _is_unconditionally_protected_path(rel, declared_paths):
             protected_violations.append(rel)
             continue
 
@@ -514,6 +568,7 @@ def run_deterministic_gate(
     max_files: int | None = 5,
     allow_protected_writes: bool = False,
     baseline_control_snapshot: dict[str, str] | None = None,
+    declared_paths: tuple[str, ...] = (),
     execution_fence: HeadlessExecutionFence | None = None,
     timeout_seconds: int = 1800,
 ) -> DeterministicGateResult:
@@ -523,7 +578,7 @@ def run_deterministic_gate(
     effective_baseline = (
         baseline_control_snapshot
         if baseline_control_snapshot is not None
-        else snapshot_protected_control_state(worktree_path)
+        else snapshot_protected_control_state(worktree_path, declared_paths)
     )
     pre_scope = check_write_scope(
         worktree_path,
@@ -533,6 +588,7 @@ def run_deterministic_gate(
         allow_protected_writes=allow_protected_writes,
         require_non_empty=True,
         baseline_control_snapshot=effective_baseline,
+        declared_paths=declared_paths,
     )
     if not pre_scope.ok:
         return DeterministicGateResult(
@@ -615,6 +671,7 @@ def run_deterministic_gate(
         allow_protected_writes=allow_protected_writes,
         require_non_empty=True,
         baseline_control_snapshot=effective_baseline,
+        declared_paths=declared_paths,
     )
     post_tree = compute_worktree_tree_sha(worktree_path)
     if not post_scope.ok or post_tree != pre_tree:

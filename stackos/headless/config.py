@@ -105,9 +105,21 @@ class RepoContract:
     max_files: int
     gate_command: tuple[str, ...] | None
     allowed_write_globs: tuple[str, ...] | None
-    preset_pins: dict[str, RepoPresetPin] = field(default_factory=dict)
+    source_revision: str | None = None
     base_ref_preset_pins: dict[str, RepoPresetPin] = field(default_factory=dict)
     delivery_config: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def declared_role_paths(self) -> tuple[str, ...]:
+        """Role files named by the project's delivery agents or by a repo preset pin."""
+        agents = self.delivery_config.get("agents")
+        declared = {pin.source_path for pin in self.base_ref_preset_pins.values()}
+        for agent in agents.values() if isinstance(agents, dict) else ():
+            source_ref = agent.get("source_ref") if isinstance(agent, dict) else None
+            path = source_ref.get("source_path") if isinstance(source_ref, dict) else None
+            if isinstance(path, str) and path.strip():
+                declared.add(path.strip())
+        return tuple(sorted(declared))
 
 
 def resolve_repos_config_path(*, cwd: Path | None = None, home: Path | None = None) -> Path:
@@ -173,30 +185,44 @@ def _merge_pin(pins: dict[str, RepoPresetPin], candidate: RepoPresetPin) -> None
         pins[candidate.preset_id] = candidate
 
 
-def inspect_repo_preset_pins(
-    repo_path: Path, *, git_ref: str | None = None
-) -> dict[str, RepoPresetPin]:
-    """Read pinned preset versions from `.codex/agents/*.toml` and `docs/system/STACKOS.md`."""
-    pins: dict[str, RepoPresetPin] = {}
-    if git_ref is None:
-        agents_dir = repo_path / ".codex" / "agents"
-        if agents_dir.is_dir():
-            for toml_file in sorted(agents_dir.glob("*.toml")):
-                if toml_file.is_file() and not toml_file.is_symlink():
-                    rel = toml_file.relative_to(repo_path).as_posix()
-                    text = toml_file.read_text(encoding="utf-8", errors="replace")
-                    for pin in extract_preset_pins_from_text(text, source_path=rel).values():
-                        _merge_pin(pins, pin)
-        stackos_doc = repo_path / "docs" / "system" / "STACKOS.md"
-        if stackos_doc.is_file() and not stackos_doc.is_symlink():
-            text = stackos_doc.read_text(encoding="utf-8", errors="replace")
-            for k, pin in extract_preset_pins_from_text(
-                text, source_path="docs/system/STACKOS.md"
-            ).items():
-                pins.setdefault(k, pin)
-        return pins
+def resolve_source_revision(repo_path: Path, base_branch: str) -> str | None:
+    """Resolve the commit that a new delivery worktree starts from."""
+    if not (repo_path / ".git").exists():
+        return None
+    bs = _load_bounded_slice_module()
+    for ref in (f"refs/remotes/origin/{base_branch}", f"refs/heads/{base_branch}"):
+        proc = subprocess.run(
+            ["git", "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"],
+            cwd=repo_path,
+            env=bs.command_env(),
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        if proc.returncode == 0:
+            return str(proc.stdout.strip())
+    return None
 
-    # Inspect files directly from git_ref (e.g. origin/main) without mutating working tree.
+
+def _show_at_revision(repo_path: Path, revision: str, rel: str) -> str | None:
+    bs = _load_bounded_slice_module()
+    shown = subprocess.run(
+        ["git", "show", f"{revision}:{rel}"],
+        cwd=repo_path,
+        env=bs.command_env(),
+        capture_output=True,
+        text=True,
+        errors="replace",
+        timeout=10,
+        check=False,
+    )
+    return shown.stdout if shown.returncode == 0 else None
+
+
+def inspect_repo_preset_pins(repo_path: Path, *, git_ref: str) -> dict[str, RepoPresetPin]:
+    """Read preset pins from `.codex/agents/*.toml` and `docs/system/STACKOS.md` at `git_ref`."""
+    pins: dict[str, RepoPresetPin] = {}
     bs = _load_bounded_slice_module()
     try:
         listed = subprocess.run(
@@ -225,17 +251,9 @@ def inspect_repo_preset_pins(
     for rel in sorted(candidates):
         if not (rel.endswith(".toml") or rel == "docs/system/STACKOS.md"):
             continue
-        shown = subprocess.run(
-            ["git", "show", f"{git_ref}:{rel}"],
-            cwd=repo_path,
-            env=bs.command_env(),
-            capture_output=True,
-            text=True,
-            timeout=10,
-            check=False,
-        )
-        if shown.returncode == 0:
-            found = extract_preset_pins_from_text(shown.stdout, source_path=rel, git_ref=git_ref)
+        text = _show_at_revision(repo_path, git_ref, rel)
+        if text is not None:
+            found = extract_preset_pins_from_text(text, source_path=rel, git_ref=git_ref)
             if rel.endswith(".toml"):
                 for pin in found.values():
                     _merge_pin(pins, pin)
@@ -268,23 +286,24 @@ def _detect_default_branch(repo_path: Path) -> str:
     return "main"
 
 
-def _derive_default_gate_command(repo_path: Path) -> tuple[str, ...] | None:
-    """Derive deterministic proof command from repo metadata when not overridden in repos.yaml."""
-    pkg_json = repo_path / "package.json"
-    if pkg_json.is_file():
+def _derive_default_gate_command(repo_path: Path, revision: str | None) -> tuple[str, ...] | None:
+    """Derive a proof command from repo metadata at the delivery's source revision."""
+    if revision is None:
+        return None
+    pkg_json = _show_at_revision(repo_path, revision, "package.json")
+    if pkg_json is not None:
         try:
-            pkg = json.loads(pkg_json.read_text(encoding="utf-8"))
+            pkg = json.loads(pkg_json)
             scripts = pkg.get("scripts") if isinstance(pkg, dict) else None
             if isinstance(scripts, dict):
                 for candidate in ("verify", "check", "test:ci", "test"):
                     if isinstance(scripts.get(candidate), str):
-                        if (repo_path / "pnpm-lock.yaml").is_file():
+                        if _show_at_revision(repo_path, revision, "pnpm-lock.yaml") is not None:
                             return ("pnpm", "run", candidate)
                         return ("npm", "run", candidate)
-        except (OSError, ValueError):
+        except ValueError:
             pass
-    pyproject = repo_path / "pyproject.toml"
-    if pyproject.is_file():
+    if _show_at_revision(repo_path, revision, "pyproject.toml") is not None:
         if (repo_path / ".venv" / "bin" / "pytest").is_file():
             return (str(repo_path / ".venv" / "bin" / "pytest"), "-q")
         return ("pytest", "-q")
@@ -489,6 +508,7 @@ def load_repo_contracts(
 
     def _build(active_session: Session | None) -> dict[str, RepoContract]:
         contracts: dict[str, RepoContract] = {}
+        unselected_error: ValueError | None = None
         for name, entry in entries.items():
             project: Project | None = None
             binding: WorkspaceBinding | None = None
@@ -496,9 +516,22 @@ def load_repo_contracts(
             ext_branch: str | None = None
             ext_max: int | None = None
             if active_session is not None:
-                project, binding, delivery_cfg, ext_branch, ext_max = _resolve_project_binding(
-                    active_session, entry
-                )
+                try:
+                    project, binding, delivery_cfg, ext_branch, ext_max = _resolve_project_binding(
+                        active_session, entry
+                    )
+                except ValueError as exc:
+                    # A broken binding elsewhere must not block an explicitly selected project.
+                    if _matches_project_selector(
+                        entry_name=name,
+                        project_id=entry.configured_project_id,
+                        project_slug=None,
+                        project_name=None,
+                        project_selector=project_selector,
+                    ):
+                        raise
+                    unselected_error = unselected_error or exc
+                    continue
             eff_pid = project.id if project is not None else entry.configured_project_id
             eff_slug = project.slug if project is not None else None
             eff_pname = project.name if project is not None else None
@@ -513,11 +546,8 @@ def load_repo_contracts(
                 continue
             base_branch = entry.base_branch or ext_branch or _detect_default_branch(entry.repo_path)
             max_files = entry.max_files or ext_max or 5
-            gate_cmd = entry.gate_command or _derive_default_gate_command(entry.repo_path)
-            pins = inspect_repo_preset_pins(entry.repo_path)
-            base_ref_pins = inspect_repo_preset_pins(
-                entry.repo_path, git_ref=f"origin/{base_branch}"
-            )
+            revision = resolve_source_revision(entry.repo_path, base_branch)
+            gate_cmd = entry.gate_command or _derive_default_gate_command(entry.repo_path, revision)
             contracts[name] = RepoContract(
                 name=name,
                 repo_path=entry.repo_path,
@@ -531,11 +561,15 @@ def load_repo_contracts(
                 max_files=max_files,
                 gate_command=gate_cmd,
                 allowed_write_globs=entry.allowed_write_globs,
-                preset_pins=pins,
-                base_ref_preset_pins=base_ref_pins,
+                source_revision=revision,
+                base_ref_preset_pins=(
+                    inspect_repo_preset_pins(entry.repo_path, git_ref=revision) if revision else {}
+                ),
                 delivery_config=delivery_cfg,
             )
         if project_selector is not None and project_selector.strip() and not contracts:
+            if unselected_error is not None:
+                raise unselected_error
             raw_sel = project_selector.strip()
             raise ValueError(f"No repository in canonical repos.yaml matched project {raw_sel!r}")
         return contracts
@@ -555,7 +589,7 @@ def load_repo_contracts(
 def select_repo_contract_for_issue(
     contracts: dict[str, RepoContract], issue: dict[str, Any]
 ) -> RepoContract:
-    """Route a Linear issue payload to its RepoContract via bounded_slice.resolve_repo."""
+    """Route an issue to its RepoContract via bounded_slice.resolve_repo."""
     bs = _load_bounded_slice_module()
     repos_map = {name: contract.repo_path for name, contract in contracts.items()}
     resolved_path = bs.resolve_repo(repos_map, issue)

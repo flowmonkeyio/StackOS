@@ -25,14 +25,14 @@ def headless_preflight(
     ] = None,
     offline: Annotated[
         bool,
-        typer.Option("--offline", help="Skip live Linear/GitHub network probes."),
+        typer.Option("--offline", help="Skip daemon, tracker, GitHub and agent probes."),
     ] = False,
     json_output: Annotated[
         bool,
         typer.Option("--json", help="Emit machine-readable preflight JSON."),
     ] = False,
 ) -> None:
-    """Validate canonical repos.yaml binding, preset pins, git base, lease health, and auth."""
+    """Check this machine and the delivery base of each selected repository."""
     from stackos.headless.runner import run_preflight
 
     try:
@@ -47,27 +47,30 @@ def headless_preflight(
     if json_output:
         typer.echo(json.dumps(report.to_dict(), indent=2))
     else:
-        typer.echo(f"Canonical repos.yaml: {report.repos_config_path}")
-        lease = report.lease_health
-        reap_note = (
-            f" (reaped stale lease: {lease['reap_reason']})" if lease["reaped_stale_lease"] else ""
-        )
-        typer.echo(
-            f"Slice lease store: {'ACTIVE' if lease['active_lease'] else 'FREE'}{reap_note} "
-            f"(history={lease['history_count']})"
-        )
-        typer.echo(
-            f"Linear auth: {'OK' if report.linear_auth['ok'] else report.linear_auth.get('error')}"
-        )
-        typer.echo(
-            f"GitHub auth: {'OK' if report.github_auth['ok'] else report.github_auth.get('error')}"
-        )
-        for repo in report.repositories:
+        typer.echo(f"Canonical repos.yaml: {report.repos_config_path or 'not configured'}")
+        runtime = report.local_runtime
+        typer.echo(f"Local runtime: {'OK' if runtime['ok'] else 'ACTION_REQUIRED'}")
+        for name in ("lease_store", "checkouts", "tracker", "vcs", "agent_hosts"):
+            part = runtime[name]
+            entries = [
+                entry
+                for key in ("projects", "repositories", "hosts")
+                for entry in part.get(key, [])
+                if not entry["ok"]
+            ]
+            state = part.get("status") or ("OK" if part["ok"] else "ACTION_REQUIRED")
+            typer.echo(f"- {name}: {state}")
+            for error in [part.get("error"), *(entry["error"] for entry in entries)]:
+                if error:
+                    typer.echo(f"    {error}")
+        for repo in report.delivery_base:
             pid = repo["project_id"] if repo["project_id"] is not None else "unlinked"
             typer.echo(
-                f"- {repo['name']} (project_id={pid}, base={repo['base_branch']}): "
-                f"{'OK' if repo['ok'] else 'BLOCKED'}"
+                f"Delivery base {repo['name']} (project_id={pid}, base={repo['base_branch']}@"
+                f"{(repo['source_revision'] or 'missing')[:12]}): {repo['status']}"
             )
+            if repo["error"]:
+                typer.echo(f"    {repo['error']}")
             for preset in repo["presets"]:
                 typer.echo(
                     f"    [{preset['code']}] {preset['preset_id']} v{preset['pinned_version']} "
@@ -81,7 +84,7 @@ def headless_preflight(
 def headless_deliver(
     issue_id: Annotated[
         str,
-        typer.Argument(help="Linear issue identifier, e.g. MYB-325."),
+        typer.Argument(help="Tracker issue identifier, e.g. PROJ-101."),
     ],
     project: Annotated[
         str | None,
@@ -112,8 +115,7 @@ def headless_deliver(
         typer.Option("--json", help="Emit machine-readable delivery outcome JSON."),
     ] = False,
 ) -> None:
-    """Deliver one Linear issue in an isolated worktree with lease heartbeat and review arbiter."""
-    from stackos.headless.linear_bus import LinearBusError
+    """Deliver one tracker issue in an isolated worktree with lease heartbeat and review arbiter."""
     from stackos.headless.runner import deliver_issue
 
     parsed_gate = tuple(shlex.split(gate_cmd)) if gate_cmd else None
@@ -128,7 +130,7 @@ def headless_deliver(
             allowed_globs_override=parsed_globs,
             dry_run=dry_run,
         )
-    except (LinearBusError, OSError, RuntimeError, ValueError) as exc:
+    except (OSError, RuntimeError, ValueError) as exc:
         if json_output:
             typer.echo(json.dumps({"ok": False, "error": str(exc)}, indent=2))
         else:
@@ -153,7 +155,7 @@ def headless_deliver(
 def headless_watch(
     interval: Annotated[
         int,
-        typer.Option("--interval", min=5, help="Linear polling interval in seconds."),
+        typer.Option("--interval", min=5, help="Tracker polling interval in seconds."),
     ] = 60,
     project: Annotated[
         str | None,
@@ -161,16 +163,16 @@ def headless_watch(
     ] = None,
     queue_label: Annotated[
         str | None,
-        typer.Option("--queue-label", help="Linear label marking StackOS queue items."),
-    ] = "stackos",
+        typer.Option("--queue-label", help="Override each project's queue label ('' for any)."),
+    ] = None,
     queue_state: Annotated[
         str | None,
-        typer.Option("--queue-state", help="Linear workflow state for ready items."),
-    ] = "Todo",
+        typer.Option("--queue-state", help="Override each project's queue state ('' for any)."),
+    ] = None,
     owner_label: Annotated[
-        str,
-        typer.Option("--owner-label", help="Escalation label blocking auto-claim until cleared."),
-    ] = "needs-owner",
+        str | None,
+        typer.Option("--owner-label", help="Override each project's owner hold label."),
+    ] = None,
     reviewer_mode: Annotated[
         HeadlessReviewerMode,
         typer.Option("--reviewer-mode", help="Review quorum mode: single or triad."),
@@ -184,8 +186,7 @@ def headless_watch(
         typer.Option("--json", help="Emit JSON output per poll tick."),
     ] = False,
 ) -> None:
-    """Poll Linear via LINEAR_API_KEY and auto-resume cleared needs-owner worktrees."""
-    from stackos.headless.linear_bus import LinearBusError
+    """Poll each project's tracker queue and resume parked issues that their owner answered."""
     from stackos.headless.runner import run_watch_loop
 
     def _emit(tick: dict[str, object]) -> None:
@@ -199,12 +200,12 @@ def headless_watch(
             interval_seconds=interval,
             once=once,
             project_selector=project,
-            queue_label=queue_label or None,
-            queue_state=queue_state or None,
+            queue_label=queue_label,
+            queue_state=queue_state,
             owner_label=owner_label,
             reviewer_mode=reviewer_mode,
             on_tick=_emit,
         )
-    except (LinearBusError, OSError, RuntimeError, ValueError) as exc:
+    except (OSError, RuntimeError, ValueError) as exc:
         typer.echo(f"headless watch failed: {exc}", err=True)
         raise typer.Exit(code=1) from None

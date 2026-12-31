@@ -124,17 +124,14 @@ class VersionedPresetResolver:
         self._agent_loader = AgentPresetLoader()
         self._skill_loader = SkillPresetLoader()
 
-    def global_latest(
-        self, preset_id: str, *, repo_root: Path | None = None
-    ) -> tuple[str | None, dict[str, Any] | None]:
-        repo_str = str(repo_root) if repo_root is not None else None
+    def global_latest(self, preset_id: str) -> tuple[str | None, dict[str, Any] | None]:
         try:
-            loaded = self._agent_loader.describe_preset(key=preset_id, repo_root=repo_str)
+            loaded = self._agent_loader.describe_preset(key=preset_id)
             return loaded.summary.version, loaded.preset.model_dump(mode="json")
         except Exception:
             pass
         try:
-            skill = self._skill_loader.describe_preset(key=preset_id, repo_root=repo_str)
+            skill = self._skill_loader.describe_preset(key=preset_id)
             return skill.summary.version, skill.preset.model_dump(mode="json")
         except Exception:
             return None, None
@@ -282,9 +279,7 @@ class VersionedPresetResolver:
                             return parsed
         return None
 
-    def _has_pending_current_sources_activation(
-        self, session: Session | None, project_id: int | None
-    ) -> bool:
+    def setup_activation_pending(self, session: Session | None, project_id: int | None) -> bool:
         if project_id is None:
             return False
 
@@ -317,13 +312,12 @@ class VersionedPresetResolver:
         self,
         pin: RepoPresetPin,
         *,
-        repo_root: Path | None = None,
         project_id: int | None = None,
         session: Session | None = None,
     ) -> PresetResolutionResult:
         pinned = pin.version.strip().removeprefix("v")
         pinned_tuple = parse_semver(pinned)
-        latest_ver, latest_payload = self.global_latest(pin.preset_id, repo_root=repo_root)
+        latest_ver, latest_payload = self.global_latest(pin.preset_id)
 
         revoked = self._revoked.get(pin.preset_id, set())
         floor = self._min_floors.get(pin.preset_id)
@@ -408,7 +402,7 @@ class VersionedPresetResolver:
                     ),
                 )
 
-        activation_pending = self._has_pending_current_sources_activation(session, project_id)
+        activation_pending = self.setup_activation_pending(session, project_id)
         if latest_ver is not None and parse_semver(pinned) < parse_semver(latest_ver):
             return PresetResolutionResult(
                 preset_id=pin.preset_id,
@@ -465,26 +459,18 @@ class VersionedPresetResolver:
         session: Session | None = None,
         sdlc_only: bool = True,
     ) -> list[PresetResolutionResult]:
-        # Headless worktrees branch from `origin/<base_branch>`, so `base_ref_preset_pins`
-        # is authoritative whenever present (preserving intentional base-branch rollbacks
-        # and preventing dirty root feature-branch bumps from overriding base), falling back
-        # to working-tree `preset_pins` only when `base_ref_preset_pins` has no entry.
+        # Pins come only from the source revision. A dirty primary checkout cannot change them.
         effective_pins: dict[str, RepoPresetPin] = {
             k: v
-            for k, v in contract.preset_pins.items()
+            for k, v in contract.base_ref_preset_pins.items()
             if not sdlc_only or k.startswith("stackos.sdlc.")
         }
-        for preset_id, base_pin in contract.base_ref_preset_pins.items():
-            if sdlc_only and not preset_id.startswith("stackos.sdlc."):
-                continue
-            effective_pins[preset_id] = base_pin
 
         results: list[PresetResolutionResult] = []
         for preset_id in sorted(effective_pins):
             results.append(
                 self.resolve_pin(
                     effective_pins[preset_id],
-                    repo_root=contract.repo_path,
                     project_id=contract.project_id,
                     session=session,
                 )
