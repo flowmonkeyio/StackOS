@@ -55,6 +55,40 @@ REVIEW_VERDICT_JSON_SCHEMA: dict[str, Any] = {
     },
 }
 
+STRICT_REVIEW_OUTPUT_JSON_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "additionalProperties": False,
+    "required": ["verdict", "tree", "evidence", "findings"],
+    "properties": {
+        "verdict": {"type": "string", "enum": ["PASS", "BLOCK"]},
+        "tree": {"type": ["string", "null"]},
+        "evidence": {"type": "string"},
+        "findings": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "additionalProperties": False,
+                "required": [
+                    "severity",
+                    "file",
+                    "line",
+                    "title",
+                    "detail",
+                    "suggested_fix",
+                ],
+                "properties": {
+                    "severity": {"type": "string", "enum": ["P0", "P1", "P2", "P3"]},
+                    "file": {"type": "string"},
+                    "line": {"type": "integer"},
+                    "title": {"type": "string"},
+                    "detail": {"type": "string"},
+                    "suggested_fix": {"type": ["string", "null"]},
+                },
+            },
+        },
+    },
+}
+
 _FENCED_JSON_RE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.DOTALL | re.IGNORECASE)
 _PROSE_BLOCK_SIGNAL_RE = re.compile(
     r"(?im)(?:^|\b)(?:verdict|disposition)\s*[:=]\s*\*{0,2}\s*BLOCK\b"
