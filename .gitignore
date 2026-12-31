@@ -75,6 +75,7 @@ release-*.png
 # Local issue runner mappings and private run logs
 repos.yaml
 .stackos/runs/
+.hoplon/
 
 # Editors / IDE
 .vscode/

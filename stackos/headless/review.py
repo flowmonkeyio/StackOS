@@ -1,6 +1,6 @@
 """Reviewer structured_output schema-repair fallback and deterministic arbiter (Phase 3).
 
-Fixes the `MYB-325` Carbon High `"missing native structured_output"` flake without
+Fixes the Carbon High `"missing native structured_output"` flake without
 weakening strict `P0`/`P1` blocking or single-reviewer fail-closed guarantees.
 """
 
@@ -223,34 +223,6 @@ def _is_verdict_bearing_candidate(obj: dict[str, Any]) -> bool:
         return True
     findings_val = norm.get("findings")
     return isinstance(findings_val, list) and len(findings_val) > 0
-
-
-def extract_terminal_response_text(stream_text: str) -> str | None:
-    """Extract authenticated terminal response string from Antigravity NDJSON stream."""
-    if not isinstance(stream_text, str) or not stream_text.strip():
-        return None
-    for line in reversed(stream_text.splitlines()):
-        stripped = line.strip()
-        if not stripped.startswith("{"):
-            continue
-        try:
-            obj = json.loads(stripped)
-        except ValueError:
-            continue
-        if not isinstance(obj, dict) or obj.get("event") != "result":
-            continue
-        res = obj.get("result")
-        if (
-            isinstance(res, dict)
-            and res.get("status") == "SUCCESS"
-            and not res.get("error")
-            and res.get("conversation_id")
-        ):
-            for key in ("response", "output", "text"):
-                val = res.get(key)
-                if isinstance(val, str) and val.strip():
-                    return val
-    return None
 
 
 def extract_strict_review_verdict(
