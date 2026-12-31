@@ -270,15 +270,19 @@ def test_failed_write_is_sent_once_and_classified(
 # --- Several projects ------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize(
+    ("routed", "project_id", "state"),
+    [("acme-web", 17, "In Progress"), ("acme-api", 18, "In Review")],
+)
 def test_issue_lookup_needs_one_account_and_writes_use_the_routed_project(
-    tmp_path: Path, settings: Settings
+    tmp_path: Path, settings: Settings, routed: str, project_id: int, state: str
 ) -> None:
     web, api = _repo(tmp_path, "acme-web"), _repo(tmp_path, "acme-api")
     _configure(tmp_path, web, api)
     bind_project(settings, web)
     bind_project(settings, api, project_id=18, name="acme-api")
     _extend(settings, 18, input_defaults_json={"working_state": "In Review"})
-    issue = issue_doc("PROJ-101", repo="acme-api")
+    issue = issue_doc("PROJ-101", repo=routed)
     daemon = FakeTrackerDaemon(issue)
     kwargs: dict[str, Any] = {
         "settings": settings,
@@ -297,8 +301,8 @@ def test_issue_lookup_needs_one_account_and_writes_use_the_routed_project(
     assert deliver_issue("PROJ-101", **kwargs).status == "escalated_needs_owner"
     writes = [args for _, args in daemon.calls if args.get("confirm_direct")]
     assert len(writes) == 3
-    assert {args["project_id"] for args in writes} == {18}
-    assert issue["state"]["name"] == "In Review"
+    assert {args["project_id"] for args in writes} == {project_id}
+    assert issue["state"]["name"] == state
 
 
 def test_watch_skips_only_the_project_that_cannot_run(tmp_path: Path, settings: Settings) -> None:
