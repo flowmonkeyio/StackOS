@@ -548,18 +548,9 @@ def load_repo_contracts(
                 project_selector=project_selector,
             ):
                 continue
-            bs = _load_bounded_slice_module()
-            raw_tracker_gate = delivery_cfg.get("gateCommand", delivery_cfg.get("gate_command"))
-            tracker_gate: tuple[str, ...] | None = (
-                bs._normalize_repo_command(raw_tracker_gate)
-                if isinstance(raw_tracker_gate, (str, list))
-                else None
-            )
             base_branch = entry.base_branch or ext_branch or _detect_default_branch(entry.repo_path)
             max_files = entry.max_files or ext_max or 5
             revision = resolve_source_revision(entry.repo_path, base_branch)
-            configured_gate = entry.gate_command or tracker_gate
-            gate_cmd = configured_gate or _derive_default_gate_command(entry.repo_path, revision)
             contracts[name] = RepoContract(
                 name=name,
                 repo_path=entry.repo_path,
@@ -571,10 +562,12 @@ def load_repo_contracts(
                 git_remote_url=binding.git_remote_url if binding is not None else None,
                 base_branch=base_branch,
                 max_files=max_files,
-                gate_command=gate_cmd,
+                gate_command=(
+                    entry.gate_command or _derive_default_gate_command(entry.repo_path, revision)
+                ),
                 allowed_write_globs=entry.allowed_write_globs,
                 source_revision=revision,
-                gate_is_derived=configured_gate is None,
+                gate_is_derived=entry.gate_command is None,
                 base_ref_preset_pins=(
                     inspect_repo_preset_pins(entry.repo_path, git_ref=revision) if revision else {}
                 ),
