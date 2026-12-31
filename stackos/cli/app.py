@@ -67,6 +67,13 @@ backups_app = typer.Typer(
 )
 app.add_typer(backups_app, name="backups")
 
+headless_app = typer.Typer(
+    name="headless",
+    help="Deliver single tracked issues unattended, each as one reviewed, unmerged change.",
+    no_args_is_help=True,
+)
+app.add_typer(headless_app, name="headless")
+
 
 def _exit(code: int) -> None:
     """Exit via typer.Exit so context managers (e.g. uvicorn) unwind cleanly."""

@@ -71,6 +71,7 @@ approved change. Keep the actual decision and amendment history with it.
 | Adding or using browser automation | [`browser-automation.md`](./browser-automation.md), [`operations.md`](./operations.md), [`setup.md`](./setup.md), [`security.md`](./security.md) |
 | Reading a complete task or ticket inventory with `tracker.get` | [Page controls and completeness](./tracker-inventory.md#bounded-agent-inventory-and-exact-detail), [pagination and revision tests](../tests/integration/test_repositories/test_tracker_bounded_reads.py) |
 | Task ownership, dependencies or automated delivery | [Tracker](./task-tracker.md), [run plans](./run-plans.md), [delivery results and repair limits](./tracker-delivery-results.md) |
+| Delivering small tracked issues while nobody is watching | [Unattended delivery](./unattended-delivery.md) |
 | Board, Graph and desktop task alerts | [Views](./tracker-board.md), [write operations](./operations-tracker.md), [status and notifications](./tracker-status.md) |
 | Interpreting work time, agent statistics or token usage | [Receipts and metrics](./tracker-usage.md) |
 | Project setup, schedules or agent requests | [Setup operations](./operations-setup.md), [folders and schedules](./operations-schedules.md), [requests and communication](./operations-communications.md) |
