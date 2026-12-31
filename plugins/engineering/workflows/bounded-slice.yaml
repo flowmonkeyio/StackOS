@@ -1,7 +1,7 @@
 schema_version: stackos.workflow-template.v1
 key: engineering.bounded-slice
 name: Bounded issue delivery
-version: 0.2.1
+version: 0.3.0
 domain: engineering
 owner: {team: StackOS}
 description: Build one Linear issue in a worktree and obtain independent review before opening an unmerged pull request.
@@ -62,6 +62,15 @@ inputs:
   - {key: working_state, type: string, default: In Progress}
   - {key: review_state, type: string, default: In Review}
   - {key: owner_label, type: string, default: needs-owner}
+  - {key: queue_label, type: string, default: stackos, description: Label that queues an issue for stackos headless watch.}
+  - {key: queue_state, type: string, default: Todo, description: Workflow state from which stackos headless watch may claim an issue.}
+  - key: owner_principal_refs
+    type: array
+    default: []
+    description: >-
+      Tracker users besides the assignee whose reply may resume a parked headless delivery.
+      Use this project's user_ref values from linear.users.list.
+    schema: {type: array, items: {type: string, pattern: '^provider-object:'}}
 capability_requirements:
   - key: issue-work
     preferred_providers: [linear]
@@ -73,6 +82,8 @@ auth_requirements:
 action_contracts:
   - {key: search, action: linear.issues.search, capability: issue-work, provider: linear, auth_ref: tracker, risk_level: read, config: {default_output_policy_json: {mode: inline}}}
   - {key: issue, action: linear.issues.get, capability: issue-work, provider: linear, auth_ref: tracker, risk_level: read, config: {default_output_policy_json: {mode: inline}}}
+  - {key: queue, action: linear.issues.list, capability: issue-work, provider: linear, auth_ref: tracker, risk_level: read, config: {default_output_policy_json: {mode: inline}}}
+  - {key: viewer, action: linear.viewer.get, capability: issue-work, provider: linear, auth_ref: tracker, risk_level: read, config: {default_output_policy_json: {mode: inline}}}
   - {key: states, action: linear.workflow_states.list, capability: issue-work, provider: linear, auth_ref: tracker, risk_level: read, config: {default_output_policy_json: {mode: inline}}}
   - {key: labels, action: linear.issue_labels.list, capability: issue-work, provider: linear, auth_ref: tracker, risk_level: read, config: {default_output_policy_json: {mode: inline}}}
   - {key: comments, action: linear.comments.list, capability: issue-work, provider: linear, auth_ref: tracker, risk_level: read, config: {default_output_policy_json: {mode: inline}}}
