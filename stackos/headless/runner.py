@@ -25,11 +25,13 @@ from stackos.db.connection import make_engine
 from stackos.db.models import TrackerTask
 from stackos.headless.config import (
     RepoContract,
+    _configured_source_paths,
     _derive_default_gate_command,
     _load_bounded_slice_module,
     filter_contracts_by_project,
     inspect_repo_preset_pins,
     load_repo_contracts,
+    resolve_contract_role_bindings,
     select_repo_contract_for_issue,
 )
 from stackos.headless.jail import (
@@ -71,7 +73,6 @@ from stackos.headless.tracker import (
 from stackos.headless.vcs import github_auth_error, require_github_publisher
 from stackos.repositories.tracker.utils import TERMINAL_TRACKER_STATUSES
 
-DEFAULT_AGENT_HOSTS = {"delivery_agent": "codex", "review_agent": "antigravity"}
 _ISSUE_ID_RE = re.compile(r"^[A-Z][A-Z0-9]*-[1-9][0-9]*$")
 _BUILDER_OUTPUT_SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -280,28 +281,74 @@ def _probe_publishers(contracts: dict[str, RepoContract]) -> dict[str, Any]:
     return {"ok": all(p["ok"] for p in probes), "repositories": probes}
 
 
-def _probe_agent_hosts(contracts: dict[str, RepoContract]) -> dict[str, Any]:
+def _probe_agent_hosts(
+    contracts: dict[str, RepoContract],
+    settings: Settings,
+    *,
+    reviewer_mode: ReviewerMode = "single",
+    home: Path | None = None,
+) -> dict[str, Any]:
     from stackos.host_mcp.service import _definition_by_key, managed_execution_error
 
-    errors: dict[str, str | None] = {}
-    for contract in contracts.values():
-        agents = contract.delivery_config.get("agents") or {}
-        for role, default in DEFAULT_AGENT_HOSTS.items():
-            host = str((agents.get(role) or {}).get("host_key") or default)
-            if host in errors:
-                continue
-            errors[host] = managed_execution_error(host)
-            definition = _definition_by_key(host)
-            cli = definition.cli if definition is not None else None
-            if errors[host] is None and (cli is None or cli(Path.home()) is None):
-                errors[host] = f"No {host} command was found"
-    probes = [{"host_key": h, "ok": e is None, "error": e} for h, e in errors.items()]
-    return {"ok": all(p["ok"] for p in probes), "hosts": probes}
+    effective_home = home if home is not None else Path.home()
+    project_probes: list[dict[str, Any]] = []
+    referenced_hosts: list[str] = []
+    for name, contract in contracts.items():
+        try:
+            resolved_roles = resolve_contract_role_bindings(
+                contract,
+                settings=settings,
+                reviewer_mode=reviewer_mode,
+            )
+            role_summary = {
+                role: {
+                    "agent": spec["name"],
+                    "host_key": spec["host_key"],
+                    "model": spec.get("model"),
+                }
+                for role, spec in resolved_roles.items()
+            }
+            for spec in resolved_roles.values():
+                hk = str(spec["host_key"])
+                if hk not in referenced_hosts:
+                    referenced_hosts.append(hk)
+            project_probes.append(
+                {
+                    "name": name,
+                    "project_id": contract.project_id,
+                    "ok": True,
+                    "roles": role_summary,
+                    "error": None,
+                }
+            )
+        except ValueError as exc:
+            project_probes.append(
+                {
+                    "name": name,
+                    "project_id": contract.project_id,
+                    "ok": False,
+                    "roles": {},
+                    "error": str(exc),
+                }
+            )
+
+    host_probes: list[dict[str, Any]] = []
+    for host in referenced_hosts:
+        err = managed_execution_error(host)
+        definition = _definition_by_key(host)
+        cli = definition.cli if definition is not None else None
+        if err is None and (cli is None or cli(effective_home) is None):
+            err = f"No {host} command was found"
+        host_probes.append({"host_key": host, "ok": err is None, "error": err})
+
+    ok = all(p["ok"] for p in project_probes) and all(h["ok"] for h in host_probes)
+    return {"ok": ok, "projects": project_probes, "hosts": host_probes}
 
 
 def run_preflight(
     *,
     project_selector: str | None = None,
+    reviewer_mode: ReviewerMode = "single",
     settings: Settings | None = None,
     skip_network: bool = False,
     operation_call: OperationCall | None = None,
@@ -335,7 +382,12 @@ def run_preflight(
     else:
         local_runtime["tracker"] = _probe_trackers(selected, resolved_settings, operation_call)
         local_runtime["vcs"] = _probe_publishers(selected)
-        local_runtime["agent_hosts"] = _probe_agent_hosts(selected)
+        local_runtime["agent_hosts"] = _probe_agent_hosts(
+            selected,
+            resolved_settings,
+            reviewer_mode=reviewer_mode,
+            home=home,
+        )
     local_runtime["ok"] = all(part["ok"] for part in local_runtime.values())
 
     resolver = preset_resolver or VersionedPresetResolver(settings=resolved_settings)
@@ -486,38 +538,98 @@ def build_context_pack(
     return pack_path
 
 
+def _builder_stage_envelope(fix_iter: int) -> dict[str, Any]:
+    """Build the managed headless stage-boundary envelope for `build_iter_N`."""
+    build_stage = f"build_iter_{fix_iter}"
+    gate_stage = f"gate_iter_{fix_iter}"
+    review_stage = f"review_iter_{fix_iter}"
+    pipeline = f"{build_stage} -> {gate_stage} -> {review_stage}"
+    return {
+        "controller": "stackos.headless",
+        "role": "delivery_agent",
+        "stage": build_stage,
+        "pipeline": pipeline,
+        "stages": [build_stage, gate_stage, review_stage],
+        "ready_transition": (
+            f"Returning status='ready' completes {build_stage} and triggers the outer "
+            f"deterministic proof gate ({gate_stage}) followed by the configured independent "
+            f"review_agent ({review_stage}). Do not self-block solely because outer gate "
+            "verification or independent review has not run inside this builder turn."
+        ),
+    }
+
+
+def _builder_stage_boundary_instructions(fix_iter: int) -> str:
+    """Authoritative stage-boundary notice appended to `delivery_agent` instructions."""
+    envelope = _builder_stage_envelope(fix_iter)
+    return (
+        "StackOS Managed Headless Stage Boundary:\n"
+        f"- You are executing as the configured `delivery_agent` in stage `{envelope['stage']}` "
+        f"of a StackOS-managed pipeline (`{envelope['pipeline']}`).\n"
+        f"- {envelope['ready_transition']}\n"
+        '- Reserve `status: "blocked"` strictly for genuine scope ambiguity, missing external '
+        "prerequisites, or write-scope blockers requiring owner direction."
+    )
+
+
 def _default_host_builder_runner(
     contract: RepoContract,
     worktree: Path,
     prompt_payload: dict[str, Any],
     *,
+    settings: Settings | None = None,
     execution_fence: HeadlessExecutionFence | None = None,
 ) -> dict[str, Any]:
     from stackos.host_mcp import run_agent
     from stackos.host_mcp.agent_execution import ManagedProcessControl
     from stackos.host_mcp.discovery import scrubbed_controller_secrets_scope
-    from stackos.host_mcp.service import ActiveInvocation, AgentExecutionScope
-
-    agents_cfg = contract.delivery_config.get("agents") or {}
-    builder_cfg = agents_cfg.get("delivery_agent") or {}
-    host_key = str(builder_cfg.get("host_key") or DEFAULT_AGENT_HOSTS["delivery_agent"])
-    model = builder_cfg.get("model")
-    effort = builder_cfg.get("model_reasoning_effort")
-    instructions = str(
-        builder_cfg.get("instructions")
-        or (
-            "Implement only the scoped tracker issue inside this isolated git worktree. "
-            "Follow AGENTS.md, never run destructive git operations, never edit .codex/agents/*, "
-            "and leave uncommitted/staged changes ready for deterministic proof."
-        )
+    from stackos.host_mcp.service import (
+        ActiveInvocation,
+        AgentExecutionScope,
+        effective_agent_sandbox,
     )
-    issue_key = str(prompt_payload.get("issue_id") or "HEADLESS").upper()
+
+    resolved_roles = resolve_contract_role_bindings(
+        contract,
+        settings=settings,
+        worktree=worktree,
+        include_delivery=True,
+        include_review=False,
+    )
+    agent = resolved_roles["delivery_agent"]
+    host_key = str(agent["host_key"])
     fix_iter = int(prompt_payload.get("fix_iteration") or 0)
+    effective_payload = (
+        prompt_payload
+        if "stage_envelope" in prompt_payload
+        else {
+            **prompt_payload,
+            "stage": f"build_iter_{fix_iter}",
+            "stage_envelope": _builder_stage_envelope(fix_iter),
+        }
+    )
+    instructions = f"{agent['instructions']}\n\n{_builder_stage_boundary_instructions(fix_iter)}"
+    sandbox = effective_agent_sandbox(
+        host_key,
+        "workspace-write",
+        agent.get("native_settings") if isinstance(agent.get("native_settings"), dict) else None,
+    )
+    selection = {
+        key: agent[key]
+        for key in ("model", "model_reasoning_effort", "provider", "profile")
+        if agent.get(key) is not None
+    }
+    native_kw = (
+        {"native_settings": agent["native_settings"]}
+        if agent.get("source_ref") and isinstance(agent.get("native_settings"), dict)
+        else {}
+    )
+    issue_key = str(effective_payload.get("issue_id") or "HEADLESS").upper()
     scope = AgentExecutionScope(
         project_id=contract.project_id if (contract.project_id and contract.project_id > 0) else 1,
         task_key=f"headless:{issue_key}",
         ticket_key=issue_key,
-        agent="delivery_agent",
+        agent=str(agent["name"]),
         attempt=fix_iter + 1,
         phase=f"build_iter_{fix_iter}",
     )
@@ -537,16 +649,16 @@ def _default_host_builder_runner(
                 host_key,
                 worktree,
                 instructions,
-                json.dumps(prompt_payload),
+                json.dumps(effective_payload),
                 _BUILDER_OUTPUT_SCHEMA,
-                sandbox="workspace-write",
-                model=str(model) if isinstance(model, str) else None,
-                model_reasoning_effort=str(effort) if isinstance(effort, str) else None,
+                sandbox=sandbox,
                 execution_scope=scope if execution_fence is not None else None,
                 launch_allowed=(
                     execution_fence.is_lease_held if execution_fence is not None else None
                 ),
                 on_process_started=_on_started if execution_fence is not None else None,
+                **selection,
+                **native_kw,
             )
     finally:
         if execution_fence is not None:
@@ -576,50 +688,57 @@ def _default_host_reviewer_factory(
     reviewer_mode: ReviewerMode,
     review_context: dict[str, Any],
     *,
+    settings: Settings | None = None,
     execution_fence: HeadlessExecutionFence | None = None,
 ) -> list[tuple[str, Callable[[int], RawReviewerInvocation]]]:
     from stackos.headless.review import STRICT_REVIEW_OUTPUT_JSON_SCHEMA
     from stackos.host_mcp import run_agent
     from stackos.host_mcp.agent_execution import ManagedProcessControl
     from stackos.host_mcp.discovery import scrubbed_controller_secrets_scope
-    from stackos.host_mcp.service import ActiveInvocation, AgentExecutionScope
+    from stackos.host_mcp.service import (
+        ActiveInvocation,
+        AgentExecutionScope,
+        agent_review_sandbox,
+        effective_agent_sandbox,
+    )
 
-    agents_cfg = contract.delivery_config.get("agents") or {}
-    rev_cfg = agents_cfg.get("review_agent") or {}
-    primary_host = str(rev_cfg.get("host_key") or DEFAULT_AGENT_HOSTS["review_agent"])
-    primary_model = rev_cfg.get("model")
-    base_instructions = str(
-        rev_cfg.get("instructions")
-        or (
-            "Independently review the exact candidate diff and proof in read-only mode. "
-            "Include the exact candidate_tree_sha in `tree` and report any P0/P1 defect "
-            "with exact file and line evidence."
-        )
+    resolved_reviewers = resolve_contract_role_bindings(
+        contract,
+        settings=settings,
+        worktree=worktree,
+        reviewer_mode=reviewer_mode,
+        include_delivery=False,
+        include_review=True,
     )
     strict_schema = STRICT_REVIEW_OUTPUT_JSON_SCHEMA
     issue_key = str(review_context.get("issue_id") or "HEADLESS").upper()
 
-    specs: list[tuple[str, str, str | None]] = [
-        (
-            "carbon-high",
-            primary_host,
-            str(primary_model) if isinstance(primary_model, str) else None,
-        )
-    ]
-    if reviewer_mode == "triad":
-        specs.extend(
-            [
-                ("codex-reviewer", "codex", None),
-                ("claude-reviewer", "claude-code", None),
-            ]
-        )
-
     callers: list[tuple[str, Callable[[int], RawReviewerInvocation]]] = []
-    for rev_id, host_key, model in specs:
+    for role_key, agent_spec in resolved_reviewers.items():
 
         def _make_call(
-            rid: str = rev_id, hk: str = host_key, mdl: str | None = model
+            rid: str = role_key, spec: dict[str, Any] = agent_spec
         ) -> Callable[[int], RawReviewerInvocation]:
+            hk = str(spec["host_key"])
+            agent_name = str(spec["name"])
+            role_instructions = str(spec["instructions"])
+            native = (
+                spec["native_settings"] if isinstance(spec.get("native_settings"), dict) else None
+            )
+            review_sandbox = effective_agent_sandbox(
+                hk,
+                agent_review_sandbox(hk),
+                native,
+            )
+            selection = {
+                key: spec[key]
+                for key in ("model", "model_reasoning_effort", "provider", "profile")
+                if spec.get(key) is not None
+            }
+            native_kw = (
+                {"native_settings": native} if spec.get("source_ref") and native is not None else {}
+            )
+
             def _invoke(attempt_num: int) -> RawReviewerInvocation:
                 payload = {**review_context, "reviewer_id": rid, "review_attempt": attempt_num}
                 scope = AgentExecutionScope(
@@ -630,7 +749,7 @@ def _default_host_reviewer_factory(
                     ),
                     task_key=f"headless:{issue_key}",
                     ticket_key=issue_key,
-                    agent=f"reviewer:{rid}",
+                    agent=agent_name,
                     attempt=attempt_num,
                     phase=f"review:{rid}",
                 )
@@ -649,11 +768,10 @@ def _default_host_reviewer_factory(
                         res = run_agent(
                             hk,
                             worktree,
-                            base_instructions,
+                            role_instructions,
                             json.dumps(payload),
                             strict_schema,
-                            sandbox="normal" if hk == "antigravity" else "read-only",
-                            model=mdl,
+                            sandbox=review_sandbox,
                             execution_scope=scope if execution_fence is not None else None,
                             launch_allowed=(
                                 execution_fence.is_lease_held
@@ -661,6 +779,8 @@ def _default_host_reviewer_factory(
                                 else None
                             ),
                             on_process_started=_on_started if execution_fence is not None else None,
+                            **selection,
+                            **native_kw,
                         )
                 finally:
                     if execution_fence is not None:
@@ -695,7 +815,7 @@ def _default_host_reviewer_factory(
 
             return _invoke
 
-        callers.append((rev_id, _make_call()))
+        callers.append((role_key, _make_call()))
     return callers
 
 
@@ -984,7 +1104,11 @@ def deliver_issue(
             contract = replace(
                 contract,
                 source_revision=base_sha,
-                base_ref_preset_pins=inspect_repo_preset_pins(contract.repo_path, git_ref=base_sha),
+                base_ref_preset_pins=inspect_repo_preset_pins(
+                    contract.repo_path,
+                    git_ref=base_sha,
+                    extra_paths=_configured_source_paths(contract.delivery_config),
+                ),
             )
             _require_presets(contract, resolver)
             if contract.gate_is_derived:
@@ -1081,6 +1205,16 @@ def deliver_issue(
                 ),
             )
 
+        if builder_fn is None:
+            resolve_contract_role_bindings(
+                contract,
+                settings=resolved_settings,
+                worktree=worktree,
+                reviewer_mode=reviewer_mode,
+                include_delivery=True,
+                include_review=reviewer_factory is None,
+            )
+
         def park(status: str, reason: str, **details: Any) -> None:
             assert logs_dir is not None
             _write_parked_state(
@@ -1134,12 +1268,21 @@ def deliver_issue(
             tracker.transition(issue, policy.working_state, attempt=lease.leaseId)
             run_builder = builder_fn or (
                 lambda c, wt, pp: _default_host_builder_runner(
-                    c, wt, pp, execution_fence=execution_fence
+                    c,
+                    wt,
+                    pp,
+                    settings=resolved_settings,
+                    execution_fence=execution_fence,
                 )
             )
             make_reviewers = reviewer_factory or (
                 lambda c, wt, rm, rc: _default_host_reviewer_factory(
-                    c, wt, rm, rc, execution_fence=execution_fence
+                    c,
+                    wt,
+                    rm,
+                    rc,
+                    settings=resolved_settings,
+                    execution_fence=execution_fence,
                 )
             )
             publish = publish_fn or _publish_draft_pr
@@ -1149,12 +1292,15 @@ def deliver_issue(
             last_arbiter: ArbiterDecision | None = None
 
             for fix_iter in range(max_fix_iterations + 1):
-                hb.set_phase(f"build_iter_{fix_iter}")
+                stage_name = f"build_iter_{fix_iter}"
+                hb.set_phase(stage_name)
                 builder_prompt = {
                     "issue_id": issue_key,
                     "context_pack_path": str(context_pack_path),
                     "base_sha": base_sha,
                     "fix_iteration": fix_iter,
+                    "stage": stage_name,
+                    "stage_envelope": _builder_stage_envelope(fix_iter),
                     "prior_feedback": feedback,
                     "owner_reply": owner_reply,
                 }
@@ -1258,6 +1404,7 @@ def deliver_issue(
                 last_arbiter = arbitrate_reviews(
                     rev_results,
                     mode=reviewer_mode,
+                    expected_reviewers=len(reviewer_specs),
                     deterministic_gate_green=True,
                     fix_iteration=fix_iter,
                     max_fix_iterations=max_fix_iterations,

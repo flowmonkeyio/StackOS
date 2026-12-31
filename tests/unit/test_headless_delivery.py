@@ -1390,6 +1390,8 @@ def test_round2_f02_f03_f11_f15_production_raw_text_p1_preservation_and_redactio
         delivery_config={
             "agents": {
                 "review_agent": {
+                    "name": "ag_reviewer",
+                    "instructions": "Independently review candidate.",
                     "host_key": "antigravity",
                     "model": "gemini-4-carbon-high",
                 }
@@ -1845,6 +1847,35 @@ def test_round3_f08_lease_bound_cursor_contender_race_and_scoped_preflight(
         settings.ensure_dirs()
         monkeypatch.delenv("LINEAR_API_KEY", raising=False)
         bind_project(settings, repo, name="scopedRepo")
+        r3_engine = create_engine(f"sqlite:///{settings.db_path}")
+        with Session(r3_engine) as r3_session:
+            r3_session.add(
+                TaskTracker(
+                    project_id=17,
+                    key="default",
+                    name="Tracker",
+                    config_json={
+                        "delivery": {
+                            "agents": {
+                                "delivery_agent": {
+                                    "name": "scoped_builder",
+                                    "instructions": "Build scoped slice.",
+                                    "host_key": "claude-code",
+                                    "model": "claude-sonnet-5-6",
+                                },
+                                "review_agent": {
+                                    "name": "scoped_reviewer",
+                                    "instructions": "Review scoped slice.",
+                                    "host_key": "claude-code",
+                                    "model": "claude-opus-5-6",
+                                },
+                            }
+                        }
+                    },
+                )
+            )
+            r3_session.commit()
+        r3_engine.dispose()
 
         # Scoped preflight --project scopedRepo succeeds without probing unconnectedSibling/.git.
         report = run_preflight(

@@ -12,18 +12,23 @@ import json
 import os
 import re
 import subprocess
+from collections.abc import Iterable, Mapping
+from copy import deepcopy
 from dataclasses import dataclass, field
 from importlib import resources
 from pathlib import Path
 from types import ModuleType
 from typing import Any
 
-from sqlmodel import Session, select
+from sqlmodel import Session, SQLModel, create_engine, select
 
 import stackos
 from stackos.config import Settings, get_settings
 from stackos.db.connection import make_engine
 from stackos.db.models import Project, TaskTracker, WorkflowTemplateExtension, WorkspaceBinding
+from stackos.operations.tracker.schemas import TaskDeliveryDefaults
+from stackos.repositories.base import RepositoryError
+from stackos.repositories.tracker import TrackerRepository
 
 _PIN_PATTERNS = (
     re.compile(
@@ -113,14 +118,27 @@ class RepoContract:
     @property
     def declared_role_paths(self) -> tuple[str, ...]:
         """Role files named by the project's delivery agents or by a repo preset pin."""
-        agents = self.delivery_config.get("agents")
         declared = {pin.source_path for pin in self.base_ref_preset_pins.values()}
-        for agent in agents.values() if isinstance(agents, dict) else ():
-            source_ref = agent.get("source_ref") if isinstance(agent, dict) else None
-            path = source_ref.get("source_path") if isinstance(source_ref, dict) else None
-            if isinstance(path, str) and path.strip():
-                declared.add(path.strip())
+        declared.update(_configured_source_paths(self.delivery_config))
         return tuple(sorted(declared))
+
+
+def _configured_source_paths(delivery_config: Mapping[str, Any]) -> tuple[str, ...]:
+    """Return all `source_ref.source_path` entries across top-level and mapped delivery roles."""
+    paths: set[str] = set()
+    candidates: list[Any] = [
+        delivery_config.get("delivery_agent"),
+        delivery_config.get("review_agent"),
+    ]
+    agents = delivery_config.get("agents")
+    if isinstance(agents, Mapping):
+        candidates.extend(agents.values())
+    for agent in candidates:
+        source_ref = agent.get("source_ref") if isinstance(agent, Mapping) else None
+        path = source_ref.get("source_path") if isinstance(source_ref, Mapping) else None
+        if isinstance(path, str) and path.strip():
+            paths.add(path.strip())
+    return tuple(sorted(paths))
 
 
 def resolve_repos_config_path(*, cwd: Path | None = None, home: Path | None = None) -> Path:
@@ -221,10 +239,20 @@ def _show_at_revision(repo_path: Path, revision: str, rel: str) -> str | None:
     return shown.stdout if shown.returncode == 0 else None
 
 
-def inspect_repo_preset_pins(repo_path: Path, *, git_ref: str) -> dict[str, RepoPresetPin]:
-    """Read preset pins from `.codex/agents/*.toml` and `docs/system/STACKOS.md` at `git_ref`."""
+def inspect_repo_preset_pins(
+    repo_path: Path,
+    *,
+    git_ref: str,
+    extra_paths: Iterable[str] = (),
+) -> dict[str, RepoPresetPin]:
+    """Read preset pins from `.codex/agents/*.toml`, declared role files, and `STACKOS.md`."""
     pins: dict[str, RepoPresetPin] = {}
     bs = _load_bounded_slice_module()
+    tree_targets = [".codex/agents", "docs/system/STACKOS.md"]
+    for extra in extra_paths:
+        cleaned = extra.strip().lstrip("/")
+        if cleaned and cleaned not in tree_targets:
+            tree_targets.append(cleaned)
     try:
         listed = subprocess.run(
             [
@@ -234,8 +262,7 @@ def inspect_repo_preset_pins(repo_path: Path, *, git_ref: str) -> dict[str, Repo
                 "--name-only",
                 git_ref,
                 "--",
-                ".codex/agents",
-                "docs/system/STACKOS.md",
+                *tree_targets,
             ],
             cwd=repo_path,
             env=bs.command_env(),
@@ -248,14 +275,16 @@ def inspect_repo_preset_pins(repo_path: Path, *, git_ref: str) -> dict[str, Repo
         return pins
     if listed.returncode != 0:
         return pins
+    extra_set = {p.strip().lstrip("/") for p in extra_paths if p.strip()}
     candidates = [line.strip() for line in listed.stdout.splitlines() if line.strip()]
     for rel in sorted(candidates):
-        if not (rel.endswith(".toml") or rel == "docs/system/STACKOS.md"):
+        is_role_file = rel.endswith(".toml") or rel in extra_set
+        if not (is_role_file or rel == "docs/system/STACKOS.md"):
             continue
         text = _show_at_revision(repo_path, git_ref, rel)
         if text is not None:
             found = extract_preset_pins_from_text(text, source_path=rel, git_ref=git_ref)
-            if rel.endswith(".toml"):
+            if is_role_file and rel != "docs/system/STACKOS.md":
                 for pin in found.values():
                     _merge_pin(pins, pin)
             else:
@@ -569,7 +598,13 @@ def load_repo_contracts(
                 source_revision=revision,
                 gate_is_derived=entry.gate_command is None,
                 base_ref_preset_pins=(
-                    inspect_repo_preset_pins(entry.repo_path, git_ref=revision) if revision else {}
+                    inspect_repo_preset_pins(
+                        entry.repo_path,
+                        git_ref=revision,
+                        extra_paths=_configured_source_paths(delivery_cfg),
+                    )
+                    if revision
+                    else {}
                 ),
                 delivery_config=delivery_cfg,
             )
@@ -590,6 +625,197 @@ def load_repo_contracts(
         finally:
             engine.dispose()
     return config_path, _build(None)
+
+
+def reviewer_role_keys(
+    delivery_config: Mapping[str, Any], reviewer_mode: str = "single"
+) -> tuple[str, ...]:
+    """Resolve the ordered reviewer role keys from StackOS `TaskDeliveryDefaults`."""
+    if reviewer_mode == "single":
+        return ("review_agent",)
+    if reviewer_mode != "triad":
+        raise ValueError(f"Unsupported reviewer_mode: {reviewer_mode!r}")
+    agents = delivery_config.get("agents")
+    extra_roles = [
+        str(role)
+        for role in (agents.keys() if isinstance(agents, Mapping) else ())
+        if str(role) not in {"delivery_agent", "main_agent", "review_agent"}
+    ]
+    roster = ("review_agent", *extra_roles)
+    if len(roster) != 3:
+        raise ValueError(
+            "Triad review requires 3 configured reviewer roles in project delivery settings "
+            f"(review_agent plus 2 additional reviewer roles in agents), found {len(roster)}."
+        )
+    return roster
+
+
+def resolve_contract_role_bindings(
+    contract: RepoContract,
+    *,
+    settings: Settings | None = None,
+    worktree: Path | None = None,
+    reviewer_mode: str = "single",
+    include_delivery: bool = True,
+    include_review: bool = True,
+    host_key_override: str | None = None,
+    delivery_agent_override: dict[str, Any] | None = None,
+    review_agent_override: dict[str, Any] | None = None,
+    agents_override: Mapping[str, dict[str, Any]] | None = None,
+) -> dict[str, dict[str, Any]]:
+    """Resolve headless roles strictly through `task_delivery.resolve_delivery_settings`."""
+    from pydantic import ValidationError as PydanticValidationError
+
+    from stackos.task_delivery import resolve_delivery_settings
+
+    if not include_delivery and not include_review:
+        return {}
+
+    effective_delivery: dict[str, Any]
+    project_id = contract.project_id if (contract.project_id and contract.project_id > 0) else 1
+    if settings is not None:
+        if contract.project_id is None or not settings.db_path.is_file():
+            raise ValueError(
+                f"Repository {contract.name!r} is not linked to a StackOS project, "
+                "so delivery_agent and review_agent bindings are not configured."
+            )
+        normalized_repo = _canonical_binding_root(str(contract.repo_path)) or str(
+            contract.repo_path
+        )
+        db_engine = make_engine(settings.db_path)
+        try:
+            with Session(db_engine) as db_session:
+                project = db_session.get(Project, contract.project_id)
+                if project is None or not project.is_active:
+                    raise ValueError(
+                        f"Project {contract.project_id} for {contract.name!r} "
+                        "is missing or inactive."
+                    )
+                if _verified_project_binding_for_path(db_session, project, normalized_repo) is None:
+                    raise ValueError(
+                        f"Project {contract.project_id} workspace binding does not match "
+                        f"{normalized_repo}."
+                    )
+                effective_delivery = TrackerRepository(db_session).delivery_defaults(
+                    project_id=contract.project_id
+                )
+        finally:
+            db_engine.dispose()
+        project_id = contract.project_id
+    else:
+        effective_delivery = deepcopy(dict(contract.delivery_config))
+
+    if not isinstance(effective_delivery, dict) or not effective_delivery:
+        raise ValueError(
+            f"Project {project_id} ({contract.name}) has no configured delivery_agent / "
+            "review_agent bindings in TaskTracker delivery settings."
+        )
+    try:
+        TaskDeliveryDefaults.model_validate(effective_delivery)
+    except PydanticValidationError as exc:
+        raise ValueError(
+            f"Project {project_id} ({contract.name}) has invalid TaskDeliveryDefaults: {exc}"
+        ) from None
+
+    roster_basis = deepcopy(effective_delivery)
+    if agents_override is not None:
+        merged_agents = dict(roster_basis.get("agents") or {})
+        merged_agents.update(agents_override)
+        roster_basis["agents"] = merged_agents
+
+    ordered_roles: list[str] = []
+    if include_delivery:
+        ordered_roles.append("delivery_agent")
+    if include_review:
+        ordered_roles.extend(reviewer_role_keys(roster_basis, reviewer_mode))
+
+    # Reject half-configured projects where one required role is completely absent
+    # instead of allowing implicit host defaults to mask an unconfigured role.
+    mapped_agents = effective_delivery.get("agents")
+    mapped_dict = mapped_agents if isinstance(mapped_agents, Mapping) else {}
+    explicit_overrides: dict[str, Any] = dict(agents_override or {})
+    if delivery_agent_override is not None:
+        explicit_overrides["delivery_agent"] = delivery_agent_override
+    if review_agent_override is not None:
+        explicit_overrides["review_agent"] = review_agent_override
+    for role in ordered_roles:
+        has_mapped = isinstance(mapped_dict.get(role), Mapping) and bool(mapped_dict.get(role))
+        has_legacy = (
+            role in {"delivery_agent", "review_agent"}
+            and isinstance(effective_delivery.get(role), Mapping)
+            and bool(effective_delivery.get(role))
+        )
+        has_override = isinstance(explicit_overrides.get(role), Mapping) and bool(
+            explicit_overrides.get(role)
+        )
+        if not (has_mapped or has_legacy or has_override):
+            raise ValueError(
+                f"Project {project_id} ({contract.name}) has no configured {role!r} role binding "
+                "in TaskTracker delivery settings."
+            )
+
+    target_dir = (worktree if worktree is not None else contract.repo_path).resolve()
+    mem_engine = create_engine("sqlite://")
+    try:
+        SQLModel.metadata.create_all(
+            mem_engine,
+            tables=[
+                Project.__table__,  # type: ignore[attr-defined]
+                WorkspaceBinding.__table__,  # type: ignore[attr-defined]
+                TaskTracker.__table__,  # type: ignore[attr-defined]
+            ],
+        )
+        with Session(mem_engine) as mem_session:
+            mem_session.add(
+                Project(
+                    id=project_id,
+                    slug=(contract.project_slug or contract.name).lower(),
+                    name=contract.project_name or contract.name,
+                    domain=f"{(contract.project_slug or contract.name).lower()}.local",
+                    locale="en-US",
+                    is_active=True,
+                    primary_workspace_binding_id=1,
+                )
+            )
+            mem_session.add(
+                WorkspaceBinding(
+                    id=1,
+                    project_id=project_id,
+                    repo_fingerprint=f"headless:{project_id}",
+                    normalized_repo_name=contract.name,
+                    last_known_root=str(target_dir),
+                )
+            )
+            mem_session.add(
+                TaskTracker(
+                    project_id=project_id,
+                    key="default",
+                    name="Tracker",
+                    config_json={"delivery": effective_delivery},
+                )
+            )
+            mem_session.commit()
+            try:
+                resolved = resolve_delivery_settings(
+                    mem_session,
+                    project_id=project_id,
+                    project_dir=str(target_dir),
+                    host_key=host_key_override,
+                    delivery_agent=delivery_agent_override,
+                    review_agent=review_agent_override,
+                    agents=agents_override,
+                    role_keys=set(ordered_roles),
+                    _verify_native_routes=False,
+                )
+            except RepositoryError as exc:
+                raise ValueError(
+                    f"Project {project_id} ({contract.name}) role configuration error: {exc}"
+                ) from None
+    finally:
+        mem_engine.dispose()
+
+    resolved_agents = resolved["agents"]
+    return {role: dict(resolved_agents[role]) for role in ordered_roles}
 
 
 def select_repo_contract_for_issue(

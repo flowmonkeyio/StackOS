@@ -1,6 +1,6 @@
 """Reviewer structured_output schema-repair fallback and deterministic arbiter (Phase 3).
 
-Fixes the Carbon High `"missing native structured_output"` flake without
+Recovers missing native `structured_output` from authenticated terminal raw responses without
 weakening strict `P0`/`P1` blocking or single-reviewer fail-closed guarantees.
 """
 
@@ -636,14 +636,36 @@ class ArbiterDecision:
 def arbitrate_reviews(
     results: list[ReviewerExecutionResult],
     *,
-    mode: ReviewerMode,
-    deterministic_gate_green: bool,
+    mode: ReviewerMode | None = None,
+    expected_reviewers: int | None = None,
+    deterministic_gate_green: bool = True,
     fix_iteration: int = 0,
     max_fix_iterations: int = 2,
 ) -> ArbiterDecision:
-    """Apply deterministic Phase 3 review quorum and unconditional P0/P1 blocking rules."""
+    """Apply model-agnostic review quorum and unconditional P0/P1 blocking rules."""
     if not results:
         raise ValueError("arbitrate_reviews requires at least one reviewer result")
+
+    if expected_reviewers is not None:
+        if expected_reviewers not in {1, 3}:
+            raise ValueError(
+                f"arbitrate_reviews supports 1 or 3 resolved reviewers, got {expected_reviewers}"
+            )
+        if mode == "single" and expected_reviewers != 1:
+            raise ValueError("Single-reviewer mode requires expected_reviewers == 1")
+        if mode == "triad" and expected_reviewers != 3:
+            raise ValueError("Triad review mode requires expected_reviewers == 3")
+        roster_count = expected_reviewers
+    elif mode is not None:
+        roster_count = 1 if mode == "single" else 3
+    elif len(results) in {1, 3}:
+        roster_count = len(results)
+    else:
+        raise ValueError(
+            "arbitrate_reviews supports 1 (single) or 3 (triad) reviewer results, "
+            f"got {len(results)}"
+        )
+    effective_mode: ReviewerMode = "single" if roster_count == 1 else "triad"
 
     all_artifacts: list[str] = []
     blocking_findings: list[ReviewFinding] = []
@@ -675,7 +697,7 @@ def arbitrate_reviews(
         can_fix = fix_iteration < max_fix_iterations
         return ArbiterDecision(
             decision="BLOCK",
-            mode=mode,
+            mode=effective_mode,
             deterministic_gate_green=deterministic_gate_green,
             blocking_findings=dedup_blocking,
             degraded_quorum=False,
@@ -694,7 +716,7 @@ def arbitrate_reviews(
         can_fix = fix_iteration < max_fix_iterations
         return ArbiterDecision(
             decision="BLOCK",
-            mode=mode,
+            mode=effective_mode,
             deterministic_gate_green=False,
             burn_builder_retry=can_fix,
             next_action="builder_fix_loop" if can_fix else "needs_owner",
@@ -703,8 +725,8 @@ def arbitrate_reviews(
             reviewer_results=tuple(results),
         )
 
-    # Rule 3: Single-reviewer Carbon High mode - NEVER auto-pass on missing structured_output.
-    if mode == "single":
+    # Rule 3: Single-reviewer roster - NEVER auto-pass on missing structured_output.
+    if roster_count == 1:
         if len(results) != 1:
             raise ValueError("Single-reviewer mode expects exactly 1 reviewer result")
         sole = results[0]
@@ -734,7 +756,7 @@ def arbitrate_reviews(
             reviewer_results=tuple(results),
         )
 
-    # Rule 4: Triad mode - 3-of-3 PASS, or 2-of-3 degraded quorum strictly when the sole
+    # Rule 4: 3-reviewer roster - 3-of-3 PASS, or 2-of-3 degraded quorum strictly when the sole
     # missing review is genuinely unavailable (zero blocking/contradictory BLOCK signals).
     if len(results) != 3:
         raise ValueError(f"Triad mode expects 3 reviewer results, got {len(results)}")

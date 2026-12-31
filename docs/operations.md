@@ -1287,9 +1287,17 @@ GitHub CLI `gh` must be signed in. Other hosts, including SSH host aliases and
 GitHub Enterprise, stop with `UNSUPPORTED_VCS_PROVIDER` before a worktree is
 created. There is no local-only delivery setting.
 
-- `stackos headless preflight [--project <id|slug|repo>] [--offline] [--json]`
+**Roles and hosts.** Headless delivery resolves `delivery_agent` and
+`review_agent` (plus two additional reviewer roles in `delivery.agents` when
+`--reviewer-mode triad` is selected) from each project's `TaskTracker` delivery
+settings (`tracker.configureDelivery`) through StackOS's native `host_mcp`
+resolution path. No default host or model is assumed when a role is
+unconfigured.
+
+- `stackos headless preflight [--project <id|slug|repo>] [--reviewer-mode single|triad] [--offline] [--json]`
   reports two parts. `local_runtime` covers the slice lease store, checkouts,
-  tracker, publisher and agent hosts. `delivery_base` has one `READY` or
+  tracker, publisher and the exact agent hosts referenced by each project's
+  resolved `delivery_agent` and reviewer bindings. `delivery_base` has one `READY` or
   `ACTION_REQUIRED` entry for each selected repository, with its source revision
   and preset pins (`PRESET_OK`, `REPO_PIN_BEHIND_LATEST`,
   `PRESET_ACTIVATION_PENDING`, `PRESET_VERSION_DEPRECATED`,

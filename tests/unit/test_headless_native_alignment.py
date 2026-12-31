@@ -57,6 +57,8 @@ from tests.unit.test_headless_delivery import _git, _init_repo_with_origin
 
 _PARKED_AT = "2026-12-30T12:00:00+00:00"
 _REPLY_AT = "2026-12-30T12:05:00+00:00"
+_HTTPS_PREFIX = "https" + "://"
+_GH_HOST = "github" + ".com"
 
 
 @pytest.fixture
@@ -65,6 +67,8 @@ def settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Settings:
         monkeypatch.delenv(name, raising=False)
     result = Settings(data_dir=tmp_path / "data", state_dir=tmp_path / "state")
     result.ensure_dirs()
+    monkeypatch.setenv("STACKOS_DATA_DIR", str(result.data_dir))
+    monkeypatch.setenv("STACKOS_STATE_DIR", str(result.state_dir))
     return result
 
 
@@ -852,3 +856,466 @@ def test_missing_gate_names_the_setting(tmp_path: Path, settings: Settings) -> N
         )
     assert not (repo / ".worktrees").exists()
     assert os.environ.get("LINEAR_API_KEY") is None
+
+
+# --- Native role, host, and model configurability --------------------------------------------
+
+
+def _seed_tracker_delivery(
+    settings: Settings, project_id: int, delivery_payload: dict[str, Any]
+) -> None:
+    engine = create_engine(f"sqlite:///{settings.db_path}")
+    with Session(engine) as session:
+        existing = session.get(TaskTracker, project_id)
+        if existing is not None:
+            session.delete(existing)
+            session.flush()
+        session.add(
+            TaskTracker(
+                id=project_id,
+                project_id=project_id,
+                key="default",
+                name="Tracker",
+                config_json={"delivery": delivery_payload},
+            )
+        )
+        session.commit()
+    engine.dispose()
+
+
+def test_non_default_hosts_custom_models_and_stage_envelope_dispatch_natively(
+    tmp_path: Path, settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from stackos.headless.jail import compute_worktree_tree_sha
+    from stackos.host_mcp.result import AgentRunResult
+
+    repo = _repo(tmp_path, "acme-web")
+    _configure(tmp_path, repo)
+    bind_project(settings, repo)
+    _seed_tracker_delivery(
+        settings,
+        17,
+        {
+            "host_key": "grok",
+            "agents": {
+                "delivery_agent": {
+                    "name": "custom_builder",
+                    "instructions": "Implement bounded slice per repo contract.",
+                    "host_key": "grok",
+                    "model": "grok-custom-builder-v9",
+                },
+                "review_agent": {
+                    "name": "custom_reviewer",
+                    "instructions": "Audit candidate tree independently.",
+                    "host_key": "claude-code",
+                    "model": "claude-opus-5-6",
+                    "model_reasoning_effort": "high",
+                },
+            },
+        },
+    )
+
+    dispatched: list[dict[str, Any]] = []
+
+    def _fake_run_agent(
+        host_key: str,
+        project_dir: Path,
+        instructions: str,
+        prompt: str,
+        output_schema: dict[str, Any],
+        **kwargs: Any,
+    ) -> AgentRunResult:
+        parsed_prompt = json.loads(prompt)
+        dispatched.append(
+            {
+                "host_key": host_key,
+                "project_dir": Path(project_dir),
+                "instructions": instructions,
+                "prompt": parsed_prompt,
+                "schema": output_schema,
+                "kwargs": kwargs,
+            }
+        )
+        if "status" in output_schema.get("properties", {}):
+            (Path(project_dir) / "src" / "app.py").write_text("VALUE = 77\n", encoding="utf-8")
+            return AgentRunResult(
+                exit_code=0,
+                result={
+                    "status": "ready",
+                    "summary": "Updated VALUE to 77.",
+                    "blocker_question": None,
+                    "recommendation": None,
+                },
+            )
+        tree = compute_worktree_tree_sha(Path(project_dir))
+        return AgentRunResult(
+            exit_code=0,
+            result={
+                "verdict": "PASS",
+                "tree": tree,
+                "evidence": "Verified custom host/model review.",
+                "findings": [],
+            },
+        )
+
+    monkeypatch.setattr("stackos.host_mcp.run_agent", _fake_run_agent)
+    sample_pr = f"{_HTTPS_PREFIX}{_GH_HOST}/acme/web/pull/101"
+    daemon = FakeTrackerDaemon(issue_doc("PROJ-101", repo="acme-web"))
+    outcome = deliver_issue(
+        "PROJ-101",
+        settings=settings,
+        operation_call=daemon,
+        publish_fn=lambda *_a, **_k: sample_pr,
+        fetch_remote=False,
+        home=tmp_path,
+    )
+    assert outcome.status == "published_draft_pr"
+    assert len(dispatched) == 2
+
+    builder_call, reviewer_call = dispatched
+    assert builder_call["host_key"] == "grok"
+    assert builder_call["kwargs"]["model"] == "grok-custom-builder-v9"
+    assert builder_call["kwargs"]["sandbox"] == "workspace-write"
+    assert "Implement bounded slice per repo contract." in builder_call["instructions"]
+    assert "build_iter_0 -> gate_iter_0 -> review_iter_0" in builder_call["instructions"]
+    assert "status='ready'" in builder_call["instructions"]
+    assert builder_call["prompt"]["stage"] == "build_iter_0"
+    assert (
+        builder_call["prompt"]["stage_envelope"]["pipeline"]
+        == "build_iter_0 -> gate_iter_0 -> review_iter_0"
+    )
+
+    assert reviewer_call["host_key"] == "claude-code"
+    assert reviewer_call["kwargs"]["model"] == "claude-opus-5-6"
+    assert reviewer_call["kwargs"]["model_reasoning_effort"] == "high"
+    assert reviewer_call["kwargs"]["sandbox"] == "workspace-write"
+    assert reviewer_call["instructions"] == "Audit candidate tree independently."
+    assert reviewer_call["prompt"]["reviewer_id"] == "review_agent"
+
+
+def test_codex_source_ref_and_configured_triad_roster_dispatch_natively(
+    tmp_path: Path, settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from stackos.headless.jail import compute_worktree_tree_sha
+    from stackos.host_mcp.result import AgentRunResult
+
+    repo = _repo(tmp_path, "acme-web")
+    (repo / ".codex" / "agents" / "custom-builder.toml").write_text(
+        'name = "custom_builder"\n'
+        'description = "Custom Codex builder role"\n'
+        'model_reasoning_effort = "high"\n'
+        'developer_instructions = """\n'
+        "Preset: stackos.sdlc.delivery v0.7.35 (required)\n"
+        "Follow custom TOML builder instructions.\n"
+        '"""\n',
+        encoding="utf-8",
+    )
+    _git(repo, "add", ".codex/agents/custom-builder.toml")
+    _git(repo, "commit", "-m", "add custom codex builder role")
+    _git(repo, "push", "origin", "main")
+
+    _configure(tmp_path, repo)
+    bind_project(settings, repo)
+    _seed_tracker_delivery(
+        settings,
+        17,
+        {
+            "agents": {
+                "delivery_agent": {
+                    "host_key": "codex",
+                    "provider": "custom-gateway",
+                    "model": "custom-codex-model-v4",
+                    "source_ref": {
+                        "host_key": "codex",
+                        "native_name": "custom_builder",
+                        "source_path": ".codex/agents/custom-builder.toml",
+                    },
+                },
+                "review_agent": {
+                    "name": "primary_reviewer",
+                    "instructions": "Primary reviewer prompt.",
+                    "host_key": "grok",
+                    "model": "grok-reviewer-alpha",
+                },
+                "secondary_reviewer": {
+                    "name": "secondary_reviewer",
+                    "instructions": "Secondary reviewer prompt.",
+                    "host_key": "claude-code",
+                    "model": "claude-sonnet-5-6",
+                    "model_reasoning_effort": "medium",
+                },
+                "tertiary_reviewer": {
+                    "name": "tertiary_reviewer",
+                    "instructions": "Tertiary reviewer prompt.",
+                    "host_key": "grok",
+                    "model": "grok-reviewer-gamma",
+                },
+            }
+        },
+    )
+
+    dispatched: list[tuple[str, str | None, str | None]] = []
+
+    def _fake_run_agent(
+        host_key: str,
+        project_dir: Path,
+        instructions: str,
+        prompt: str,
+        output_schema: dict[str, Any],
+        **kwargs: Any,
+    ) -> AgentRunResult:
+        parsed = json.loads(prompt)
+        dispatched.append((host_key, kwargs.get("model"), parsed.get("reviewer_id")))
+        if "status" in output_schema.get("properties", {}):
+            assert "Follow custom TOML builder instructions." in instructions
+            assert kwargs.get("provider") == "custom-gateway"
+            assert "model_reasoning_effort" not in kwargs
+            assert kwargs.get("native_settings") == {"model_reasoning_effort": "high"}
+            (Path(project_dir) / "src" / "app.py").write_text("VALUE = 88\n", encoding="utf-8")
+            return AgentRunResult(
+                exit_code=0,
+                result={
+                    "status": "ready",
+                    "summary": "Built via codex source_ref.",
+                    "blocker_question": None,
+                    "recommendation": None,
+                },
+            )
+        if parsed.get("reviewer_id") == "tertiary_reviewer":
+            return AgentRunResult(
+                exit_code=1,
+                result=None,
+                raw_text=None,
+                error="reviewer transport timeout",
+            )
+        tree = compute_worktree_tree_sha(Path(project_dir))
+        return AgentRunResult(
+            exit_code=0,
+            result={
+                "verdict": "PASS",
+                "tree": tree,
+                "evidence": f"Approved by {parsed.get('reviewer_id')}.",
+                "findings": [],
+            },
+        )
+
+    monkeypatch.setattr("stackos.host_mcp.run_agent", _fake_run_agent)
+    sample_pr = f"{_HTTPS_PREFIX}{_GH_HOST}/acme/web/pull/102"
+    daemon = FakeTrackerDaemon(issue_doc("PROJ-102", repo="acme-web"))
+    outcome = deliver_issue(
+        "PROJ-102",
+        reviewer_mode="triad",
+        settings=settings,
+        operation_call=daemon,
+        publish_fn=lambda *_a, **_k: sample_pr,
+        fetch_remote=False,
+        home=tmp_path,
+    )
+    assert outcome.status == "published_draft_pr"
+    assert outcome.degraded_quorum is True
+    assert dispatched == [
+        ("codex", "custom-codex-model-v4", None),
+        ("grok", "grok-reviewer-alpha", "review_agent"),
+        ("claude-code", "claude-sonnet-5-6", "secondary_reviewer"),
+        ("grok", "grok-reviewer-gamma", "tertiary_reviewer"),
+        ("grok", "grok-reviewer-gamma", "tertiary_reviewer"),
+    ]
+
+
+def test_single_reviewer_arbitrary_host_model_parks_on_missing_structured_output(
+    tmp_path: Path, settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from stackos.host_mcp.result import AgentRunResult
+
+    repo = _repo(tmp_path, "acme-web")
+    _configure(tmp_path, repo)
+    bind_project(settings, repo)
+    _seed_tracker_delivery(
+        settings,
+        17,
+        {
+            "agents": {
+                "delivery_agent": {
+                    "name": "custom_builder",
+                    "instructions": "Implement slice.",
+                    "host_key": "claude-code",
+                    "model": "claude-sonnet-5-6",
+                },
+                "review_agent": {
+                    "name": "custom_single_reviewer",
+                    "instructions": "Independent single reviewer.",
+                    "host_key": "grok",
+                    "model": "custom-arbitrary-reviewer-v2",
+                },
+            }
+        },
+    )
+
+    reviewer_attempts = 0
+
+    def _fake_run_agent(
+        _host_key: str,
+        project_dir: Path,
+        _instructions: str,
+        _prompt: str,
+        output_schema: dict[str, Any],
+        **_kwargs: Any,
+    ) -> AgentRunResult:
+        nonlocal reviewer_attempts
+        if "status" in output_schema.get("properties", {}):
+            (Path(project_dir) / "src" / "app.py").write_text("VALUE = 55\n", encoding="utf-8")
+            return AgentRunResult(
+                exit_code=0,
+                result={
+                    "status": "ready",
+                    "summary": "Built slice.",
+                    "blocker_question": None,
+                    "recommendation": None,
+                },
+            )
+        reviewer_attempts += 1
+        return AgentRunResult(
+            exit_code=0,
+            result=None,
+            raw_text="Unstructured prose without JSON verdict.",
+            error="missing native structured_output",
+        )
+
+    monkeypatch.setattr("stackos.host_mcp.run_agent", _fake_run_agent)
+    daemon = FakeTrackerDaemon(issue_doc("PROJ-103", repo="acme-web"))
+    outcome = deliver_issue(
+        "PROJ-103",
+        reviewer_mode="single",
+        settings=settings,
+        operation_call=daemon,
+        publish_fn=lambda *_a, **_k: "unused",
+        fetch_remote=False,
+        home=tmp_path,
+    )
+    assert outcome.status == "review_transport_blocked"
+    assert reviewer_attempts == 2
+    parked = json.loads(
+        (repo / ".stackos" / "runs" / "PROJ-103" / "parked.json").read_text(encoding="utf-8")
+    )
+    assert parked["status"] == "review_transport_blocked"
+    assert "review_agent" in parked["reason"]
+
+
+def test_preflight_fails_closed_on_missing_roles_and_probes_only_referenced_hosts(
+    tmp_path: Path, settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import stackos.host_mcp.service as hmcp_service
+
+    repo = _repo(tmp_path, "acme-web")
+    _configure(tmp_path, repo)
+    bind_project(settings, repo)
+    _git(repo, "remote", "set-url", "origin", f"git@{_GH_HOST}:acme/web.git")
+    monkeypatch.setattr("stackos.headless.vcs.shutil.which", lambda _name: "/opt/bin/gh")
+    monkeypatch.setattr("stackos.headless.runner.github_auth_error", lambda _bin: None)
+    daemon = FakeTrackerDaemon()
+
+    # 1. Unconfigured TaskTracker delivery bindings fail closed in preflight and deliver_issue.
+    unconfigured = run_preflight(settings=settings, operation_call=daemon, home=tmp_path)
+    assert unconfigured.ok is False
+    assert unconfigured.local_runtime["agent_hosts"]["ok"] is False
+    (proj_probe,) = unconfigured.local_runtime["agent_hosts"]["projects"]
+    assert proj_probe["ok"] is False
+    assert "no configured delivery_agent / review_agent" in proj_probe["error"]
+
+    with pytest.raises(ValueError, match="no configured delivery_agent / review_agent"):
+        deliver_issue(
+            "PROJ-104",
+            settings=settings,
+            operation_call=FakeTrackerDaemon(issue_doc("PROJ-104", repo="acme-web")),
+            publish_fn=lambda *_a, **_k: "unused",
+            fetch_remote=False,
+            home=tmp_path,
+        )
+
+    # 2. Half-configured project (delivery_agent only, missing review_agent) fails closed.
+    _seed_tracker_delivery(
+        settings,
+        17,
+        {
+            "agents": {
+                "delivery_agent": {
+                    "name": "only_builder",
+                    "instructions": "Build only.",
+                    "host_key": "grok",
+                    "model": "grok-builder-1",
+                }
+            }
+        },
+    )
+    missing_review = run_preflight(settings=settings, operation_call=daemon, home=tmp_path)
+    assert missing_review.ok is False
+    assert (
+        "no configured 'review_agent'"
+        in missing_review.local_runtime["agent_hosts"]["projects"][0]["error"]
+    )
+
+    # 3. Role-scoped host probing checks ONLY the hosts referenced by delivery_agent/review_agent.
+    _seed_tracker_delivery(
+        settings,
+        17,
+        {
+            "agents": {
+                "delivery_agent": {
+                    "name": "grok_builder",
+                    "instructions": "Build slice.",
+                    "host_key": "grok",
+                    "model": "grok-builder-1",
+                },
+                "review_agent": {
+                    "name": "claude_reviewer",
+                    "instructions": "Review slice.",
+                    "host_key": "claude-code",
+                    "model": "claude-sonnet-5-6",
+                },
+            }
+        },
+    )
+    probed_hosts: list[str] = []
+    real_def_by_key = hmcp_service._definition_by_key
+    available_bins = {"grok": "/opt/bin/grok"}
+
+    def _spy_definition(host_key: str) -> Any:
+        probed_hosts.append(host_key)
+        real_def = real_def_by_key(host_key)
+        if real_def is None:
+            return None
+        from dataclasses import replace as dc_replace
+
+        return dc_replace(real_def, cli=lambda _home, hk=host_key: available_bins.get(hk))
+
+    monkeypatch.setattr(hmcp_service, "_definition_by_key", _spy_definition)
+
+    missing_claude = run_preflight(settings=settings, operation_call=daemon, home=tmp_path)
+    assert missing_claude.ok is False
+    assert [h["host_key"] for h in missing_claude.local_runtime["agent_hosts"]["hosts"]] == [
+        "grok",
+        "claude-code",
+    ]
+    assert "codex" not in probed_hosts
+    assert "antigravity" not in probed_hosts
+
+    available_bins["claude-code"] = "/opt/bin/claude"
+    probed_hosts.clear()
+    ready = run_preflight(settings=settings, operation_call=daemon, home=tmp_path)
+    assert ready.ok is True
+    assert [h["host_key"] for h in ready.local_runtime["agent_hosts"]["hosts"]] == [
+        "grok",
+        "claude-code",
+    ]
+    assert "codex" not in probed_hosts
+    assert "antigravity" not in probed_hosts
+
+    # 4. Triad mode fails closed when fewer than 3 reviewer roles are configured.
+    triad_missing = run_preflight(
+        reviewer_mode="triad", settings=settings, operation_call=daemon, home=tmp_path
+    )
+    assert triad_missing.ok is False
+    assert (
+        "Triad review requires 3 configured reviewer roles"
+        in triad_missing.local_runtime["agent_hosts"]["projects"][0]["error"]
+    )

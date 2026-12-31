@@ -23,6 +23,10 @@ def headless_preflight(
         str | None,
         typer.Option("--project", "-p", help="Filter by StackOS project ID, slug, or repo name."),
     ] = None,
+    reviewer_mode: Annotated[
+        HeadlessReviewerMode,
+        typer.Option("--reviewer-mode", help="Review quorum mode to validate: single or triad."),
+    ] = "single",
     offline: Annotated[
         bool,
         typer.Option("--offline", help="Skip daemon, tracker, GitHub and agent probes."),
@@ -36,7 +40,11 @@ def headless_preflight(
     from stackos.headless.runner import run_preflight
 
     try:
-        report = run_preflight(project_selector=project, skip_network=offline)
+        report = run_preflight(
+            project_selector=project,
+            reviewer_mode=reviewer_mode,
+            skip_network=offline,
+        )
     except (OSError, RuntimeError, ValueError) as exc:
         if json_output:
             typer.echo(json.dumps({"ok": False, "error": str(exc)}, indent=2))
@@ -92,7 +100,7 @@ def headless_deliver(
     ] = None,
     reviewer_mode: Annotated[
         HeadlessReviewerMode,
-        typer.Option("--reviewer-mode", help="Review quorum mode: single (Carbon High) or triad."),
+        typer.Option("--reviewer-mode", help="Review quorum mode: single or triad."),
     ] = "single",
     max_files: Annotated[
         int | None,
