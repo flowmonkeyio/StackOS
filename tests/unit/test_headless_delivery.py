@@ -2163,3 +2163,119 @@ def test_round3_f08_lease_bound_cursor_contender_race_and_scoped_preflight(
         assert not (logs_b / "parked.json").exists()
     finally:
         unconnected_dir.chmod(0o700)
+
+
+def test_codex_strict_output_schemas_and_generic_gate_fallbacks(
+    tmp_path: Path,
+) -> None:
+    from jsonschema import validate as js_validate
+
+    from stackos.headless.config import _derive_default_gate_command, resolve_source_revision
+    from stackos.headless.review import (
+        STRICT_REVIEW_OUTPUT_JSON_SCHEMA,
+        validate_review_verdict_dict,
+    )
+    from stackos.headless.runner import _BUILDER_OUTPUT_SCHEMA
+
+    unsupported_strict_keywords = {
+        "allOf",
+        "not",
+        "dependentRequired",
+        "dependentSchemas",
+        "if",
+        "then",
+        "else",
+        "minLength",
+        "maxLength",
+        "pattern",
+        "minimum",
+        "maximum",
+        "minItems",
+        "maxItems",
+        "uniqueItems",
+    }
+
+    def _assert_openai_strict_schema(schema: dict[str, Any]) -> None:
+        assert schema.get("type") == "object"
+        assert "anyOf" not in schema
+
+        def _walk(node: Any, path: str) -> None:
+            if not isinstance(node, dict):
+                return
+            forbidden = unsupported_strict_keywords & set(node.keys())
+            assert not forbidden, f"{path} uses unsupported strict keyword(s): {sorted(forbidden)}"
+            props = node.get("properties")
+            if node.get("type") == "object" or isinstance(props, dict):
+                assert isinstance(props, dict), f"{path} object missing properties"
+                assert node.get("additionalProperties") is False, (
+                    f"{path} must set additionalProperties=False"
+                )
+                req = node.get("required")
+                assert isinstance(req, list), f"{path} missing required list"
+                assert set(req) == set(props.keys()), (
+                    f"{path} required {sorted(req)} != properties {sorted(props.keys())}"
+                )
+                for key, child in props.items():
+                    _walk(child, f"{path}.properties.{key}")
+            if "items" in node:
+                _walk(node["items"], f"{path}.items")
+            for idx, branch in enumerate(node.get("anyOf") or []):
+                _walk(branch, f"{path}.anyOf[{idx}]")
+            for def_name, def_node in (node.get("$defs") or {}).items():
+                _walk(def_node, f"{path}.$defs.{def_name}")
+
+        _walk(schema, "#")
+
+    _assert_openai_strict_schema(_BUILDER_OUTPUT_SCHEMA)
+    _assert_openai_strict_schema(STRICT_REVIEW_OUTPUT_JSON_SCHEMA)
+
+    js_validate(
+        {
+            "status": "ready",
+            "summary": "Implemented slice cleanly.",
+            "blocker_question": None,
+            "recommendation": None,
+        },
+        _BUILDER_OUTPUT_SCHEMA,
+    )
+
+    tree_sha = "b" * 40
+    strict_review_payload = {
+        "verdict": "PASS",
+        "tree": tree_sha,
+        "evidence": "Verified diff and deterministic gate receipt.",
+        "findings": [
+            {
+                "severity": "P2",
+                "file": "src/app.py",
+                "line": 10,
+                "title": "Minor naming note",
+                "detail": "",
+                "suggested_fix": None,
+            }
+        ],
+    }
+    js_validate(strict_review_payload, STRICT_REVIEW_OUTPUT_JSON_SCHEMA)
+    parsed = validate_review_verdict_dict(strict_review_payload, expected_tree=tree_sha)
+    assert parsed.verdict == "PASS"
+    assert parsed.tree == tree_sha
+
+    # Revision-pinned generic pytest marker detection (pytest.ini vs plain repo).
+    marker_repo = _init_repo_with_origin(
+        tmp_path,
+        "marker-repo",
+        delivery_toml_name="delivery.toml",
+        delivery_pin_line="Preset: stackos.sdlc.delivery v0.7.35 (required)",
+        reviewer_toml_name="delivery-reviewer.toml",
+        reviewer_pin_line="Preset: stackos.sdlc.delivery-reviewer v0.6.36 (required)",
+    )
+    plain_rev = resolve_source_revision(marker_repo, "main")
+    assert plain_rev is not None
+    assert _derive_default_gate_command(marker_repo, plain_rev) is None
+
+    (marker_repo / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
+    _git(marker_repo, "add", "pytest.ini")
+    _git(marker_repo, "commit", "-m", "add pytest.ini")
+    _git(marker_repo, "push", "origin", "main")
+    marker_rev = resolve_source_revision(marker_repo, "main")
+    assert _derive_default_gate_command(marker_repo, marker_rev) == ("pytest", "-q")

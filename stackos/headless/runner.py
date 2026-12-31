@@ -74,12 +74,12 @@ _ISSUE_ID_RE = re.compile(r"^[A-Z][A-Z0-9]*-[1-9][0-9]*$")
 _BUILDER_OUTPUT_SCHEMA: dict[str, Any] = {
     "type": "object",
     "additionalProperties": False,
-    "required": ["status", "summary"],
+    "required": ["status", "summary", "blocker_question", "recommendation"],
     "properties": {
         "status": {"type": "string", "enum": ["ready", "blocked"]},
-        "summary": {"type": "string", "minLength": 1},
-        "blocker_question": {"type": "string"},
-        "recommendation": {"type": "string"},
+        "summary": {"type": "string"},
+        "blocker_question": {"type": ["string", "null"]},
+        "recommendation": {"type": ["string", "null"]},
     },
 }
 
@@ -551,6 +551,12 @@ def _default_host_builder_runner(
             "status": "blocked",
             "summary": err or f"Builder exited with {code}",
         }
+    raw_summary = res.result.get("summary")
+    if not isinstance(raw_summary, str) or not raw_summary.strip():
+        return {
+            "status": "blocked",
+            "summary": "Builder returned an empty summary",
+        }
     return res.result
 
 
@@ -562,7 +568,7 @@ def _default_host_reviewer_factory(
     *,
     execution_fence: HeadlessExecutionFence | None = None,
 ) -> list[tuple[str, Callable[[int], RawReviewerInvocation]]]:
-    from stackos.headless.review import REVIEW_VERDICT_JSON_SCHEMA
+    from stackos.headless.review import STRICT_REVIEW_OUTPUT_JSON_SCHEMA
     from stackos.host_mcp import run_agent
     from stackos.host_mcp.agent_execution import ManagedProcessControl
     from stackos.host_mcp.discovery import scrubbed_controller_secrets_scope
@@ -580,10 +586,7 @@ def _default_host_reviewer_factory(
             "with exact file and line evidence."
         )
     )
-    strict_schema = {
-        **REVIEW_VERDICT_JSON_SCHEMA,
-        "required": ["verdict", "tree", "evidence"],
-    }
+    strict_schema = STRICT_REVIEW_OUTPUT_JSON_SCHEMA
     issue_key = str(review_context.get("issue_id") or "HEADLESS").upper()
 
     specs: list[tuple[str, str, str | None]] = [
@@ -1145,13 +1148,17 @@ def deliver_issue(
                 execution_dispatched = True
                 builder_res = run_builder(contract, worktree, builder_prompt)
                 if builder_res.get("status") == "blocked":
-                    question = str(
-                        builder_res.get("blocker_question")
-                        or f"How should {issue_key} proceed past builder blocker?"
+                    raw_q = builder_res.get("blocker_question")
+                    raw_rec = builder_res.get("recommendation")
+                    question = (
+                        raw_q.strip()
+                        if isinstance(raw_q, str) and raw_q.strip()
+                        else f"How should {issue_key} proceed past builder blocker?"
                     )
-                    rec = str(
-                        builder_res.get("recommendation")
-                        or (
+                    rec = (
+                        raw_rec.strip()
+                        if isinstance(raw_rec, str) and raw_rec.strip()
+                        else (
                             "Clarify scope or grant the missing prerequisite, "
                             f"then remove `{policy.owner_label}`."
                         )
