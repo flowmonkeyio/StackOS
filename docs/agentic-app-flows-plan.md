@@ -14,6 +14,26 @@ tags: [ingress, oauth, linear, headless, escalation]
 
 # Generalized Agentic App Ingress & Multi-Agent Escalation Plan (Linear First)
 
+## Intent
+
+- **What this capability is:** A provider-agnostic **Agentic App Ingress & Orchestration** layer for StackOS that lets external work-management and collaboration apps (starting with **Linear** as adapter #1, and extensible to GitHub Issues, Jira, Slack, Asana, and future apps) treat StackOS agents as native, assignable participants.
+- **Problem being solved:** `stackos headless` currently relies on polling a static queue state/label (`watch`) or manual CLI invocation (`deliver`) under a single project credential, and immediately parks for a human whenever the builder hits ambiguity. Operators cannot assign, re-assign, `@mention`, or trigger specific agents directly from their app UI via webhooks, nor can blocked agents consult specialist roles before interrupting a human.
+- **Architectural boundary:** Keep orchestration 100% app-agnostic in StackOS core (agent identities, inbound event normalization, project/user routing, lease preemption, worktree preservation, per-ticket session continuity, and role escalation) while isolating vendor-specific OAuth, payloads, and webhook signatures inside provider plugins and connectors - reusing StackOS's existing encrypted auth store, FastAPI ingress router, worktree jail, and native CLI session machinery instead of building parallel infrastructure.
+
+## Target State
+
+- **First-class app agent identities:** Multiple StackOS agent identities (keyed by model like `claude`, `codex`, `gemini` or by role like `builder`, `architect`, `product`, `reviewer`) register as native app actors in the external app (e.g., Linear `actor=app` OAuth users), bootstrapped via a single CLI command with automatic token refresh.
+- **Webhook-driven assignment, re-assignment & status triggers:**
+  - Delegating/assigning a ticket or moving it out of the backlog into an actionable status fires a signed webhook, resolves the target repository via **External Project + optional User override** in `repos.yaml` (with Linear Teams suppressed for routing), and starts a fenced headless run.
+  - Re-assigning, unassigning, or stopping an agent in the app preempts the active repository lease and terminates running child process groups cleanly so the new assignee can start without lease conflicts.
+  - `@mentioning` or replying on the ticket routes follow-up instructions directly into that ticket's active or resumable run.
+- **Autonomous multi-agent escalation flow (reference lifecycle):**
+  1. **Build:** Assigning a backlog ticket to the `claude` builder agent triggers execution in an isolated ticket worktree and moves the ticket to `In Progress`.
+  2. **Specialist consultation (`architect` / `product`):** When blocked on design or product scope, the builder escalates and re-delegates the ticket to the `architect` or `product` agent (keeping human ticket ownership intact), receives structured guidance, and resumes building - bounded by a per-ticket hop cap (`max_escalations`, default `3`) to prevent agent ping-pong loops.
+  3. **Independent verification (`reviewer`):** Once the candidate passes the repository's proof gate, StackOS hands off to an independent `reviewer` agent in a separate read-only session. Review findings loop back to the builder; a passing review pushes the branch, opens/updates the Draft PR, links the PR URL back to the app session, and moves the ticket to `In Review`.
+  4. **Human escalation (last resort & merge gate):** StackOS escalates to the human owner only when specialist agents cannot resolve a blocker, the escalation hop cap is reached, a target repo mapping is missing, or the verified PR is ready for human merge.
+- **Per-ticket session scope:** Native CLI sessions (`thread_id`) are scoped **per ticket and per role** (never shared across tickets). When execution returns to a role that already worked on the ticket (such as `claude` resuming after `architect` guidance or a human comment), StackOS resumes that ticket-role's CLI thread; across role switches, StackOS passes a structured Handoff Packet (ticket spec, current diff, blocker question, and escalation history).
+
 ## 0. Worktree Bootstrap & Hard Guardrails
 
 ### Base Branch & Worktree Creation
@@ -27,7 +47,7 @@ cd /private/tmp/stackos-agentic-app-flows
 ### Mandatory Engineering & Hygiene Rules
 1. **Public-Repo Hygiene (Hard Gate):** `flowmonkeyio/StackOS` is public. Every committed code file, doc, fixture, and test must contain **zero** private consumer project names, Linear team keys, GitHub handles, or local usernames. Use generic fixtures (`acme-web`, `acme-api`, `ENG-101`, `alice@example.com`).
 2. **Core stays provider-agnostic:** Core ingress, target resolution, lease preemption, session continuity, and role-escalation state machines must speak provider-neutral contracts (`AppAgentIdentity`, `NormalizedAgentEvent`, `AgentFlowPolicy`). Linear-specific OAuth params, webhook verification, and GraphQL mutations live strictly in the Linear adapter/connector and plugin manifest.
-3. **Reuse existing StackOS subsystems — do not reinvent:**
+3. **Reuse existing StackOS subsystems - do not reinvent:**
    - **Auth & Token Storage:** Reuse `Credential`, AES-GCM `IntegrationCredential`, `OAuthState`, `CredentialAccount`, `CredentialRefreshEvent`, and `AuthRepository` (`stackos/db/model_auth.py`, `stackos/auth_providers/repository/oauth.py`, `stackos/api/auth_providers.py`). Do **not** create a separate plaintext or git-ignored JSON token store.
    - **Daemon HTTP & Middleware:** Mount persistent webhook routes on the existing FastAPI daemon (`stackos/server.py`, `stackos/api/__init__.py`) following `stackos/api/slack_ingress.py` and `stackos/api/hubspot_ingress.py`. Reserve the ephemeral high-port HTTP server strictly for the one-shot CLI OAuth/tunnel bootstrap command when the daemon is not serving the public tunnel directly.
    - **Pinned `stackos-connectors==0.2.10` Boundary:** Do **not** bump or fork `stackos-connectors`. Notice two verified facts in `0.2.10`:
@@ -53,7 +73,7 @@ cd /private/tmp/stackos-agentic-app-flows
 | **Adjust** | `stackos/cli/app.py` | Register `stackos agent-ingress` CLI command group |
 | **Add** | `stackos/api/agent_ingress.py` | FastAPI `POST /api/v1/ingress/agents/{provider}/{agent_key}` webhook receiver (raw-body HMAC, replay window, dedupe, self-echo filter, `<5s` `200 OK` ACK, `<10s` async `thought` dispatch) |
 | **Add** | `stackos/headless/ingress.py` | Provider-neutral `NormalizedAgentEvent`, `AppAgentIdentity` resolver, Project+User target resolver, and Linear webhook/hydration adapter |
-| **Add** | `stackos/cli/agent_ingress_commands.py` | `stackos agent-ingress auth <provider> <agent_key> [--port] [--ngrok] [--ngrok-domain]` ephemeral high-port (`49152–65535`) OAuth bootstrap + managed `ngrok` discovery |
+| **Add** | `stackos/cli/agent_ingress_commands.py` | `stackos agent-ingress auth <provider> <agent_key> [--port] [--ngrok] [--ngrok-domain]` ephemeral high-port (`49152-65535`) OAuth bootstrap + managed `ngrok` discovery |
 | **Add** | `tests/test_agent_app_ingress.py` | Fast offline deterministic unit & integration test suite covering all protocol, routing, security, and adversarial edge cases |
 
 ## 2. Generalized Contracts (Provider-Neutral Core)
@@ -129,7 +149,7 @@ repos:
 1. **CLI Command:**
    `stackos agent-ingress auth <provider> <agent_key> --role <role> [--host-key ...] [--model ...] [--port 0] [--ngrok] [--ngrok-domain <domain>] [--attach-project <id>]`
    - Reads `client_id`, `client_secret`, and `webhook_secret` from env var names passed via `--client-id-env`, `--client-secret-env`, `--webhook-secret-env` (never CLI literals in process args).
-   - Binds a local stdlib/uvicorn listener to a free random port in `49152–65535` (or explicit `--port`).
+   - Binds a local stdlib/uvicorn listener to a free random port in `49152-65535` (or explicit `--port`).
    - When `--ngrok` is set, spawns `ngrok http <port> [--domain <domain>]` in a managed process group, polls `http://127.0.0.1:4040/api/tunnels` (with `User-Agent` and 10s timeout) to discover the active `https://` public URL, and registers `SIGINT`/`SIGTERM` cleanup to terminate the `ngrok` child group reliably.
    - If `--ngrok` is used without `--ngrok-domain`, prints a clear warning that ephemeral free `ngrok` URLs work for one-shot OAuth exchange, while persistent webhook delivery requires `--ngrok-domain` (or a stable HTTPS tunnel pointed at the StackOS daemon port `5180`).
 2. **Printed Setup Block & CSRF `state`:**
@@ -220,9 +240,9 @@ repos:
 
 ## 4. Offline Deterministic Test Plan (`tests/test_agent_app_ingress.py`)
 
-All tests must run 100% offline (`pytest -q tests/test_agent_app_ingress.py`) using `fastapi.testclient.TestClient` / `httpx.MockTransport` and local tmp Git repos — zero live network, Linear, or `ngrok` calls:
+All tests must run 100% offline (`pytest -q tests/test_agent_app_ingress.py`) using `fastapi.testclient.TestClient` / `httpx.MockTransport` and local tmp Git repos - zero live network, Linear, or `ngrok` calls:
 
-1. **Ephemeral High-Port & Managed `ngrok` Lifecycle:** Verifies random port binding in `49152–65535`, mocked `127.0.0.1:4040/api/tunnels` HTTPS URL discovery, printed Redirect/Webhook/Install URLs (`actor=app`, `app:assignable`, `app:mentionable`), and clean `ngrok` child termination on `SIGINT`/`SIGTERM`.
+1. **Ephemeral High-Port & Managed `ngrok` Lifecycle:** Verifies random port binding in `49152-65535`, mocked `127.0.0.1:4040/api/tunnels` HTTPS URL discovery, printed Redirect/Webhook/Install URLs (`actor=app`, `app:assignable`, `app:mentionable`), and clean `ngrok` child termination on `SIGINT`/`SIGTERM`.
 2. **Webhook Security & `HostHeaderMiddleware`:** Verifies raw-body `Linear-Signature` HMAC-SHA256 validation, `401` on tampered bytes/signature, `401` on `webhookTimestamp` drift `> 60s`, and confirms tunnel `Host: <sub.ngrok.app>` succeeds on `/api/v1/ingress/agents/linear/claude` (no `421`) while still blocking non-ingress daemon routes with `421`.
 3. **Fast `200 OK`, Deduplication & Self-Echo Suppression:** Verifies exact `{"ok": true}` `200` response, deduplication on `Linear-Delivery` and `(agentSession.id, action, agentActivity.id)`, and dropping of `Issue` webhooks authored by registered StackOS `app_actor_id`s.
 4. **OAuth `actor=app` Exchange, Shared Workspace `provider-object:*` Refs & Refresh Rotation:** Verifies mocked `code` exchange + `viewer` probe stores `organization.id` as `provider_account_id` and `viewer.id` as `app_actor_id`, proves a `provider-object:*` ref minted by `claude` resolves under `architect` and `reviewer`, and verifies `refresh_token` rotation on `401`/expiry.
@@ -243,11 +263,11 @@ All tests must run 100% offline (`pytest -q tests/test_agent_app_ingress.py`) us
 
 Execute in three clean, reviewable commits inside `/private/tmp/stackos-agentic-app-flows`:
 
-1. **Commit 1 — Auth, Linear Actions & `repos.yaml` Generalized Bindings:**
+1. **Commit 1 - Auth, Linear Actions & `repos.yaml` Generalized Bindings:**
    - Implement `actor=app` OAuth support, `delegate_ref` + Linear Agent Session/Activity actions (`stackos/actions/linear.py`, `plugins/linear/plugin.yaml`), and `repos.yaml` `bindings` (`plugins/engineering/scripts/bounded_slice.py`).
-2. **Commit 2 — Generalized Agent Webhook Ingress & CLI `ngrok` Bootstrap:**
+2. **Commit 2 - Generalized Agent Webhook Ingress & CLI `ngrok` Bootstrap:**
    - Implement `stackos/headless/ingress.py`, `stackos/api/agent_ingress.py`, `HostHeaderMiddleware` ingress prefix update (`stackos/server.py`), and `stackos/cli/agent_ingress_commands.py`.
-3. **Commit 3 — Headless Lease Preemption, Session/Worktree Continuity, Escalation Loop & Offline Tests:**
+3. **Commit 3 - Headless Lease Preemption, Session/Worktree Continuity, Escalation Loop & Offline Tests:**
    - Update `stackos/headless/{lease,jail,tracker,runner}.py`, `plugins/engineering/workflows/bounded-slice.yaml`, `docs/unattended-delivery.md` (canonical in-place update), and `tests/test_agent_app_ingress.py`.
 
 ### Required Proof Commands Before Signoff
