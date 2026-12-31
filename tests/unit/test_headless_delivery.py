@@ -2286,3 +2286,110 @@ def test_codex_strict_output_schemas_and_generic_gate_fallbacks(
     _git(marker_repo, "push", "origin", "main")
     marker_rev = resolve_source_revision(marker_repo, "main")
     assert _derive_default_gate_command(marker_repo, marker_rev) == ("pytest", "-q")
+
+
+def test_gitignored_artifacts_excluded_from_candidate_file_budget_while_enforcing_jail(
+    tmp_path: Path,
+) -> None:
+    from stackos.headless.jail import list_touched_worktree_files, snapshot_protected_control_state
+
+    repo = _init_repo_with_origin(
+        tmp_path,
+        "ignored-budget-repo",
+        delivery_toml_name="delivery.toml",
+        delivery_pin_line="Preset: stackos.sdlc.delivery v0.7.35 (required)",
+        reviewer_toml_name="delivery-reviewer.toml",
+        reviewer_pin_line="Preset: stackos.sdlc.delivery-reviewer v0.6.36 (required)",
+    )
+    (repo / ".gitignore").write_text(
+        ".local-reports/\n.local-index/\nignored-ctl/\n", encoding="utf-8"
+    )
+    _git(repo, "add", ".gitignore")
+    _git(repo, "commit", "-m", "ignore local reports and indexes")
+    _git(repo, "push", "origin", "main")
+    base_sha = _git(repo, "rev-parse", "HEAD")
+
+    wt = repo / ".worktrees" / "PROJ-850"
+    _git(repo, "worktree", "add", "-b", "stackos/PROJ-850", str(wt), base_sha)
+    baseline = snapshot_protected_control_state(wt)
+
+    # Create 40 gitignored local report/index files before any candidate git edits.
+    reports_dir = wt / ".local-reports" / "run-1"
+    reports_dir.mkdir(parents=True)
+    for idx in range(39):
+        (reports_dir / f"receipt-{idx}.json").write_text('{"ok": true}\n', encoding="utf-8")
+    index_dir = wt / ".local-index"
+    index_dir.mkdir()
+    (index_dir / "symbols.db").write_text("index\n", encoding="utf-8")
+
+    # Gitignored files alone do not satisfy `require_non_empty=True` candidate changes.
+    only_ignored = check_write_scope(
+        wt,
+        base_sha,
+        max_files=5,
+        require_non_empty=True,
+        baseline_control_snapshot=baseline,
+    )
+    assert only_ignored.ok is False
+    assert only_ignored.touched_files == ()
+    assert only_ignored.reason == "No candidate changes found in worktree."
+
+    # Add 5 candidate git-tree files (1 modified tracked + 4 new non-ignored files).
+    (wt / "src" / "app.py").write_text("VALUE = 2\n", encoding="utf-8")
+    for idx in range(1, 5):
+        (wt / "src" / f"mod_{idx}.py").write_text(f"MOD = {idx}\n", encoding="utf-8")
+
+    expected_candidates = (
+        "src/app.py",
+        "src/mod_1.py",
+        "src/mod_2.py",
+        "src/mod_3.py",
+        "src/mod_4.py",
+    )
+    assert list_touched_worktree_files(wt, base_sha) == expected_candidates
+    assert len(list_touched_worktree_files(wt, base_sha, include_ignored=True)) == 45
+
+    gate_res = run_deterministic_gate(
+        wt,
+        repo / ".stackos" / "runs" / "PROJ-850",
+        [sys.executable, "-c", "print('proof-ok')"],
+        base_sha=base_sha,
+        max_files=5,
+        baseline_control_snapshot=baseline,
+    )
+    assert gate_res.ok is True
+    assert gate_res.write_scope.touched_files == expected_candidates
+    assert gate_res.write_scope.exceeded_max_files is False
+
+    # A 6th candidate git-tree file still enforces `max_files=5`.
+    extra_candidate = wt / "src" / "mod_5.py"
+    extra_candidate.write_text("MOD = 5\n", encoding="utf-8")
+    over_budget = check_write_scope(
+        wt,
+        base_sha,
+        max_files=5,
+        baseline_control_snapshot=baseline,
+    )
+    assert over_budget.ok is False
+    assert over_budget.exceeded_max_files is True
+    assert over_budget.reason == "Touched 6 files, exceeding max_files=5"
+    extra_candidate.unlink()
+
+    # Gitignored protected control files and escaping symlinks are still blocked even without globs.
+    ignored_ctl = wt / "ignored-ctl"
+    ignored_ctl.mkdir()
+    bad_repos_yaml = ignored_ctl / "repos.yaml"
+    bad_repos_yaml.write_text("repos: {}\n", encoding="utf-8")
+    protected_ignored = check_write_scope(wt, base_sha, max_files=5)
+    assert protected_ignored.ok is False
+    assert "ignored-ctl/repos.yaml" in protected_ignored.protected_violations
+    bad_repos_yaml.unlink()
+
+    outside = tmp_path / "outside-target"
+    outside.mkdir()
+    bad_symlink = ignored_ctl / "escape-link"
+    bad_symlink.symlink_to(outside)
+    symlink_ignored = check_write_scope(wt, base_sha, max_files=5)
+    assert symlink_ignored.ok is False
+    assert "ignored-ctl/escape-link" in symlink_ignored.unauthorized_files
+    bad_symlink.unlink()

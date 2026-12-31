@@ -377,16 +377,39 @@ def diff_protected_control_snapshots(
     return tuple(changed)
 
 
-def list_touched_worktree_files(worktree_path: Path, base_ref: str) -> tuple[str, ...]:
-    """List modified, staged, deleted, and untracked (including ignored) files vs `base_ref`."""
+def _list_gitignored_worktree_files(worktree_path: Path) -> tuple[str, ...]:
+    """List untracked gitignored files (excluding benign runtime/package caches)."""
+    bs = _load_bounded_slice_module()
+    proc = subprocess.run(
+        ["git", "ls-files", "--others", "-i", "--exclude-standard", "-z"],
+        cwd=worktree_path,
+        env=bs.command_env(),
+        capture_output=True,
+        timeout=30,
+        check=True,
+    )
+    ignored: set[str] = set()
+    for entry in proc.stdout.decode("utf-8", errors="replace").split("\0"):
+        if not entry:
+            continue
+        norm = PurePosixPath(entry).as_posix()
+        if _is_benign_ignored_cache_path(norm):
+            continue
+        ignored.add(norm)
+    return tuple(sorted(ignored))
+
+
+def list_touched_worktree_files(
+    worktree_path: Path, base_ref: str, *, include_ignored: bool = False
+) -> tuple[str, ...]:
+    """List modified, staged, deleted, and non-ignored untracked candidate files vs `base_ref`."""
     bs = _load_bounded_slice_module()
     env = bs.command_env()
     touched: set[str] = set()
-    for args, is_ignored_scan in (
-        (["git", "diff", "--name-only", "--no-renames", "-z", base_ref], False),
-        (["git", "diff", "--cached", "--name-only", "--no-renames", "-z", base_ref], False),
-        (["git", "ls-files", "--others", "--exclude-standard", "-z"], False),
-        (["git", "ls-files", "--others", "-i", "--exclude-standard", "-z"], True),
+    for args in (
+        ["git", "diff", "--name-only", "--no-renames", "-z", base_ref],
+        ["git", "diff", "--cached", "--name-only", "--no-renames", "-z", base_ref],
+        ["git", "ls-files", "--others", "--exclude-standard", "-z"],
     ):
         proc = subprocess.run(
             args,
@@ -399,10 +422,9 @@ def list_touched_worktree_files(worktree_path: Path, base_ref: str) -> tuple[str
         for entry in proc.stdout.decode("utf-8", errors="replace").split("\0"):
             if not entry:
                 continue
-            norm = PurePosixPath(entry).as_posix()
-            if is_ignored_scan and _is_benign_ignored_cache_path(norm):
-                continue
-            touched.add(norm)
+            touched.add(PurePosixPath(entry).as_posix())
+    if include_ignored:
+        touched.update(_list_gitignored_worktree_files(worktree_path))
     return tuple(sorted(touched))
 
 
@@ -417,31 +439,24 @@ def check_write_scope(
     baseline_control_snapshot: dict[str, str] | None = None,
     declared_paths: tuple[str, ...] = (),
 ) -> WriteScopeCheckResult:
-    """Enforce write-scope globs, unconditional control-file jail, and file budget."""
+    """Enforce write-scope globs, unconditional control-file jail, and candidate file budget."""
     wt_root = worktree_path.resolve(strict=True)
-    touched_list = list(list_touched_worktree_files(wt_root, base_ref))
+    candidate_files = list_touched_worktree_files(wt_root, base_ref)
+    ignored_files = _list_gitignored_worktree_files(wt_root)
 
     snapshot_drift: tuple[str, ...] = ()
+    non_git_drift: list[str] = []
     if baseline_control_snapshot is not None:
         current_snapshot = snapshot_protected_control_state(wt_root, declared_paths)
         snapshot_drift = diff_protected_control_snapshots(
             baseline_control_snapshot, current_snapshot
         )
         for drift_key in snapshot_drift:
-            if not drift_key.startswith((".git-admin/", ".git-common/")) and (
-                drift_key not in touched_list
-            ):
-                touched_list.append(drift_key)
+            if not drift_key.startswith((".git-admin/", ".git-common/")):
+                non_git_drift.append(drift_key)
 
-    touched = tuple(sorted(set(touched_list)))
-
-    if require_non_empty and not touched and not snapshot_drift:
-        return WriteScopeCheckResult(
-            ok=False,
-            touched_files=touched,
-            max_files=max_files,
-            reason="No candidate changes found in worktree.",
-        )
+    touched = tuple(sorted(set(candidate_files)))
+    inspected = tuple(sorted(set(candidate_files) | set(ignored_files) | set(non_git_drift)))
 
     protected_violations: list[str] = []
     unauthorized: list[str] = []
@@ -450,7 +465,7 @@ def check_write_scope(
         if drift_key.startswith((".git-admin/", ".git-common/")):
             protected_violations.append(drift_key)
 
-    for rel in touched:
+    for rel in inspected:
         if _has_escaping_symlink_component(wt_root, rel):
             unauthorized.append(rel)
             continue
@@ -471,6 +486,15 @@ def check_write_scope(
 
     dedup_protected = tuple(dict.fromkeys(protected_violations))
     dedup_unauthorized = tuple(dict.fromkeys(unauthorized))
+
+    if require_non_empty and not touched and not dedup_protected and not dedup_unauthorized:
+        return WriteScopeCheckResult(
+            ok=False,
+            touched_files=touched,
+            max_files=max_files,
+            reason="No candidate changes found in worktree.",
+        )
+
     exceeded_budget = max_files is not None and len(touched) > max_files
     reasons: list[str] = []
     if dedup_protected:
