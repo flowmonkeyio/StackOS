@@ -1234,38 +1234,80 @@ needed.
 
 ### Headless delivery CLI
 
-Use `stackos headless` for zero-popup Linear-driven bounded-slice execution
-backed by the canonical `repos.yaml` registry (`~/.config/stackos/repos.yaml`
-or `STACKOS_REPOS_FILE`), SQLite project bindings, PID + `15s` heartbeat slice
-leases (`slice_leases.json`), write-scope jail enforcement, and the Carbon
-High / Triad structured-review arbiter:
+`stackos headless` delivers one tracker issue at a time in an isolated worktree.
+It reads the repository list from the canonical `repos.yaml`
+(`~/.config/stackos/repos.yaml` or `STACKOS_REPOS_FILE`) and reuses the project,
+account and workflow settings that StackOS already holds:
 
 ```bash
-stackos headless preflight --project mybrickstack
-stackos headless deliver MYB-325 --reviewer-mode single
-stackos headless watch --interval 60 --project mybrickstack
+stackos headless preflight --project acme-web
+stackos headless deliver PROJ-101 --reviewer-mode single
+stackos headless watch --interval 60 --project acme-web
 ```
 
-- `stackos headless preflight [--project <id|slug>] [--offline] [--json]`
-  validates canonical `repos.yaml` binding, repo-pinned preset versions and
-  SHA-256 digests (`PRESET_OK`, `REPO_PIN_BEHIND_LATEST`,
+**Tracker.** Every tracker read and write is an `action.run` call to the local
+daemon. The provider and action refs come from the project's effective
+`engineering.bounded-slice` template. The account is the one attached to the
+project. The CLI reads no tracker key from the environment. Setup:
+
+1. Start the daemon and bind the repository folder to a StackOS project.
+2. Connect a Linear account and attach exactly one to the project.
+3. Set project values through `workflowExtension.upsert` for
+   `engineering.bounded-slice`, in `input_defaults_json`:
+
+| Input | Default | Use |
+|---|---|---|
+| `working_state`, `review_state` | `In Progress`, `In Review` | States set during delivery |
+| `owner_label` | `needs-owner` | Label that holds an issue for its owner |
+| `queue_label`, `queue_state` | `stackos`, `Todo` | Issues that `watch` may claim |
+| `owner_principal_refs` | `[]` | `user_ref` values that may answer for the owner |
+
+Read `user_ref` values with `linear.users.list` in the same project. They are
+valid only for that project and account.
+
+Only Linear issues are supported. Any other provider stops with
+`UNSUPPORTED_TRACKER_PROVIDER`. Use `tracker.startDelivery` for StackOS tasks.
+When the selected projects use different accounts, `deliver` stops with
+`PROJECT_REQUIRED` until you pass `--project`.
+
+**Owner replies.** A parked issue resumes after the owner label is removed and
+the assignee, or a user in `owner_principal_refs`, adds a comment. Comments from
+the connected account never count, so connect an account other than the owner's.
+Each reply is used once. An issue with 50 or more labels counts as held, because
+Linear reads through StackOS return at most 50.
+
+**Publishing.** Every push URL of `origin` must be on `github.com`, and the
+GitHub CLI `gh` must be signed in. Other hosts, including SSH host aliases and
+GitHub Enterprise, stop with `UNSUPPORTED_VCS_PROVIDER` before a worktree is
+created. There is no local-only delivery setting.
+
+- `stackos headless preflight [--project <id|slug|repo>] [--offline] [--json]`
+  reports two parts. `local_runtime` covers the slice lease store, checkouts,
+  tracker, publisher and agent hosts. `delivery_base` has one `READY` or
+  `ACTION_REQUIRED` entry for each selected repository, with its source revision
+  and preset pins (`PRESET_OK`, `REPO_PIN_BEHIND_LATEST`,
   `PRESET_ACTIVATION_PENDING`, `PRESET_VERSION_DEPRECATED`,
-  `PRESET_VERSION_MISSING`, `PRESET_DIGEST_MISMATCH`), clean git base,
-  fail-closed slice lease health (reaping stale/dead PIDs to `interrupted`
-  once child process groups retire while preserving worktree receipts),
-  `LINEAR_API_KEY`, and `gh auth status`.
-- `stackos headless deliver <ISSUE_ID> [--project <id|slug>] [--reviewer-mode single|triad] [--max-files N] [--gate-cmd "..."] [--allow-glob "..."] [--dry-run] [--json]`
-  acquires and heartbeats the single-active-slice lease before creating or
-  resuming `.worktrees/<ISSUE_ID>`, injects a pre-computed Hoplon context pack,
-  enforces the deterministic proof gate and write-scope diff jail
-  (unconditionally denying `.codex/agents/*`, gitignored leaks, or protected
-  control-file drift), runs the structured-output fallback + arbiter review
-  gate, verifies the approved Git tree SHA on commit, and opens/updates a
-  `--draft` pull request or posts a `needs-owner` Decision Card to Linear.
-- `stackos headless watch [--interval 60] [--project <id|slug>] [--queue-label stackos] [--queue-state Todo] [--owner-label needs-owner] [--reviewer-mode single|triad] [--once] [--json]`
-  polls Linear via `LINEAR_API_KEY` for ready queue issues without
-  `needs-owner` and resumes parked worktrees once an authorized owner replies
-  (recording a durable consumption cursor) and clears `needs-owner`.
+  `PRESET_VERSION_MISSING`, `PRESET_DIGEST_MISMATCH`). `ok` is true, and the exit
+  code is 0, only when `local_runtime` and every selected repository are ready.
+  Use `--project` to leave out a repository that needs action. `--offline` makes
+  no daemon, tracker, GitHub or agent call and reports those parts as
+  `skipped_offline`. With no `repos.yaml`, `--offline` checks only this machine
+  and exits 0. Without `--offline`, a missing `repos.yaml` is an error.
+- `stackos headless deliver <ISSUE_ID> [--project <id|slug|repo>] [--reviewer-mode single|triad] [--max-files N] [--gate-cmd "..."] [--allow-glob "..."] [--dry-run] [--json]`
+  takes the single slice lease, creates or resumes `.worktrees/<ISSUE_ID>`, runs
+  the builder, the proof gate, the write-scope check and the review, then opens
+  a draft pull request or adds the owner label and a Decision Card. A repository
+  without a detected proof command needs `gateCommand` in `repos.yaml`. Role
+  files that the project declares are protected in addition to the built-in
+  control files.
+- `stackos headless watch [--interval 60] [--project <id|slug|repo>] [--queue-label L] [--queue-state S] [--owner-label L] [--reviewer-mode single|triad] [--once] [--json]`
+  resumes answered issues, then claims queued ones. A label or state option
+  overrides the policy of every selected project. Pass `''` to drop a queue
+  filter. Each tick lists `skipped_projects` and `parked_needs_attention`.
+
+If a tracker write ends in `TRACKER_WRITE_OUTCOME_UNKNOWN`, StackOS does not
+repeat it. Check the issue, then run `stackos headless deliver` again. An issue
+listed in `parked_needs_attention` also needs a manual `deliver` run.
 
 ## Presets, extensions and readiness
 
