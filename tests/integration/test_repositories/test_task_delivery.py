@@ -3505,6 +3505,10 @@ def test_review_replacement_replay_after_workflow_closeout(
     arguments, request, before, calls = stopped_review_fixture(
         session, project_id, tmp_path, monkeypatch, workflow=True
     )
+    from stackos.headless.runner import _review_replacement
+
+    replacement = _review_replacement({"key": "work", "completion_evidence_json": before})
+    assert {**replacement, "reason": request["reason"]} == request
     repo = TrackerRepository(session)
     repo.update_ticket(
         project_id=project_id,
@@ -4347,6 +4351,76 @@ def test_task_mcp_route_rejects_unsupported_role_before_queue(session, project_i
             review_agent={"name": "review", "instructions": "review", "host_key": "claude-desktop"},
         )
     assert scheduler.jobs == []
+
+
+def test_review_rehandoff_keeps_routes_for_completed_workflow_roles(
+    session, project_id, tmp_path, monkeypatch
+):
+    from stackos import task_delivery
+
+    plans = RunPlanRepository(session)
+    plan = plans.create(
+        project_id=project_id,
+        template_key="engineering.tracked-delivery",
+        run_plan_json={
+            "schema_version": "stackos.run-plan.v1",
+            "key": "retained-routes",
+            "title": "Retain workflow routes",
+            "steps": [
+                {
+                    "id": "scope-work",
+                    "title": "Prepare",
+                    "metadata_json": {"agent_assignment": "delivery_agent"},
+                },
+                {
+                    "id": "review-delivery",
+                    "title": "Inspect",
+                    "depends_on": ["scope-work"],
+                    "metadata_json": {"agent_assignment": "review_agent"},
+                },
+            ],
+        },
+    ).data
+    assert plan.template_snapshot_json["agent_requirements"]
+    started = plans.start(plan.id, project_id=project_id)
+    calls = []
+
+    def launch(*args, **kwargs):
+        phase = json.loads(args[3])["phase"]
+        calls.append((phase, kwargs.get("resume_thread_id")))
+        return AgentRunResult(
+            0, thread_id=phase, result=generic_result("blocked" if len(calls) == 2 else "success")
+        )
+
+    monkeypatch.setattr(task_delivery, "run_agent", launch)
+    scheduler = QueuedScheduler()
+    task = f"workflow-{plan.id}"
+    frozen = None
+    for step in ("scope-work", "review-delivery"):
+        plans.claim_step(run_plan_id=plan.id, run_id=started.run_id, step_id=step)
+        submit(
+            session,
+            project_id,
+            tmp_path,
+            scheduler,
+            task_key=task,
+            run_plan_id=plan.id,
+            step_id=step,
+            host_key="claude-code",
+        )
+        scheduler.run()
+        session.expire_all()
+        current = TrackerRepository(session).get(project_id=project_id, task_key=task)
+        state = current.tasks[0].metadata_json["delivery"]
+        routes = state["mcp_route_identities"]
+        if frozen is None:
+            assert state["status"] == "stopped"
+            assert set(routes) == {"delivery_agent", "review_agent"}
+            frozen = routes
+        else:
+            assert state["status"] == "complete"
+            assert routes == frozen and routes.keys() <= state["agents"].keys()
+    assert calls == [("delivery", None), ("review", None), ("review", "review")]
 
 
 def test_claude_task_mcp_route_frozen_through_registered_rehandoff(

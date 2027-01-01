@@ -17,7 +17,6 @@ from stackos.headless.jail import (
     JailViolation,
     WriteBudget,
     declared_role_paths,
-    exported,
     is_protected,
 )
 from stackos.headless.jail import git as run_git
@@ -43,6 +42,14 @@ def jail(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Jail:
     return jail
 
 
+def _candidate(jail: Jail, tree: str, message: str) -> str:
+    """Stand in for a source commit supplied by tracked delivery."""
+    commit = run_git(jail.worktree, "commit-tree", tree, "-p", jail.base_sha, "-m", message).strip()
+    run_git(jail.worktree, "reset", "-q", commit)
+    jail.verify_publishable(commit)
+    return commit
+
+
 def _put(name: str, text: str = "x\n") -> Callable[[Path], None]:
     def change(folder: Path) -> None:
         (folder / name).parent.mkdir(parents=True, exist_ok=True)
@@ -55,29 +62,12 @@ def _link(name: str, target: str) -> Callable[[Path], None]:
     return lambda folder: (folder / name).symlink_to(target)
 
 
-def test_review_patch_uses_only_committed_trees_without_diff_drivers(jail: Jail) -> None:
-    _put("app.txt", "one\ntwo\n")(jail.worktree)
-    _put("src/new.txt", "committed text\n")(jail.worktree)
-    tree, _ = jail.check_write_scope()
-    commit = jail.commit(tree, "Change")
-    _put("app.txt", "uncommitted text\n")(jail.worktree)
-    _put("private.txt", "private input\n")(jail.worktree)
-    _put(".gitattributes", "*.txt diff=custom\n")(jail.worktree)
-    git(jail.root, "config", "diff.external", "false")
-    git(jail.root, "config", "diff.custom.textconv", "false")
-    patch = jail.review_diff(commit, 4000)
-    assert " one\n+two\n" in patch and "+committed text" in patch
-    assert "uncommitted" not in patch and "private" not in patch
-    assert not jail.review_diff(commit, len(patch.encode()) - 1)
-    assert jail.review_diff(commit, len(patch.encode())) == patch
-
-
 def test_an_ordinary_change_becomes_one_verified_commit(jail: Jail) -> None:
     _put("src/new.txt")(jail.worktree)
     git(jail.worktree, "rm", "-q", "app.txt")
     tree, files = jail.check_write_scope()
     assert files == ("app.txt", "src/new.txt")
-    commit = jail.commit(tree, "Change")
+    commit = _candidate(jail, tree, "Change")
     assert git(jail.root, "rev-parse", "stackos/ZED-1", "stackos/ZED-1^") == (
         f"{commit}\n{jail.base_sha}"
     )
@@ -168,7 +158,7 @@ def test_control_files_outside_the_diff_are_compared(
     jail: Jail, change: Callable[[Jail], object]
 ) -> None:
     _put("src/new.txt")(jail.worktree)
-    commit = jail.commit(jail.check_write_scope()[0], "Change")
+    commit = _candidate(jail, jail.check_write_scope()[0], "Change")
     jail.verify_protected()
     change(jail)
     with pytest.raises((JailViolation, GitError)):
@@ -200,13 +190,6 @@ def test_a_fetch_may_name_the_default_branch_but_nobody_may_change_it(jail: Jail
         jail.verify_protected()
 
 
-def test_only_named_folders_are_exported_from_the_base(jail: Jail) -> None:
-    with exported(jail.root, jail.base_sha, {"src"}) as folder:
-        assert [p.name for p in folder.rglob("*")] == ["src", "keep.txt"]
-    with exported(jail.root, jail.base_sha, set()) as folder:
-        assert list(folder.iterdir()) == []
-
-
 def test_inherited_git_variables_redirect_nothing(
     jail: Jail, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -230,7 +213,7 @@ def test_only_the_reviewed_branch_is_pushed(jail: Jail) -> None:
     git(jail.root, "tag", "-a", "v9", "-m", "Not yours", jail.base_sha)
     jail.create()
     _put("src/new.txt")(jail.worktree)
-    jail.publish("origin", jail.commit(jail.check_write_scope()[0], "Change"))
+    jail.publish("origin", _candidate(jail, jail.check_write_scope()[0], "Change"))
     refs = git(jail.root, "ls-remote", "origin")
     assert "stackos/ZED-1" in refs and "v9" not in refs
 
@@ -250,7 +233,7 @@ def test_checks_never_run_a_submodule_filter_or_show_tokens(
     git(jail.worktree / "vendored", "add", "-N", ".")
     ran.unlink(missing_ok=True)
     _put("src/new.txt")(jail.worktree)
-    jail.commit(jail.check_write_scope()[0], "Change")
+    _candidate(jail, jail.check_write_scope()[0], "Change")
     assert not ran.exists()
 
     monkeypatch.setenv("GH_TOKEN", "operator-only")
@@ -262,13 +245,13 @@ def test_a_sparse_checkout_can_be_committed(jail: Jail) -> None:
     git(jail.worktree, "sparse-checkout", "set", "src")
     jail.accept(jail.root / ".git/config")
     _put("src/new.txt")(jail.worktree)
-    commit = jail.commit(jail.check_write_scope()[0], "Change")
+    commit = _candidate(jail, jail.check_write_scope()[0], "Change")
     assert "app.txt" in git(jail.root, "ls-tree", "--name-only", commit)
 
 
 def test_nothing_is_published_after_the_reviewed_commit_changed(jail: Jail) -> None:
     _put("src/new.txt")(jail.worktree)
-    commit = jail.commit(jail.check_write_scope()[0], "Change")
+    commit = _candidate(jail, jail.check_write_scope()[0], "Change")
     _put("src/late.txt")(jail.worktree)
     with pytest.raises(JailViolation):
         jail.publish("origin", commit)
@@ -290,14 +273,126 @@ def test_nothing_is_published_after_the_reviewed_commit_changed(jail: Jail) -> N
     stacked = git(jail.worktree, "commit-tree", tree, "-p", below, "-m", "Change")
     git(jail.worktree, "reset", "-q", stacked)
     with pytest.raises(JailViolation, match="no longer matches"):
-        jail.publish("origin", stacked)
+        jail.publish("origin", commit)
     assert jail.published("origin") is None
+
+
+def _commit_all(jail: Jail) -> str:
+    git(jail.worktree, "add", "-A")
+    git(jail.worktree, "commit", "-qm", "Delivery step")
+    return git(jail.worktree, "rev-parse", "HEAD")
+
+
+def test_reviewed_linear_delivery_can_publish_multiple_commits(jail: Jail) -> None:
+    _put("src/new.txt")(jail.worktree)
+    first = _commit_all(jail)
+    _put("src/other.txt")(jail.worktree)
+    reviewed = _commit_all(jail)
+    with pytest.raises(JailViolation, match="no longer matches"):
+        jail.publish("origin", first)
+    jail.publish("origin", reviewed)
+    assert jail.published("origin") == reviewed
+
+
+@pytest.mark.parametrize("merge", [False, True])
+def test_no_foreign_or_merged_history_can_publish(jail: Jail, merge: bool) -> None:
+    _put("src/new.txt")(jail.worktree)
+    tree, _ = jail.check_write_scope()
+    foreign = git(jail.worktree, "commit-tree", tree, "-m", "Other root")
+    head = foreign
+    if merge:
+        head = git(
+            jail.worktree, "commit-tree", tree, "-p", jail.base_sha, "-p", foreign, "-m", "Merge"
+        )
+    git(jail.worktree, "reset", "-q", head)
+    with pytest.raises(JailViolation, match="linear history"):
+        jail.publish("origin", head)
+    assert jail.published("origin") is None
+
+
+@pytest.mark.parametrize(
+    ("name", "reason"),
+    [
+        ("shared.md", "Protected"),
+        (".gitattributes", "Protected"),
+        ("outside.txt", "allowedWriteGlobs"),
+        ("src/large.txt", "lines changed"),
+        ("src/escape", "link leaves"),
+    ],
+)
+def test_reverting_a_forbidden_intermediate_commit_does_not_allow_publication(
+    jail: Jail, name: str, reason: str
+) -> None:
+    jail.budget = WriteBudget(3, 40, ("src/**",))
+    if name == "src/escape":
+        # The nested link disappears before review. Reading it from final HEAD would
+        # incorrectly resolve the target inside the repository.
+        (jail.worktree / "src/up").symlink_to("..")
+        (jail.worktree / name).symlink_to("up/../outside")
+    else:
+        _put(name, "line\n" * 50)(jail.worktree)
+    _commit_all(jail)
+    git(jail.worktree, "restore", "--source", jail.base_sha, "--staged", "--worktree", ".")
+    _put("src/new.txt")(jail.worktree)
+    head = _commit_all(jail)
+    assert jail.check_write_scope()[1] == ("src/new.txt",)
+    with pytest.raises(JailViolation, match=reason):
+        jail.publish("origin", head)
+    assert jail.published("origin") is None
+
+
+def test_history_cannot_publish_a_force_added_ignored_asset(jail: Jail) -> None:
+    _put("info/exclude", "scratch/\n")(jail.root / ".git")
+    jail.create()
+    _put("scratch/input")(jail.worktree)
+    git(jail.worktree, "add", "-f", "scratch/input")
+    _commit_all(jail)
+    git(jail.worktree, "rm", "-q", "scratch/input")
+    _put("src/new.txt")(jail.worktree)
+    reviewed = _commit_all(jail)
+    with pytest.raises(JailViolation, match="Ignored files"):
+        jail.publish("origin", reviewed)
+    assert jail.published("origin") is None
+
+
+def test_file_budget_counts_the_union_across_commits(jail: Jail) -> None:
+    jail.budget = WriteBudget(1, 40)
+    _put("src/first")(jail.worktree)
+    _commit_all(jail)
+    (jail.worktree / "src/first").unlink()
+    _put("src/second")(jail.worktree)
+    reviewed = _commit_all(jail)
+    with pytest.raises(JailViolation, match="History exceeds"):
+        jail.publish("origin", reviewed)
+    assert jail.published("origin") is None
+
+
+def test_fetch_advancing_the_remote_base_keeps_the_control_fingerprint(jail: Jail) -> None:
+    _put("src/next")(jail.root)
+    git(jail.root, "add", "src/next")
+    git(jail.root, "commit", "-qm", "Upstream")
+    remote = git(jail.root, "remote", "get-url", "origin")
+    git(jail.root, "push", "-q", remote, "HEAD:trunk")
+    git(jail.root, "fetch", "--no-tags", "origin", "+refs/heads/trunk:refs/remotes/origin/trunk")
+    assert git(jail.root, "rev-parse", "origin/trunk") != jail.base_sha
+    assert jail.snapshot_protected_control_state() == jail.baseline
+    jail.verify_protected()
+
+
+def test_fingerprints_use_the_exact_case_of_each_declared_role(jail: Jail) -> None:
+    assert ROLE in jail.declared
+    assert ROLE in jail.baseline
+    assert f".worktrees/{jail.issue}/{ROLE}" in jail.baseline
+    (jail.worktree / ROLE).unlink()
+    _put(ROLE)(jail.worktree)
+    with pytest.raises(JailViolation, match="Protected"):
+        jail.verify_protected()
 
 
 def test_an_existing_remote_branch_is_never_moved(jail: Jail) -> None:
     git(jail.root, "push", "-q", "origin", "HEAD:refs/heads/stackos/ZED-1")
     _put("src/new.txt")(jail.worktree)
-    commit = jail.commit(jail.check_write_scope()[0], "Change")
+    commit = _candidate(jail, jail.check_write_scope()[0], "Change")
     with pytest.raises(GitError, match="rejected"):
         jail.publish("origin", commit)
 
@@ -306,7 +401,7 @@ def test_a_push_whose_answer_was_lost_counts_once_it_is_visible(
     jail: Jail, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _put("src/new.txt")(jail.worktree)
-    commit = jail.commit(jail.check_write_scope()[0], "Change")
+    commit = _candidate(jail, jail.check_write_scope()[0], "Change")
 
     def cut_off(cwd: Path, *args: str, **options: Any) -> str:
         answer = run_git(cwd, *args, **options)
@@ -321,7 +416,7 @@ def test_a_push_whose_answer_was_lost_counts_once_it_is_visible(
 
 def test_a_branch_in_use_elsewhere_is_one_unusable_issue(jail: Jail) -> None:
     _put("src/new.txt")(jail.worktree)
-    jail.commit(jail.check_write_scope()[0], "Change")
+    _candidate(jail, jail.check_write_scope()[0], "Change")
     git(jail.root, "worktree", "remove", "--force", str(jail.worktree))
     git(jail.root, "checkout", "-q", "stackos/ZED-1")
     for _ in range(2):
@@ -338,7 +433,7 @@ def test_an_earlier_attempt_is_kept_and_a_redirected_folder_is_refused(jail: Jai
     assert git(jail.root, "show", f"{kept}:src/new.txt") == "earlier"
 
     _put("src/new.txt", "second\n")(jail.worktree)
-    jail.commit(jail.check_write_scope()[0], "Second")
+    _candidate(jail, jail.check_write_scope()[0], "Second")
     shutil.rmtree(jail.worktree)
     jail.create()
     assert len(git(jail.root, "for-each-ref", "refs/stackos").splitlines()) == 2
@@ -376,6 +471,73 @@ def test_an_answered_attempt_continues_on_the_same_base_and_is_named_on_a_new_on
     assert moved.create() is not None, "an issue that was queued again starts afresh"
     assert not (jail.worktree / "src/new.txt").exists()
     assert moved.create() is None, "nothing was there to save"
+
+
+@pytest.mark.parametrize("advance", [True, False])
+def test_restart_keeps_ignored_files_and_archives_only_the_attempt(
+    jail: Jail, advance: bool
+) -> None:
+    _put("info/exclude", ".cache/\n*.local\n")(jail.root / ".git")
+    _put(".cache/env/bin/tool", "installed\n")(jail.worktree)
+    _put("src/stage.local", "receipt\n")(jail.worktree)
+    _put("src/new.txt", "saved\n")(jail.worktree)
+    _put("src/keep.txt", "candidate\n")(jail.worktree)
+    if advance:
+        _put("src/keep.txt", "upstream\n")(jail.root)
+        git(jail.root, "commit", "-qam", "Upstream")
+    target = git(jail.root, "rev-parse", "HEAD")
+    moved = Jail(jail.root, jail.issue, target, jail.budget, jail.declared)
+    saved = moved.create(resume=advance)
+    assert saved is not None
+    assert git(jail.root, "show", f"{saved}:src/new.txt") == "saved"
+    assert "installed" not in _saved_everywhere(jail) and "receipt" not in _saved_everywhere(jail)
+    assert not (moved.worktree / "src/new.txt").exists()
+    assert (moved.worktree / ".cache/env/bin/tool").read_text() == "installed\n"
+    assert (moved.worktree / "src/stage.local").read_text() == "receipt\n"
+    assert git(moved.worktree, "rev-parse", "HEAD") == target
+    assert git(moved.worktree, "status", "--porcelain") == ""
+    moved.verify_location()
+    moved.verify_protected()
+
+
+@pytest.mark.parametrize("keep", [True, False])
+def test_refresh_checks_changed_ignore_rules_before_exposing_local_data(
+    jail: Jail, keep: bool
+) -> None:
+    _put(".gitignore", ".cache/\n")(jail.root)
+    git(jail.root, "add", ".gitignore")
+    git(jail.root, "commit", "-qm", "Ignore generated files")
+    jail.base_sha = git(jail.root, "rev-parse", "HEAD")
+    jail.create()
+    _put(".cache/result", "local\n")(jail.worktree)
+    _put(".gitignore", ("*.tmp\n.cache/\n" if keep else "*.tmp\n"))(jail.root)
+    git(jail.root, "commit", "-qam", "Update ignored paths")
+    target = git(jail.root, "rev-parse", "HEAD")
+    moved = Jail(jail.root, jail.issue, target, jail.budget, jail.declared)
+    if keep:
+        moved.create(resume=True)
+        assert git(jail.worktree, "rev-parse", "HEAD") == target
+    else:
+        with pytest.raises(JailViolation, match="could expose"):
+            moved.create(resume=True)
+        assert git(jail.worktree, "rev-parse", "HEAD") == jail.base_sha
+    assert (jail.worktree / ".cache/result").read_text() == "local\n"
+    assert git(jail.worktree, "status", "--porcelain") == ""
+
+
+@pytest.mark.parametrize("incoming", ["local", "local/asset", "local/asset/file", "LOCAL/asset"])
+def test_base_cannot_replace_ignored_files_or_their_parents(jail: Jail, incoming: str) -> None:
+    _put("info/exclude", "local/\n")(jail.root / ".git")
+    _put("local/asset", "keep me\n")(jail.worktree)
+    _put(incoming, "replacement\n")(jail.root)
+    git(jail.root, "add", "-f", incoming)
+    git(jail.root, "commit", "-qm", "Track a conflicting path")
+    target = git(jail.root, "rev-parse", "HEAD")
+    moved = Jail(jail.root, jail.issue, target, jail.budget, jail.declared)
+    with pytest.raises(JailViolation, match="ignored worktree data"):
+        moved.create(resume=True)
+    assert (jail.worktree / "local/asset").read_text() == "keep me\n"
+    assert git(jail.worktree, "rev-parse", "HEAD") == jail.base_sha
 
 
 def test_an_attempt_from_a_withdrawn_base_is_not_continued(jail: Jail) -> None:
@@ -543,7 +705,7 @@ def test_commits_outside_the_branch_and_staged_files_survive_the_next_run(
     jail.create(resume)
     _put("src/new.txt", "the next attempt\n")(folder)
     (jail.root / ".git/worktrees/ZED-1/index.lock").unlink(missing_ok=True)
-    jail.commit(jail.check_write_scope()[0], "Next")
+    _candidate(jail, jail.check_write_scope()[0], "Next")
     kept = _saved_everywhere(jail)
     assert "+committed 1" in kept and "+staged" in kept
     assert ("+on disk" in kept) != resume, "a continued attempt still has its files"

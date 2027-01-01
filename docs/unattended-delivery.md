@@ -6,202 +6,122 @@ domain: engineering
 applies_to:
   - stackos/headless/
   - stackos/cli/headless_commands.py
-  - plugins/engineering/workflows/bounded-slice.yaml
+  - stackos/task_delivery.py
+  - plugins/engineering/workflows/tracked-delivery.yaml
   - plugins/engineering/scripts/bounded_slice.py
 tags: [delivery, headless, cli, tracker]
 ---
 
 # Unattended issue delivery
 
-`stackos headless` takes one tracked issue through build, proof, independent
-review and publication while nobody is watching. It ends with a pushed branch
-that a person merges, or with one question on the issue. Use it for a small
-issue that fits one reviewable change. Use
-[tracked delivery](./task-tracker.md#automated-task-delivery) for anything
-larger.
+`stackos headless` connects an external tracker to
+[tracked delivery](./task-tracker.md#automated-task-delivery). The running daemon
+owns the `TrackerTask`, the `RunPlan` and execution of
+[`engineering.tracked-delivery`](../plugins/engineering/workflows/tracked-delivery.yaml).
+The CLI reads the issue, prepares its Git worktree, and publishes verified work
+as a draft for human review. It never merges.
 
-## Set up a project
+## Before intake
 
-1. Connect the tracker to the project and approve the
-   [`engineering.bounded-slice`](../plugins/engineering/workflows/bounded-slice.yaml)
-   actions.
-2. Choose a `delivery_agent` and a `review_agent`, each with an app and a
-   model, in the project's [delivery settings](./task-tracker.md). StackOS
-   never picks one for you. Every other role whose key starts with
-   `review_agent` joins the review. The app must be Codex, Claude Code or
-   Antigravity, because StackOS can switch off MCP tools only in those.
-   A role kept in a repository file must name its StackOS preset at the start of
-   a line, for example `Preset: stackos.sdlc.delivery v0.7.35`. That version or a
-   newer one must be installed. A labelled SHA-256 that follows it in the
-   same paragraph must match the installed version or one that project setup
-   recorded. Each role
-   receives the text of its preset, because it cannot load one during the run.
-3. List your tracker user ref in `owner_principal_refs` in the project's
-   [workflow extension](./workflow-templates.md#built-in-and-project-templates).
-   Only those accounts can answer a question. The same extension holds the
-   states, labels, limits and draft pull request commands.
-4. List the repository in `~/.config/stackos/repos.yaml`. The
-   [contract](../plugins/engineering/scripts/bounded_slice.py) documents each
-   field. Only `path` is required.
+Start the daemon from the same installation as the CLI. Bind the project to its
+primary checkout. Configure the project’s delivery and review agents, models and
+StackOS MCP routes in [delivery settings](./task-tracker.md). Connect the tracker
+and authorize the actions used for intake, comments, labels and state transitions.
+The daemon resolves the project credential and refreshes expired OAuth access
+tokens. Agents do not need tracker or forge credentials.
 
-   ```yaml
-   repos:
-     example:
-       path: ~/code/example
-       gateCommand: [make, verify]
-       allowedWriteGlobs: ["src/**", "tests/**"]
-   ```
+Keep repository settings in `~/.config/stackos/repos.yaml`, owned by you and
+writable only by you. The file contains a `repos` mapping. Each key is a local
+selector. Its value is an absolute checkout path or a mapping with the fields
+below. See the [repository contract](../plugins/engineering/scripts/bounded_slice.py)
+for validation rules.
 
-   Without `gateCommand`, StackOS derives the proof command from files
-   committed on the base branch, such as a `verify` target in a `Makefile`.
-   A project that is not listed here runs in its primary folder, and only when
-   you name it. Two projects on one tracker each need their own `queue_label`. Otherwise
-   each would take the other's issues, and preflight refuses both.
+| Setting | Use |
+| --- | --- |
+| `path`, `projectId` | The primary Git checkout and an optional check on the bound project ID. |
+| `baseBranch` | The remote base. Defaults to the remote’s symbolic HEAD. |
+| `queueState`, `queueLabel` | Both must match for watch intake. Defaults are `Todo` and `stackos`. Give projects sharing a tracker distinct queues. |
+| `workingState`, `reviewState` | Default states are `In Progress` and `In Review`. |
+| `ownerLabel`, `ownerPrincipalRefs` | The attention label defaults to `needs-owner`. Only listed tracker principal references can answer Decision Cards. An empty list disables comment-based resume. |
+| `bootstrapCommand` | Optional argument list to hydrate ignored inputs before handoff and on a safe base refresh. Make it repeatable. |
+| `gateCommand` | Argument list for the final local gate. If omitted, a proof command must be discoverable in the committed base. |
+| `stageTimeoutMinutes` | Time limit for each bootstrap or gate command, default 60. |
+| `allowedWriteGlobs`, `maxFiles`, `maxDiffLines` | Relative path restrictions and publication limits. Default limits are 10 files and 600 changed lines. Protected paths always take precedence. |
+| `trackerActions` | Optional replacement for the [default tracker mappings](../plugins/engineering/scripts/tracker_actions.yaml). These are controller actions, separate from step grants. |
+| `draftPrCommands` | Commands by forge hostname. The GitHub default probes authentication and creates a draft with the GitHub CLI. Supply a draft creator for other forges. |
 
-5. Run the preflight and resolve everything marked `ACTION_REQUIRED`.
+Commands are argument lists run directly without a shell. A draft configuration
+has a required `create` list and an optional `probe` list. The creator receives
+substitutions for `{repo}`, `{branch}`, `{base}`, `{title}` and `{body_file}` and
+must print the draft URL. Keep secrets out of configuration and arguments.
 
-   ```bash
-   stackos headless preflight --project example
-   ```
-
-Preflight fetches the base branch first, so it checks what the remote has now.
-`--offline` contacts nothing and uses the last fetched base. Sign-ins, and
-models that only an app's live list can confirm, are then reported as
-`skipped_offline`. All local settings are still checked. In a partial clone, Git
-may still fetch a file that is missing locally.
-
-## Run it
+## Run and observe
 
 ```bash
-stackos headless deliver ABC-12 --project example --dry-run
-stackos headless deliver ABC-12 --project example
+stackos headless preflight
+stackos headless deliver <ISSUE> --project <SELECTOR> --dry-run
+stackos headless deliver <ISSUE> --project <SELECTOR>
+stackos headless watch --once
 stackos headless watch
 ```
 
-`deliver` handles the issue you name. `watch` handles the repositories listed in
-`repos.yaml`, and no others. It resumes issues whose owner has answered, then
-takes issues that carry both the queue state and the queue label. It works on
-one issue at a time. Each command prints JSON. `watch --once` fails when a
-project needs attention, also when nobody can answer a parked issue.
+Replace the bracketed values with the external issue key and the local
+repository selector. A project ID or slug also selects a bound repository.
 
-| Result | Meaning |
-| --- | --- |
-| `published` | The reviewed commit is on `stackos/<ISSUE>`, unmerged |
-| `parked` | Nothing was published. A Decision Card on the issue asks one question |
-| `skipped` | A person changed the issue before the builder started. Nothing was built |
-| `busy` | StackOS or another run already owns the repository |
-| `blocked` | An earlier run stopped or protected files changed during it. Inspect it, then queue the issue again, move it on or deliver it by key |
-| `failed` | The pass could not finish. `detail` or `parked_needs_attention` says why. The next pass tries again |
-| `ACTION_REQUIRED` | The setup is incomplete. The checks say what is missing |
+- Preflight checks project binding, delivery settings, workflow validation,
+  host capabilities, the fetched base, proof configuration, tracker access and
+  configured forge probe. Live Codex discovery checks both execution flags and
+  MCP listing. `--offline` still uses the local daemon and the last fetched base.
+  It skips remote fetch, tracker sign-in and forge probes.
+- A dry run checks intake and reads the issue without moving it or creating a
+  worktree. Explicit delivery follows one issue until publication or a hold.
+- Watch polls existing tasks and owner replies before taking queued issues.
+  `--once` performs one pass. A queued or running task stays with the daemon
+  when the CLI exits. Run watch again to collect its result.
+- The daemon handles admission, directory ownership, capacity, planning,
+  executable child tickets, result validation, independent review, retained
+  native sessions and repair limits. Inspect the reported workflow task in
+  StackOS. Pause or take control through the normal task controls.
 
-## What each run guarantees
+## Isolation and evidence
 
-- One [lease](../stackos/headless/lease.py) per repository. It is refused while
-  a daemon delivery or a project setup works there, and it is kept while any
-  process group the run recorded is alive.
-- The builder works in `.worktrees/<ISSUE>` within the file, line and path
-  limits. Git metadata, `.stackos`, `repos.yaml` and every configured role file
-  are [protected](../stackos/headless/jail.py).
-- StackOS replaces a `stackos/<ISSUE>` branch or a `.worktrees/<ISSUE>` folder
-  only if it created it. Otherwise it refuses the issue and changes nothing. It
-  saves the commits, the staged files and the other files first. Ignored files
-  and changes inside a submodule are not saved. A folder that holds another
-  repository is refused.
-- StackOS makes the commit, runs the proof command and gives reviewers that
-  exact commit in separate sessions. Each reviewer receives the complete Git
-  patch when it fits the prompt and can be sent unchanged. If the patch is
-  too large, contains binary data, would lose line endings or triggers secret
-  redaction, the reviewer must inspect the commit locally. If required evidence
-  is unavailable, the reviewer must block. A P0 or P1 finding always
-  [blocks](../stackos/headless/review.py).
-- One missing reviewer parks the issue. With three or more reviewers, two
-  thirds must answer and none may block.
-- Role files and proof commands are read from the base branch, never from the
-  files in your checkout.
+The adapter binds `.worktrees/<ISSUE>` on `stackos/<ISSUE>` to the same
+project. It runs bootstrap and the final gate there with `CI=true`, no interactive
+input and a time limit. Bootstrap may produce ignored assets. It must leave
+the tracked tree, index, HEAD and protected controls unchanged.
 
-Run records are stored under `.stackos/runs/<ISSUE>`. StackOS removes the
-credentials it can recognize from records and comments. It cannot recognize
-every secret a proof command might print, so comments never quote the output of
-a command or the error of an agent app. They name the folder with the records
-instead. What the builder and the reviewers write for you is posted.
+A clean worktree parked before its first accepted step can advance to a newer
+base. StackOS preserves ignored files and refuses collisions. It snapshots
+displaced work under `refs/stackos/` before resetting tracked content. A change
+that would invalidate retained work or accepted proof requires reconciliation.
 
-When a reviewer returns no usable verdict, StackOS retries once in a fresh
-session. The original `review_iter_1_review_agent.json` stays in place.
-The retry gets `review_iter_1_review_agent.attempt-2.json`. Both records identify
-the candidate, session, exit code and any native permission diagnostics.
+Agent turns retain the active workflow step’s StackOS MCP grants. Codex must
+resolve the StackOS bridge to the current worktree and daemon. Antigravity
+inspection verifies the linked Git directory and allows reads of the checkout
+and its shared Git metadata. Scoped launches inspect configured MCP servers
+and enabled plugins and deny unrelated servers. Bootstrap, proof and agent
+processes lose controller credentials and normal Git push and forge sign-in
+routes. These safeguards assume trusted local commands and agent apps.
+They do not contain arbitrary hostile processes.
 
-For unattended Codex runs, preflight checks local help for direct `sandbox`
-commands and the required `exec` option. Older bundles may support
-MCP alone. Set `STACKOS_CODEX_BIN` to restrict discovery to one executable.
-At launch StackOS selects a compatible CLI and verifies MCP and the sandbox.
-A failed policy check stops the launch without switching executables.
+## Holds and publication
 
-When the branch is pushed but the tracker cannot be updated, the result carries
-a `warning`. The next `watch` pass posts the delivery note and moves the issue.
-It does not build or push again. If that keeps failing, or someone changed the
-branch first, the issue stays under `parked_needs_attention` and the queue goes
-on. When a person has moved the issue in the meantime, StackOS posts the note
-and leaves the state alone. That also holds for an issue that is canceled after
-the builder has started: its branch is still pushed.
+A stop produces a Decision Card with a fixed explanation and a local workflow
+reference. Host output and CLI diagnostics stay in the daemon’s evidence and
+local `.stackos/runs/<ISSUE>/` receipts. Inspect them before answering.
+For a resumable hold, an owner can reply on the issue or return it to the
+configured queue. The cursor ignores earlier answers, unlisted authors and
+StackOS’s own comments. A reply authorizes continuation of the interrupted
+work, including independent review of the same committed candidate when
+eligible. The daemon verifies retained session and candidate identities.
+A failed publication gate can be retried without launching an agent.
+A manual takeover, changed protected files or an unverifiable candidate
+requires local reconciliation.
 
-## Answer a question
-
-Reply on the issue from an account listed in `owner_principal_refs`. Comments
-that start with `### StackOS` are never read as answers, so one account can post
-both. The next `watch` pass resumes the issue, and the builder sees the whole
-conversation between the owners and StackOS, and so do the reviewers. A reply is
-used up only when a builder has started with it. An issue whose text and
-conversation exceed 80,000 bytes is refused, because nothing is cut silently.
-
-The builder continues from its earlier change. If the base branch has moved or
-was rolled back since then, it starts again from the new base, and the earlier
-work is saved under `refs/stackos/<ISSUE>/`. An issue that you queue again
-without an answer starts from the base branch too. An answer counts with or
-without the queue label. The builder always goes first, even when only a reviewer
-was missing, because your answer may ask for a change.
-
-## Use another tracker or Git host
-
-Replace `action_contracts` in the project's workflow extension. Each entry
-names an action and a `tracker_map` that says where that provider keeps its
-fields. A Git host without an entry in `draft_pr_commands` gets a pushed branch
-and a delivery note. Name the host there without a port.
-
-## Limits
-
-- The daemon does not check this lease before it starts its own work. The
-  runner checks for daemon work before every build and before it pushes.
-- A process that leaves its process group cannot be tracked or stopped.
-- When an agent app cannot start, `watch` tries again on every pass. The issue
-  changes state and back each time. If the tracker is down at that moment, the
-  issue can stay in the working state. It is then listed under
-  `parked_needs_attention` until you queue it again or move it on. An app that is
-  signed out does start, so it parks the issue instead.
-- Protected files are compared when a stage ends or is stopped. After a crash or
-  a power cut nothing compares them, so inspect the repository before you queue
-  that issue again.
-- StackOS reads the issue again right before it claims it. A change that a person
-  makes in that same moment can still be overwritten.
-- A stopped or tampered run whose issue can no longer be read keeps the project
-  blocked, because nobody can confirm that a person has looked at it.
-- StackOS runs its own Git commands without repository hooks, including
-  `pre-push`. Put required checks in the proof command.
-- A builder may change the files that define the proof command, such as a
-  `Makefile`. The reviewer is asked to block a weakened check. Use
-  `allowedWriteGlobs` to rule such changes out.
-- Protected files in your own checkout are watched as well. Changing one, for
-  example by switching to a branch with another `.gitignore`, parks the issue.
-- Host apps that StackOS starts, here and in tracked delivery, do not receive
-  tracker, Git host or StackOS tokens from the environment.
-- Unattended agents also get no MCP tools. Codex and Claude Code start without
-  the servers. Antigravity still starts them, and a rule denies their tools.
-- For unattended agents and the proof command, `gh` and `glab` find no saved
-  sign-in, and Git refuses to push to a network address or to a remote of the
-  repository. Fetching fails as well when Git signs in through `gh`, or when the
-  remote has a separate push address that equals its fetch address.
-- Codex refuses to start unattended when its `shell_environment_policy` would
-  hide these limits from the commands that it runs.
-- These limits stop mistakes. They do not contain an agent that sets out to get
-  around them: it runs as you, so it can read files that you can read and change
-  its own environment. A login shell can also load a token again from your shell's
-  startup files. Hooks that you configured in the agent app still run.
+Publication requires both the completed task and completed plan. The adapter
+checks the exact committed HEAD, clean index and worktree, linear history,
+write limits and protected controls before and after the local gate. It
+creates the remote branch only if absent. For a configured forge, it waits
+for the draft URL before posting a Delivery Note and moving the issue to
+the review state. If creation is uncertain, check the forge before authorizing
+another attempt. A successful push is retained across tracker interruptions.

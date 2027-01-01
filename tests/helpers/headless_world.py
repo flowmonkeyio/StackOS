@@ -34,7 +34,7 @@ from stackos.db.models import (
     TaskTracker,
     WorkspaceBinding,
 )
-from stackos.headless.runner import WORKFLOW, Runner
+from stackos.headless.runner import Runner
 from stackos.host_mcp import service as hosts
 from stackos.host_mcp.result import AgentCapabilities, AgentRunResult
 from stackos.repositories.tracker.utils import DEFAULT_TRACKER_KEY
@@ -209,19 +209,15 @@ _WRITES = {"move", "escalate", "deescalate", "comment"}
 Turn = Callable[[Path, str], dict[str, Any] | AgentRunResult]
 
 
-def approve(project_dir: Path, _prompt: str) -> dict[str, Any]:
-    return {
-        "verdict": "PASS",
-        "candidate_commit": git(project_dir, "rev-parse", "HEAD"),
-        "summary": "Does what the issue asks.",
-        "findings": [],
-    }
+def result(status="success", summary="Checked"):
+    return {"status": status, "summary": summary, "outputs": "{}", "followups": []}
 
 
 def append_line(project_dir: Path, _prompt: str) -> dict[str, Any]:
     with (project_dir / "app.txt").open("a", encoding="utf-8") as stream:
         stream.write("two\n")
-    return {"status": "ready", "summary": "Appended the line.", "question": ""}
+    git(project_dir, "commit", "-qam", "Apply tracked change")
+    return result()
 
 
 class World:
@@ -260,13 +256,32 @@ class World:
             session.add(board)
             session.commit()
         self.assign()
-        self.extend()
+        self.patch.setattr(hosts, "task_mcp_route", lambda *a, **kw: {})
 
     def session(self) -> Session:
         return Session(self.api.app.state.engine)  # type: ignore[attr-defined]
 
     def list_repository(self, **fields: Any) -> None:
-        content = {"repos": {"sample": {"path": str(self.root), **fields}}}
+        contracts = [
+            {
+                "key": key,
+                "action": f"ticketry.board.{operation}",
+                "provider": "ticketry",
+                "risk_level": "write" if key in _WRITES else "read",
+                "config": {"tracker_map": mapping},
+            }
+            for key, (operation, mapping) in CONTRACTS.items()
+        ]
+        content = {
+            "repos": {
+                "sample": {
+                    "path": str(self.root),
+                    "ownerPrincipalRefs": [OWNER],
+                    "trackerActions": contracts,
+                    **fields,
+                }
+            }
+        }
         self.repos_file.write_text(yaml.safe_dump(content), encoding="utf-8")
         self.repos_file.chmod(0o600)
 
@@ -339,11 +354,12 @@ class World:
         """Own a real process group, then let the scripted turn act and answer."""
         self.prompts.append((host, prompt))
         self.launches.append({"host": host, "instructions": instructions, **options})
+        self.launches[-1]["schema"] = schema
         child = options["process_control"].spawn([sys.executable, "-c", ""])
         turn = (
             self.turns[host].pop(0)
             if self.turns[host]
-            else {"workbench": append_line, "auditor": approve}[host]
+            else lambda *_: result("blocked", "A local-only diagnostic")
         )
         answer = turn(project_dir, prompt)
         code = child.wait()
@@ -352,7 +368,7 @@ class World:
         return AgentRunResult(
             code,
             result=answer,
-            thread_id=f"{host}-{len(self.prompts)}",
+            thread_id=options.get("resume_thread_id") or f"{host}-{len(self.prompts)}",
             raw_text=json.dumps(answer),
         )
 
@@ -360,7 +376,7 @@ class World:
         agents = {
             "delivery_agent": {
                 "name": "builder",
-                "instructions": "Build it.\nSource preset: stackos.sdlc.delivery v0.7.34",
+                "instructions": "Build it.",
                 "host_key": "workbench",
                 "model": "wb-large-7",
             },
@@ -384,64 +400,6 @@ class World:
             tracker.config_json = {"delivery": delivery}
             session.add(tracker)
             session.commit()
-
-    def bind(self, *, when: datetime | None = None, **facts: Any) -> None:
-        """Bind a folder to the project, or to another one, at a chosen time."""
-        fields = {"project_id": self.project_id, "last_known_root": str(self.root), **facts}
-        fields.setdefault("repo_fingerprint", f"path:{len(str(facts))}")
-        with self.session() as session:
-            row = WorkspaceBinding(**fields)
-            if when:
-                row.updated_at = when
-            session.add(row)
-            session.commit()
-
-    def second(self, tmp_path: Path, slug: str = "other") -> Path:
-        """Add another configured project on the same tracker, in its own repository."""
-        (tmp_path / slug).mkdir()
-        root, remote = make_repository(tmp_path / slug)
-        with self.session() as session:
-            project = Project(slug=slug, name=slug, domain="", locale="en-US", is_active=True)
-            session.add(project)
-            session.flush()
-            assert project.id is not None
-            facts = {"repo_fingerprint": f"path:{slug}", "git_remote_url": str(remote)}
-            session.add(WorkspaceBinding(project_id=project.id, last_known_root=str(root), **facts))
-            session.add(TaskTracker(project_id=project.id, key=DEFAULT_TRACKER_KEY, name="Main"))
-            session.commit()
-            self.project_id, first = project.id, self.project_id
-        self.assign()
-        self.extend()
-        self.project_id = first
-        gate = [sys.executable, "proof.py"]
-        repos = {"sample": self.root, slug: root}
-        listed = {name: {"path": str(path), "gateCommand": gate} for name, path in repos.items()}
-        self.repos_file.write_text(yaml.safe_dump({"repos": listed}), encoding="utf-8")
-        return root
-
-    def extend(
-        self, *, action: str = "ticketry.board", enabled: bool = True, **inputs: Any
-    ) -> None:
-        contracts = [
-            {
-                "key": key,
-                "action": f"{action}.{operation}",
-                "provider": "ticketry",
-                "risk_level": "write" if key in _WRITES else "read",
-                "config": {"tracker_map": mapping},
-            }
-            for key, (operation, mapping) in CONTRACTS.items()
-        ]
-        self.call(
-            "workflowExtension.upsert",
-            {
-                "project_id": self.project_id,
-                "workflow_key": WORKFLOW,
-                "enabled": enabled,
-                "input_defaults_json": {"owner_principal_refs": [OWNER], **inputs},
-                "template_overrides_json": {"action_contracts": contracts},
-            },
-        )
 
     def call(self, name: str, arguments: dict[str, Any]) -> Any:
         """The daemon transport, without a socket."""

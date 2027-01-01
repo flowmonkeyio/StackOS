@@ -17,6 +17,8 @@ from stackos.host_mcp.adapters.codex_accounts import CodexAccounts
 from stackos.host_mcp.agent_execution import InvocationCancelled, ManagedProcessControl
 from stackos.host_mcp.bridge import (
     MCP_SERVER_NAME,
+    WORKSPACE_ROOT_ENV,
+    _bridge_context,
     command_from_output_row,
     command_line_mentions,
     command_matches,
@@ -26,8 +28,8 @@ from stackos.host_mcp.bridge import (
     token_preflight,
 )
 from stackos.host_mcp.discovery import (
+    CONTROLLER_SECRET_ENV_KEYS,
     iter_cli_bins,
-    resolve_cli_bins,
     subprocess_env_for_cli,
     unattended_env,
 )
@@ -133,9 +135,11 @@ def run_agent(
         return AgentRunResult(None, error="Project-agent instructions must not be empty.")
 
     sandbox = native_agent_sandbox(sandbox, native_settings or {})
-    codex_bin = _select_codex_bin(unattended=sandbox) if unattended else _select_codex_bin()
+    publication_root = process_control.publication_root if process_control else None
+    fenced = publication_root is not None or unattended
+    codex_bin = _select_codex_bin(unattended=sandbox) if fenced else _select_codex_bin()
     if codex_bin is None:
-        if unattended:
+        if fenced:
             required = "--approve-for-me" if sandbox == "workspace-write" else "--sandbox"
             return AgentRunResult(
                 None,
@@ -157,6 +161,16 @@ def run_agent(
         env = subprocess_env_for_cli(codex_bin)
         if unattended:
             overrides = without_mcp_servers(project_dir, codex_bin, overrides)
+        if publication_root is not None and process_control is not None:
+            if publication_root.resolve() != project_dir:
+                raise ValueError("Codex publication controls target another directory")
+            # Probes and spawn independently fence the original environment, exactly once.
+            env[WORKSPACE_ROOT_ENV] = str(project_dir)
+            probe_env = process_control.launch_env(env)
+            if not unattended:
+                overrides += _workspace_route(project_dir, codex_bin, probe_env, overrides)
+            _require_shell_env(project_dir, codex_bin, probe_env, overrides)
+        elif unattended:
             env = unattended_env(env, project_dir)
             _require_shell_env(project_dir, codex_bin, env, overrides)
     except ValueError as error:
@@ -176,7 +190,7 @@ def run_agent(
         process_control=process_control,
         env=env,
         inherited=(),
-        private_diagnostics=mcp_config_ref is not None,
+        private_diagnostics=mcp_config_ref is not None or publication_root is not None,
     )
 
 
@@ -532,6 +546,54 @@ def without_mcp_servers(
     raise ValueError(f"Codex keeps these MCP servers on: {', '.join(names) or 'unknown'}")
 
 
+def _workspace_route(
+    root: Path, binary: str, env: dict[str, str], overrides: Sequence[str]
+) -> list[str]:
+    """Pin the existing StackOS bridge to this checkout without changing other servers."""
+    result = _run_codex(
+        binary, [*overrides, "--cd", str(root), "mcp", "list", "--json"], cwd=root, env=env
+    )
+    try:
+        (row,) = (r for r in json.loads(result.stdout) if r["name"] == MCP_SERVER_NAME)
+        server = row["transport"]
+        if result.returncode or row["enabled"] is not True or server["type"] != "stdio":
+            raise ValueError
+        command = [server["command"], *server["args"]]
+        actual = _bridge_context(command)
+        expected = _bridge_context(resolve_bridge_command(runtime=HOST_KEY))
+        if not actual or not expected:
+            raise ValueError
+        settings = actual[1]
+        server_env = server.get("env") or {}
+        roots = (
+            settings["--workspace-root"],
+            server.get("cwd"),
+            server_env.get(WORKSPACE_ROOT_ENV),
+        )
+        if any(
+            value is not None and (not Path(value).is_absolute() or Path(value).resolve() != root)
+            for value in roots
+        ):
+            raise ValueError
+        for key in ("--runtime", "--host", "--port", "--data-dir", "--state-dir"):
+            var = "STACKOS_" + key[2:].replace("-", "_").upper()
+            if (
+                settings[key] != expected[1][key]
+                or server_env.get(var, settings[key]) != settings[key]
+            ):
+                raise ValueError
+    except (ValueError, OSError, RuntimeError, KeyError, TypeError, AttributeError):
+        raise ValueError(
+            "Codex requires an enabled StackOS bridge for the selected worktree and daemon"
+        ) from None
+    return [
+        "-c",
+        f"mcp_servers.{MCP_SERVER_NAME}.cwd={json.dumps(str(root))}",
+        "-c",
+        f"mcp_servers.{MCP_SERVER_NAME}.env.{WORKSPACE_ROOT_ENV}={json.dumps(str(root))}",
+    ]
+
+
 def _require_shell_env(
     project_dir: Path, codex_bin: str, env: dict[str, str], overrides: Sequence[str] = ()
 ) -> None:
@@ -545,7 +607,10 @@ def _require_shell_env(
     if shown.returncode:
         raise ValueError(f"Codex cannot run a sandboxed command: {shown.stderr.strip()[-300:]}")
     names = ("GH_CONFIG_DIR", "GLAB_CONFIG_DIR", "GIT_CONFIG_PARAMETERS")
-    if missing := [name for name in names if f"{name}={env[name]}" not in shown.stdout]:
+    lines = set(shown.stdout.splitlines())
+    if any(line.partition("=")[0].upper() in CONTROLLER_SECRET_ENV_KEYS for line in lines):
+        raise ValueError("Codex shell_environment_policy restored controller credentials")
+    if missing := [name for name in names if f"{name}={env[name]}" not in lines]:
         raise ValueError(
             f"Codex does not pass {', '.join(missing)} to its commands, so pushes could not be "
             "refused. Review shell_environment_policy in the Codex configuration."
@@ -847,10 +912,11 @@ def _iter_codex_bins(codex_bin: str | None = None) -> Iterator[str]:
         "codex",
         explicit=codex_bin,
         env_var=CODEX_BIN_ENV,
-        preferred_candidates=(MACOS_CHATGPT_BUNDLE_CANDIDATES if sys.platform == "darwin" else ()),
         common_candidates=COMMON_CODEX_CLI_CANDIDATES,
         app_bundle_candidates=(
-            MACOS_CODEX_APP_BUNDLE_CANDIDATES if sys.platform == "darwin" else ()
+            MACOS_CHATGPT_BUNDLE_CANDIDATES + MACOS_CODEX_APP_BUNDLE_CANDIDATES
+            if sys.platform == "darwin"
+            else ()
         ),
     )
 
@@ -866,24 +932,15 @@ accounts = CodexAccounts(resolve_codex_bin)
 
 
 def resolve_codex_bins(codex_bin: str | None = None) -> list[str]:
-    return resolve_cli_bins(
-        "codex",
-        explicit=codex_bin,
-        env_var=CODEX_BIN_ENV,
-        preferred_candidates=(MACOS_CHATGPT_BUNDLE_CANDIDATES if sys.platform == "darwin" else ()),
-        common_candidates=COMMON_CODEX_CLI_CANDIDATES,
-        app_bundle_candidates=(
-            MACOS_CODEX_APP_BUNDLE_CANDIDATES if sys.platform == "darwin" else ()
-        ),
-    )
+    return list(_iter_codex_bins(codex_bin))
 
 
 _DEFAULT_RESOLVE_CODEX_BINS = resolve_codex_bins
 
 
-def unattended_cli(sandbox: AgentSandbox) -> str | None:
-    """Offline compatibility check. MCP and the actual sandbox are verified at launch."""
-    return _select_codex_bin(unattended=sandbox, check_mcp=False)
+def unattended_cli(sandbox: AgentSandbox, live: bool = False) -> str | None:
+    """Only live discovery probes MCP. Launch verifies the actual project sandbox."""
+    return _select_codex_bin(unattended=sandbox, check_mcp=live)
 
 
 def _select_codex_bin(
@@ -910,7 +967,9 @@ def _select_codex_bin(
                 continue
             option = "--approve-for-me" if unattended == "workspace-write" else "--sandbox"
             execution = _run_codex(candidate, ["exec", "--help"])
-            if execution.returncode or option not in execution.stdout.split():
+            if execution.returncode or not re.search(
+                rf"(?:^|[\s,]){re.escape(option)}(?:$|[\s=,])", execution.stdout
+            ):
                 continue
         return candidate
     return None

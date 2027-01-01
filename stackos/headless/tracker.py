@@ -102,13 +102,42 @@ class Tracker:
         return tuple(sorted({item.provider or "" for item in self._contracts.values()}))
 
     def _connect(self) -> None:
+        accounts = {}
         for provider in self.providers:
             wanted = {"project_id": self._project_id, "provider_key": provider}
-            answer = self._operation("toolProfile.resolve", {**wanted, "intent": "execute"})
+            query = {**wanted, "intent": "execute"}
+            answer = self._operation("toolProfile.resolve", query)
+            if answer.get("ready") is False and answer.get("missing") == ["credential"]:
+                # An explicitly expired Account cannot reach action.run's ordinary
+                # renewal. Let the daemon probe only an unambiguous project attachment.
+                inventory = self._operation(
+                    "connection.list", {**wanted, "summary_only": True, "response_mode": "raw"}
+                )
+                attached = inventory.get("accounts") or []
+                account = attached[0] if len(attached) == 1 else {}
+                ref = account.get("credential_ref")
+                expiry = _when(account.get("expires_at") or "")
+                if (
+                    account.get("status") == "expired"
+                    and account.get("auth_method_key") == "oauth2_authorization_code"
+                    and account.get("provider_key") == provider
+                    and self._project_id in account.get("project_ids", [])
+                    and ref
+                    and expiry is not None
+                    and expiry <= datetime.now(UTC)
+                ):
+                    probe = self._operation(
+                        "account.test", {"project_id": self._project_id, "credential_ref": ref}
+                    )
+                    if probe.get("ok") is True:
+                        answer = self._operation("toolProfile.resolve", query)
+                        if _dig(answer, "credential.credential_ref") != ref:
+                            raise TrackerError("Tracker Account changed during renewal")
             if answer.get("ready") is not True:
                 reasons = ", ".join(str(item) for item in answer.get("missing") or [])
                 raise TrackerError(f"{provider} is not ready for this project: {reasons}")
-            self._accounts[provider] = (answer.get("credential") or {}).get("credential_ref")
+            accounts[provider] = (answer.get("credential") or {}).get("credential_ref")
+        self._accounts = accounts
 
     def _operation(self, name: str, arguments: Json) -> Json:
         answer = self._call(name, arguments)
@@ -287,6 +316,7 @@ class _Row(Row):
     asked_at: str = ""
     running: str | None = None
     published: Json | None = None
+    workflow: Json | None = None
     answered_through: str = ""
     consumed_comment_ids: list[str] = Field(default_factory=list)
 
@@ -343,7 +373,7 @@ class ReplyCursor:
                 row["running"] = earlier
 
     def complete(self, lease: SliceLease, issue: Issue, replies: list[Comment]) -> None:
-        """Use these replies up, once a builder has started with them."""
+        """Use these replies up, once the workflow has accepted them."""
         with self.row(lease, issue) as row:
             if row["running"] != lease.lease_id:
                 raise SliceLeaseError(f"{issue.key} was not claimed by this run")
@@ -352,3 +382,28 @@ class ReplyCursor:
             used = sorted({*row["consumed_comment_ids"], *(reply.ref for reply in replies)})
             row.update(answered_through=through, consumed_comment_ids=used)
             row.update(parked=False, reason="", resumable=True)
+
+
+def decision_card(code: str, plan_id: int | None, resumable: bool) -> str:
+    """Only fixed public wording and the local plan number may leave the machine."""
+    reason = {
+        "agent_blocked": "An agent needs an owner decision.",
+        "candidate_validation": "The candidate could not be verified.",
+        "output_validation": "A step result failed validation.",
+        "native_failure": "An agent session did not finish.",
+        "repair_limit": "The task reached its repair limit.",
+        "workflow_changed": "The workflow requires reconciliation.",
+        "base_changed": "The base branch moved. Review the retained worktree before proceeding.",
+        "review_hold": "Delivery is on hold for review.",
+        "protected_changed": "Protected worktree or control files changed.",
+        "draft_unconfirmed": "Branch pushed. Check the forge before retrying draft creation.",
+        "manual": "A local operator has taken control of the task.",
+        "workflow_closed": "The workflow is closed.",
+    }.get(code, "A local delivery check needs attention.")
+    where = (
+        f"Inspect workflow-{plan_id} and the local run records."
+        if plan_id
+        else "Inspect the local run records."
+    )
+    action = "Reply here to continue." if resumable else "Manual reconciliation is required."
+    return f"{reason} {where} {action}"

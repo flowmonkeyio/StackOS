@@ -86,6 +86,7 @@ class AgentExecutionScope:
     attempt: int | None = None
     phase: str | None = None
     request_id: int | None = None
+    restrict_publication: bool = False
 
     def __post_init__(self) -> None:
         if type(self.project_id) is not int or self.project_id <= 0 or not self.agent.strip():
@@ -656,7 +657,7 @@ class HostMcpDefinition:
     native_models: Callable[[str], tuple[str, ...] | None] | None = None
     # The adapter can start without MCP servers or the operator's Git host access.
     unattended: bool = False
-    unattended_cli: Callable[[AgentSandbox], str | None] | None = None
+    unattended_cli: Callable[[AgentSandbox, bool], str | None] | None = None
 
 
 def task_mcp_route(
@@ -1209,6 +1210,8 @@ def _run_agent_once(
         else None
     )
     progress_kwargs: dict[str, Any] = {}
+    if call is not None and call.scope.restrict_publication:
+        call.process_control.publication_root = Path(project_dir)
     if call is not None and on_process_started is not None:
         # Persist our actual group before native output can announce a session.
         # A persistence failure retires this handle rather than leaving an orphan.

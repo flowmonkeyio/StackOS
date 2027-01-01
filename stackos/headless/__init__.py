@@ -1,1 +1,1 @@
-"""Unattended delivery of one tracked issue at a time, in its own worktree."""
+"""Tracker ingress, isolated worktrees and publication for the tracked-delivery engine."""

@@ -252,9 +252,9 @@ absent optional hosts are **Not detected** and nonblocking. The Vue UI renders
 the backend-owned state, label, message, and blocking flag; it does not infer
 lifecycle from adapter-native status.
 
-ChatGPT / Codex is one logical host. Discovery prefers Codex bundled with
-ChatGPT, then a capable standalone Codex CLI, while retaining `Codex.app` as a
-compatibility candidate. The StackOS plugin is the forward ChatGPT/Codex
+ChatGPT / Codex is one logical host. Unless explicitly pinned, discovery
+checks `PATH` and common standalone Codex installs before the ChatGPT and
+`Codex.app` bundles. The StackOS plugin is the forward ChatGPT/Codex
 distribution path and direct Codex registration keeps standalone and legacy app
 readiness; both use the same local bridge with `--runtime codex`.
 

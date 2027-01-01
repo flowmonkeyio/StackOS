@@ -1715,6 +1715,35 @@ def test_unattended_codex_skips_incompatible_mcp_capable_cli(monkeypatch, unsupp
     assert codex._select_codex_bin(unattended="read-only") == expected
 
 
+@pytest.mark.parametrize(
+    ("sandbox", "usage"),
+    [
+        ("workspace-write", "--approve-for-me,--other"),
+        ("read-only", "-s,--sandbox=<MODE>"),
+    ],
+)
+def test_unattended_codex_checks_option_boundaries_and_live_mcp(monkeypatch, sandbox, usage):
+    checks = []
+
+    def probe(binary, args):
+        if args == ["mcp", "list"]:
+            checks.append(binary)
+            return subprocess.CompletedProcess(args, int(binary == "broken"), "", "")
+        if args == ["sandbox", "--help"]:
+            text = "Usage: codex sandbox [OPTIONS] [COMMAND]..."
+        else:
+            assert args == ["exec", "--help"]
+            text = "--sandbox-extra --no--approve-for-me" if binary == "old" else usage
+        return subprocess.CompletedProcess(args, 0, text, "")
+
+    monkeypatch.setattr(codex, "_iter_codex_bins", lambda: iter(["old", "broken", "working"]))
+    monkeypatch.setattr(codex, "_run_codex", probe)
+    assert codex.unattended_cli(sandbox) == "broken"
+    assert checks == []
+    assert codex.unattended_cli(sandbox, live=True) == "working"
+    assert checks == ["old", "broken", "working"]
+
+
 def test_unattended_codex_never_ignores_an_incompatible_pin(tmp_path, monkeypatch):
     pinned = tmp_path / "codex"
     pinned.touch(mode=0o700)
@@ -1870,3 +1899,83 @@ def test_unattended_codex_overrides_native_settings_and_rejects_dotted_mcp_names
         "features.plugins=false"
     )
     assert any(args[0] == "sandbox" and "features.plugins=false" in args for args in seen)
+
+
+@pytest.mark.parametrize("resume", [None, "owned"])
+@pytest.mark.parametrize("failure", ["", "masked", "credentials", "disabled", "root", "daemon"])
+def test_scoped_codex_keeps_worktree_bridge_and_verifies_publication_limits(
+    tmp_path, monkeypatch, resume, failure
+):
+    tree = tmp_path / "work tree"
+    tree.mkdir()
+    monkeypatch.delenv("STACKOS_WORKSPACE_ROOT", raising=False)
+    monkeypatch.setenv("GH_TOKEN", "fixture")
+    monkeypatch.delenv("GIT_CONFIG_PARAMETERS", raising=False)
+    cli = tmp_path / "codex"
+    cli.write_text(
+        f"""#!{sys.executable}
+import json, os, sys
+from pathlib import Path
+Path("started").touch()
+assert sys.argv[1] == "exec" and "--approve-for-me" in sys.argv
+assert "mcp_servers.stackos.cwd=" + json.dumps(os.getcwd()) in sys.argv
+assert "mcp_servers.stackos.env.STACKOS_WORKSPACE_ROOT=" + json.dumps(os.getcwd()) in sys.argv
+assert not any(".enabled=false" in arg for arg in sys.argv)
+assert os.environ["STACKOS_WORKSPACE_ROOT"] == os.getcwd()
+assert "GH_TOKEN" not in os.environ and os.environ["GH_CONFIG_DIR"] == "/dev/null"
+assert os.environ["GIT_CONFIG_PARAMETERS"].count("='https://'") == 1
+Path(sys.argv[sys.argv.index("-o") + 1]).write_text(json.dumps(dict(summary="checked")))
+print(json.dumps(dict(type="thread.started", thread_id="owned")))
+print(json.dumps(dict(type="turn.completed")))
+"""
+    )
+    cli.chmod(0o755)
+
+    def select(*, unattended):
+        assert unattended == "workspace-write"
+        return str(cli)
+
+    def probe(binary, args, *, cwd, env):
+        assert binary == str(cli) and cwd == tree
+        assert "GH_TOKEN" not in env and env["GH_CONFIG_DIR"] == "/dev/null"
+        if args[0] == "sandbox":
+            assert f'mcp_servers.stackos.cwd="{tree}"' in args
+            shown = [f"{k}={v}" for k, v in env.items()]
+            if failure == "masked":
+                shown = [line.replace("GH_CONFIG_DIR=", "OTHER_GH_CONFIG_DIR=") for line in shown]
+            if failure == "credentials":
+                shown.append("GH_TOKEN=restored")
+            return subprocess.CompletedProcess(args, 0, "\n".join(shown), "")
+        assert args[-3:] == ["mcp", "list", "--json"]
+        bridge = codex.resolve_bridge_command(runtime="codex")
+        server = {"type": "stdio", "command": bridge[0], "args": bridge[1:]}
+        if failure == "root":
+            server["args"] += ["--workspace-root", str(tmp_path)]
+        if failure == "daemon":
+            server["env"] = {"STACKOS_PORT": "invalid"}
+        row = {"name": "stackos", "enabled": failure != "disabled", "transport": server}
+        return subprocess.CompletedProcess(args, 0, json.dumps([row]), "")
+
+    monkeypatch.setattr(codex, "_select_codex_bin", select)
+    monkeypatch.setattr(codex, "_run_codex", probe)
+    result = run_agent(
+        "codex",
+        tree,
+        "instructions",
+        "work",
+        SCHEMA,
+        resume_thread_id=resume,
+        execution_scope=service.AgentExecutionScope(
+            1, "fixture", "ticket", "worker", 1, "delivery", restrict_publication=True
+        ),
+    )
+    if failure:
+        assert not result.ok and not (tree / "started").exists()
+        expected = {
+            "masked": "GH_CONFIG_DIR",
+            "credentials": "controller credentials",
+        }.get(failure, "StackOS bridge")
+        assert expected in result.error and "GH_TOKEN=restored" not in result.error
+    else:
+        assert result.ok and result.result == {"summary": "checked"}, result.error
+        assert (tree / "started").exists()

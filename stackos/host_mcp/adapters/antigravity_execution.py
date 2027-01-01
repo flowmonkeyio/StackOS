@@ -11,12 +11,13 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
-from stackos.host_mcp.adapters.antigravity import resolve_antigravity_bin
+from stackos.host_mcp.adapters.antigravity import config_path, resolve_antigravity_bin
 from stackos.host_mcp.agent_execution import (
     ManagedProcessControl,
     execute_json_agent,
@@ -295,6 +296,79 @@ def _session_settings(
     }
 
 
+def _worktree_reads(project_dir: Path) -> list[str]:
+    """Grant only the linked checkout and its verified Git metadata for inspection."""
+    root = project_dir.resolve()
+    gitfile = root / ".git"
+    if not gitfile.is_file() or gitfile.is_symlink():
+        return []
+    try:
+        paths = subprocess.run(
+            ["git", "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=True,
+        ).stdout.splitlines()
+        admin, common = (Path(path).resolve(strict=True) for path in paths)
+        if admin == common:  # A separate Git directory, e.g. a submodule.
+            return []
+        # A gitfile alone must not let a project nominate an arbitrary directory.
+        if admin.parent != common / "worktrees" or common.name != ".git":
+            raise ValueError
+        backlink = (admin / "gitdir").read_text().rstrip("\r\n")
+        if (admin / backlink).resolve(strict=True) != gitfile:
+            raise ValueError
+        if any(re.search(r"[()*\r\n]", str(path)) for path in (root, common)):
+            raise ValueError
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+        raise ValueError("Cannot safely inspect the Antigravity worktree Git directory.") from None
+    # --add-dir would mount the shared directory read-write in the terminal sandbox.
+    return [f"read_file({root})", f"read_file({common})"]
+
+
+def _other_mcp_servers(cli: str, root: Path, env: dict[str, str]) -> list[str]:
+    # agy mcp list omits workspace entries. Enabled plugins can also contribute
+    # servers even if neither the global nor workspace configuration names them.
+    configs = [config_path(default_home()), root / ".agents/mcp_config.json"]
+    try:
+        plugins = json.loads(
+            subprocess.run(
+                [cli, "plugin", "list", "--json"],
+                cwd=root,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                timeout=8,
+                check=True,
+            ).stdout
+        )
+        if not isinstance(plugins, list):
+            raise ValueError
+        for plugin in plugins:
+            if plugin["enabled"] is False:
+                continue
+            path = Path(plugin["path"])
+            if plugin["enabled"] is not True or not path.is_absolute() or not path.is_dir():
+                raise ValueError
+            configs.append(path / "mcp_config.json")
+        names: set[str] = set()
+        for path in configs:
+            loaded = read_json_object(path)
+            servers = loaded.data.get("mcpServers", {})
+            if not loaded.ok or not isinstance(servers, dict):
+                raise ValueError
+            if path in configs[2:] and "stackos" in servers:
+                raise ValueError  # A plugin cannot replace the verified bridge.
+            if any(not re.fullmatch(r"[\w.-]+", name) for name in servers):
+                raise ValueError
+            names.update(servers)
+        return sorted(names - {"stackos"})
+    except (OSError, KeyError, TypeError, ValueError, subprocess.SubprocessError):
+        raise ValueError("Cannot verify Antigravity MCP server permissions for delivery.") from None
+
+
 def run_agent(
     project_dir: Path,
     instructions: str,
@@ -316,11 +390,41 @@ def run_agent(
         return AgentRunResult(None, error="Unsupported Antigravity permissions/provider/profile.")
     try:
         settings = _session_settings(sandbox, default_home(), unattended=unattended)
+        reads = _worktree_reads(project_dir) if sandbox == "normal" else []
     except ValueError as exc:
         return AgentRunResult(None, error=str(exc))
     cli = resolve_antigravity_bin()
     if cli is None:
         return AgentRunResult(None, error="No runnable Antigravity CLI (agy) was found.")
+    env = {**subprocess_env_for_cli(cli), "STACKOS_WORKSPACE_ROOT": str(project_dir.resolve())}
+    rules = settings["permissions"]
+    denied = list(rules.get("deny", []))
+    scoped = process_control is not None and process_control.publication_root is not None
+    if scoped and not unattended:
+        from stackos.host_mcp.service import task_mcp_route
+
+        assert process_control is not None
+        try:
+            task_mcp_route("antigravity", project_dir, None)
+            other = _other_mcp_servers(cli, project_dir, process_control.launch_env(env))
+        except ValueError as exc:
+            return AgentRunResult(None, error=str(exc))
+        # Do not inherit broad native allows. The bridge enforces individual
+        # step grants. Explicit denies also block tools advertised as read-only.
+        rules["allow"] = []
+        for name in STACKOS_TOOLS:
+            target = denied if name.startswith("browser_") else rules["allow"]
+            target.append(f"mcp(stackos/{name})")
+        denied.extend(f"mcp({server}/*)" for server in other)
+    if sandbox == "normal":
+        # Avoid optional index refresh writes during read-only git status.
+        env["GIT_OPTIONAL_LOCKS"] = "0"
+        if scoped or unattended:
+            denied.append("write_file(*)")
+        if reads:
+            rules["allow"] = list(dict.fromkeys([*rules.get("allow", []), *reads]))
+    if denied:
+        rules["deny"] = list(dict.fromkeys(denied))
     # Pin native permission policy, overriding a saved always-proceed preset.
     # accept-edits permits workspace file edits; normal keeps native diff review.
     # Neither is an enforced filesystem sandbox or a strict read-only reviewer.
@@ -342,7 +446,6 @@ def run_agent(
         command += ["--effort", model_reasoning_effort]
     if resume_thread_id is not None:
         command += ["--conversation", resume_thread_id]
-    env = {**subprocess_env_for_cli(cli), "STACKOS_WORKSPACE_ROOT": str(project_dir.resolve())}
     stream = _Stream(resumed=resume_thread_id is not None, project_dir=project_dir)
     attached = False
     last_usage = None

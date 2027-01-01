@@ -493,6 +493,9 @@ def operation_specs() -> list[OperationSpec]:
                 "It never accepts work or resets repair allowance."
             ),
             prerequisites=(
+                "Only the local daemon administrator can request claim_workflow_step for "
+                "an unattended tracked-delivery plan through REST. The normal step claim "
+                "checks and project and directory ownership still apply.",
                 "Prepare self-contained tickets and dependencies in an existing working directory. "
                 "The canonical directory is retained through rehandoff; queued/running task "
                 "writers cannot share it. Distinct directories may execute concurrently within "

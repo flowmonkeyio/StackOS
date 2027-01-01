@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from stackos.workflows.template_schema import parse_workflow_template_yaml
+from stackos.workflows.template_schema import ActionContractSpec
 
 ROOT = Path(__file__).resolve().parents[2]
 SPEC = importlib.util.spec_from_file_location(
@@ -34,6 +34,7 @@ def test_repository_contract_parses_every_field_and_defaults_the_rest(tmp_path: 
 repos:
   full:
     path: /srv/full
+    bootstrapCommand: [make, setup]
     gateCommand: [make, verify]
     baseBranch: trunk
     allowedWriteGlobs: ["src/**"]
@@ -44,8 +45,9 @@ repos:
 """,
     )
     repos = contract.load_repo_specs(path)
-    assert repos["full"].model_dump() == {
+    assert repos["full"].model_dump(exclude_unset=True) == {
         "path": Path("/srv/full"),
+        "bootstrap_command": ("make", "setup"),
         "gate_command": ("make", "verify"),
         "base_branch": "trunk",
         "allowed_write_globs": ("src/**",),
@@ -55,6 +57,7 @@ repos:
     }
     assert repos["short"].path == Path("/srv/short")
     assert repos["short"].gate_command is None
+    assert repos["short"].bootstrap_command is None
     assert contract.load_repo_specs(tmp_path / "missing.yaml") == {}
 
 
@@ -62,6 +65,11 @@ repos:
     "text",
     [
         "repos: {a: {path: relative/path}}",
+        "repos: {a: {path: /srv/a, bootstrapCommand: []}}",
+        "repos: {a: {path: /srv/a, bootstrapCommand: make setup}}",
+        "repos: {a: {path: /srv/a, bootstrapCommand: [make, ' ']}}",
+        "repos: {a: {path: /srv/a, bootstrapCommand: [make, 1]}}",
+        "repos: {a: {path: /srv/a, bootstrap_command: [make]}}",
         "repos: {a: {path: /srv/a, gateCommand: []}}",
         "repos: {a: {path: /srv/a, gateCommand: make verify}}",
         "repos: {a: {path: /srv/a, gate_command: [make]}}",
@@ -128,15 +136,16 @@ def test_gate_is_derived_only_from_committed_markers(
 
 def test_shipped_tracker_mapping_matches_the_provider_manifest() -> None:
     """The mapping is data, so drift from the real action contracts must fail here."""
-    template = parse_workflow_template_yaml(
-        (ROOT / "plugins/engineering/workflows/bounded-slice.yaml").read_text(encoding="utf-8")
-    )
-    assert template.version == "0.3.0"
-    (commands,) = [i.default_json for i in template.inputs if i.key == "draft_pr_commands"]
-    create = commands["github.com"]["create"]
+    settings = contract.RepoSpec(path=Path("/srv/example"))
+    create = settings.draft_pr_commands["github.com"].create
     # Without it the command guesses, and prefers a remote called upstream.
     assert create[create.index("--repo") + 1] == "{repo}"
-    for item in template.action_contracts:
+    defaults = yaml.safe_load(
+        (ROOT / "plugins/engineering/scripts/tracker_actions.yaml").read_text()
+    )
+    assert defaults["action_contracts"]
+    for row in defaults["action_contracts"]:
+        item = ActionContractSpec.model_validate(row)
         assert item.action is not None and item.config_json is not None
         plugin, _, action_key = item.action.partition(".")
         manifest = yaml.safe_load((ROOT / "plugins" / plugin / "plugin.yaml").read_text())

@@ -369,10 +369,11 @@ def test_codex_adapter_finds_gui_app_and_node_manager_installs(tmp_path: Path, m
     assert codex.resolve_codex_bin() == str(app_cli)
 
 
-def test_codex_candidates_prefer_chatgpt_and_keep_standalone_fallbacks(
+def test_codex_candidates_prefer_standalone_and_keep_bundle_fallbacks(
     tmp_path: Path,
     monkeypatch,
 ) -> None:
+    monkeypatch.setattr(sys, "platform", "darwin")
     chatgpt_cli = tmp_path / "ChatGPT.app" / "Contents" / "Resources" / "codex"
     chatgpt_cli.parent.mkdir(parents=True)
     chatgpt_cli.write_text("#!/bin/sh\n", encoding="utf-8")
@@ -405,11 +406,15 @@ def test_codex_candidates_prefer_chatgpt_and_keep_standalone_fallbacks(
         (str(codex_app_cli),),
     )
 
-    assert codex.resolve_codex_bins()[:3] == [
-        str(chatgpt_cli),
-        str(standalone_cli),
-        str(codex_app_cli),
-    ]
+    expected = [str(standalone_cli), str(chatgpt_cli), str(codex_app_cli)]
+    assert codex.resolve_codex_bins()[:3] == expected
+    assert codex.resolve_codex_bin() == str(standalone_cli)
+    path_cli = tmp_path / "bin-path" / "codex"
+    path_cli.parent.mkdir()
+    path_cli.touch(mode=0o700)
+    monkeypatch.setenv("PATH", str(path_cli.parent))
+    assert codex.resolve_codex_bins()[:4] == [str(path_cli), *expected]
+    assert codex.resolve_codex_bin() == str(path_cli)
 
 
 def test_host_lifecycle_contract_keeps_available_optional_hosts_nonblocking() -> None:

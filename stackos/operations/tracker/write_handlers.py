@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from functools import partial
+from pathlib import Path
 from typing import Any
 
 from sqlmodel import select
@@ -128,6 +129,45 @@ async def tracker_start_delivery(
     session_factory = ctx.extras.get("session_factory")
     if scheduler is None or session_factory is None:
         raise ValidationError("Task delivery requires the running StackOS daemon")
+    if inp.claim_workflow_step:
+        # Authenticated controllers can resume after a process restart without
+        # persisting the run token in a CLI receipt or exposing it to an agent.
+        if (
+            ctx.extras.get("surface") != "rest"
+            or ctx.extras.get("auth_scope") != "daemon-admin"
+            or inp.run_token is not None
+            or not inp.run_plan_id
+            or not inp.step_id
+            or inp.task_key != f"workflow-{inp.run_plan_id}"
+            or inp.replace_review
+            or inp.reconcile_candidate
+        ):
+            raise ValidationError("Workflow claim requires the local operator and matching task")
+
+        plans = RunPlanRepository(ctx.session)
+        plans.require_direct_step_control(inp.run_plan_id, project_id=inp.project_id)
+        plan = plans.get(inp.run_plan_id, project_id=inp.project_id)
+        intake = plan.inputs_json.get("repo_context")
+        if (
+            plan.template_key != "engineering.tracked-delivery"
+            or not isinstance(intake, dict)
+            or intake.get("adapter_publishes") is not True
+            or plan.status != RunPlanStatus.STARTED
+            or not plan.run_id
+        ):
+            raise ValidationError("Workflow claim requires started unattended tracked delivery")
+        task = task_delivery._task(TrackerRepository(ctx.session), inp.project_id, inp.task_key)
+        directory = Path(inp.project_dir).expanduser().resolve()
+        if not directory.is_dir():
+            raise ValidationError("project_dir must be an existing working directory")
+        task_delivery._require_delivery_directory(ctx.session, task, directory)
+        plans.claim_step(
+            run_plan_id=plan.id,
+            project_id=inp.project_id,
+            run_id=plan.run_id,
+            step_id=inp.step_id,
+            claimed_by="operator",
+        )
     start = partial(
         task_delivery.start_delivery,
         session=ctx.session,

@@ -22,6 +22,7 @@ from stackos.headless.lease import (
     SliceLeaseError,
     SliceLeases,
 )
+from stackos.host_mcp import agent_execution
 from stackos.host_mcp.agent_execution import ManagedProcessControl
 
 # A leader that leaves a descendant in its process group and then exits.
@@ -163,8 +164,13 @@ def test_a_process_that_cannot_be_inspected_still_blocks(
 ) -> None:
     store.acquire(tmp_path, "ZED-1", 1)
     leases.host_id()
-    silent = subprocess.CompletedProcess([], 1, "")
-    monkeypatch.setattr(leases.subprocess, "run", lambda *_args, **_options: silent)
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(agent_execution, "_darwin_identity", lambda pid: None)
+
+    def denied(*args, **kwargs):
+        raise PermissionError("ps")
+
+    monkeypatch.setattr(leases.subprocess, "run", denied)
     with pytest.raises(SliceLeaseConflictError, match="Cannot inspect"):
         store.reap_if_stale(tmp_path)
 
@@ -184,9 +190,47 @@ def test_leaving_the_lease_stops_an_unfinished_stage(store: SliceLeases, tmp_pat
 def test_the_host_is_identified_by_its_boot() -> None:
     # The first names the boot volume, so only the second changes when the machine restarts.
     names = ("kern.bootuuid", "kern.bootsessionuuid")
-    found = [subprocess.run(["sysctl", "-n", n], capture_output=True, text=True) for n in names]
-    assert leases.host_id().split() == [boot.stdout.strip() for boot in found]
-    assert len(leases.host_id().split()) == 2
+    try:
+        found = [
+            subprocess.run(["/usr/sbin/sysctl", "-n", n], capture_output=True, text=True)
+            for n in names
+        ]
+    except PermissionError:
+        assert leases.host_id() == leases._UNKNOWN_BOOT
+        return
+    if any(boot.returncode or not boot.stdout.strip() for boot in found):
+        assert leases.host_id() == leases._UNKNOWN_BOOT
+    else:
+        assert leases.host_id().split() == [boot.stdout.strip() for boot in found]
+
+
+@pytest.mark.parametrize("blocked", [False, True])
+def test_a_partial_or_denied_boot_probe_cannot_prove_a_reboot(monkeypatch, blocked):
+    def probe(*args, **kwargs):
+        if blocked:
+            raise PermissionError("sysctl")
+        return subprocess.CompletedProcess([], 1, "volume-only")
+
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(subprocess, "run", probe)
+    assert leases.host_id.__wrapped__() == leases._UNKNOWN_BOOT
+
+
+@pytest.mark.parametrize("writer_sandboxed", [False, True])
+def test_lost_boot_visibility_keeps_a_live_owner_despite_a_stale_heartbeat(
+    store, tmp_path, monkeypatch, writer_sandboxed
+):
+    writer, reader = "known", leases._UNKNOWN_BOOT
+    if writer_sandboxed:
+        writer, reader = reader, writer
+    monkeypatch.setattr(leases, "host_id", lambda: writer)
+    lease = store.acquire(tmp_path, "ZED-1", 1)
+    with store.store.edit() as rows:
+        rows[lease.lease_id]["heartbeatAt"] = time.time() - leases.STALE_SECONDS - 1
+    monkeypatch.setattr(leases, "host_id", lambda: reader)
+    with pytest.raises(SliceLeaseConflictError, match="is running"):
+        store.reap_if_stale(tmp_path)
+    lease.release()
 
 
 @pytest.mark.parametrize(
@@ -217,7 +261,10 @@ def test_a_redirected_store_is_rejected(store: SliceLeases, tmp_path: Path, name
     assert outside.read_text(encoding="utf-8") == "{}"
 
 
-def test_another_boot_is_gone_once_its_heartbeat_is_old(store: SliceLeases, tmp_path: Path) -> None:
+def test_another_boot_is_gone_once_its_heartbeat_is_old(
+    store: SliceLeases, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(leases, "host_id", lambda: "current-boot")
     lease = store.acquire(tmp_path, "ZED-1", 1)
     with store.store.edit() as rows:
         rows[lease.lease_id]["hostId"] = "an-earlier-boot"

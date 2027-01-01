@@ -273,6 +273,10 @@ class TrackerStartDeliveryInput(MCPInput):
     agent_assignments: dict[str, AgentRole] | None = None
     run_plan_id: int | None = Field(default=None, ge=1)
     step_id: str | None = Field(default=None, min_length=1)
+    claim_workflow_step: bool = Field(
+        default=False,
+        description="Local operator only. Claim a pending or blocked workflow step for handoff.",
+    )
     replace_review: ReviewReplacement | None = Field(
         default=None,
         description=(

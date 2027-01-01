@@ -1,0 +1,126 @@
+# Tracker adapter defaults. These actions are never granted to a workflow step.
+action_contracts:
+  - key: viewer
+    action: linear.viewer.get
+    capability: issue-work
+    provider: linear
+    auth_ref: tracker
+    risk_level: read
+    config: {tracker_map: {record: data.viewer, fields: {ref: user_ref, name: name}}}
+  - key: search
+    action: linear.issues.search
+    capability: issue-work
+    provider: linear
+    auth_ref: tracker
+    risk_level: read
+    config:
+      tracker_map:
+        input: {term: term, page_size: first, page_cursor: after}
+        records: data.searchIssues.nodes
+        has_next: data.searchIssues.pageInfo.hasNextPage
+        next_cursor: data.searchIssues.pageInfo.endCursor
+        fields: {ref: issue_ref, key: identifier}
+  - key: issue
+    action: linear.issues.get
+    capability: issue-work
+    provider: linear
+    auth_ref: tracker
+    risk_level: read
+    config:
+      tracker_map:
+        input: {issue: issue_ref}
+        record: data.issue
+        fields: &issue_fields
+          ref: issue_ref
+          key: identifier
+          title: title
+          body: description
+          url: url
+          state: state.name
+          team_ref: team.team_ref
+          labels: labels.nodes.name
+  - key: queue
+    action: linear.issues.list
+    capability: issue-work
+    provider: linear
+    auth_ref: tracker
+    risk_level: read
+    config:
+      tracker_map:
+        input: {state: workflow_state_ref, label: issue_label_ref, page_size: first, page_cursor: after}
+        records: data.issues.nodes
+        has_next: data.issues.pageInfo.hasNextPage
+        next_cursor: data.issues.pageInfo.endCursor
+        fields: *issue_fields
+  - key: states
+    action: linear.workflow_states.list
+    capability: issue-work
+    provider: linear
+    auth_ref: tracker
+    risk_level: read
+    config:
+      tracker_map:
+        input: {page_size: first, page_cursor: after}
+        records: data.workflowStates.nodes
+        has_next: data.workflowStates.pageInfo.hasNextPage
+        next_cursor: data.workflowStates.pageInfo.endCursor
+        fields: {ref: workflow_state_ref, name: name, team_ref: team.team_ref}
+  - key: labels
+    action: linear.issue_labels.list
+    capability: issue-work
+    provider: linear
+    auth_ref: tracker
+    risk_level: read
+    config:
+      tracker_map:
+        input: {page_size: first, page_cursor: after}
+        records: data.issueLabels.nodes
+        has_next: data.issueLabels.pageInfo.hasNextPage
+        next_cursor: data.issueLabels.pageInfo.endCursor
+        fields: {ref: issue_label_ref, name: name, team_ref: team.team_ref}
+  - key: comments
+    action: linear.comments.list
+    capability: issue-work
+    provider: linear
+    auth_ref: tracker
+    risk_level: read
+    config:
+      tracker_map:
+        input: {issue: issue_ref, page_size: first, page_cursor: after}
+        records: data.comments.nodes
+        has_next: data.comments.pageInfo.hasNextPage
+        next_cursor: data.comments.pageInfo.endCursor
+        fields: {ref: comment_ref, body: body, created_at: createdAt, author_ref: user.user_ref}
+  - key: move
+    action: linear.issues.update
+    capability: issue-work
+    provider: linear
+    auth_ref: tracker
+    risk_level: write
+    config: {tracker_map: {input: {issue: issue_ref, state: workflow_state_ref}, confirmed: data.issueUpdate.success}}
+  - key: escalate
+    action: linear.issues.labels.add
+    capability: issue-work
+    provider: linear
+    auth_ref: tracker
+    risk_level: write
+    config: {tracker_map: {input: {issue: issue_ref, label: issue_label_ref}, confirmed: data.issueAddLabel.success}}
+  - key: deescalate
+    action: linear.issues.labels.remove
+    capability: issue-work
+    provider: linear
+    auth_ref: tracker
+    risk_level: write
+    config: {tracker_map: {input: {issue: issue_ref, label: issue_label_ref}, confirmed: data.issueRemoveLabel.success}}
+  - key: comment
+    action: linear.comments.create
+    capability: issue-work
+    provider: linear
+    auth_ref: tracker
+    risk_level: write
+    config:
+      tracker_map:
+        input: {issue: issue_ref, body: body}
+        confirmed: data.commentCreate.success
+        record: data.commentCreate.comment
+        fields: {ref: comment_ref, created_at: createdAt}

@@ -2,16 +2,18 @@
 
 from __future__ import annotations
 
+import ctypes
 import json
 import os
 import signal
+import struct
 import subprocess
 import sys
 from collections.abc import Callable, Mapping
 from contextlib import suppress
 from pathlib import Path
 from threading import Event, RLock
-from time import monotonic, sleep
+from time import asctime, gmtime, monotonic, sleep
 from typing import Any
 
 from stackos.host_mcp.discovery import subprocess_env_for_cli
@@ -21,13 +23,36 @@ from stackos.host_mcp.result import AgentRunResult, validate_agent_result
 managed_launch_lock = RLock()
 
 
+def _darwin_identity(pid: int) -> tuple[int, str] | None:
+    """Read group and birth time together even when Seatbelt denies /bin/ps."""
+    # <sys/proc_info.h> PROC_PIDTBSDINFO (3), struct proc_bsdinfo.
+    # pbi_pid, pbi_pgid, pbi_start_tvsec at offsets 12, 100 and 120.
+    layout = struct.Struct("=12xI84xI16xQ8x")
+    data = ctypes.create_string_buffer(layout.size)
+    with suppress(OSError, AttributeError, OverflowError, ValueError):
+        proc = ctypes.CDLL("/usr/lib/libproc.dylib")
+        if proc.proc_pidinfo(pid, 3, ctypes.c_uint64(0), data, layout.size) == layout.size:
+            observed, pgid, seconds = layout.unpack(data)
+            if observed == pid and seconds > 0:
+                # Match existing C-locale UTC lease stamps, including single-digit days.
+                return pgid, " ".join(asctime(gmtime(seconds)).split())
+    return None
+
+
 def process_started(pid: int) -> str | None:
     """Return when a live process started, None once it is gone, or raise OSError.
 
-    Each platform has exactly one source. Two sources word the same start differently,
-    and a live owner would then look like a reused process number.
+    A platform must report the same stamp regardless of sandbox or time zone.
     """
-    with suppress(FileNotFoundError, ProcessLookupError, IndexError, subprocess.TimeoutExpired):
+    if sys.platform == "darwin" and (identity := _darwin_identity(pid)):
+        return identity[1]
+    with suppress(
+        FileNotFoundError,
+        PermissionError,
+        ProcessLookupError,
+        IndexError,
+        subprocess.TimeoutExpired,
+    ):
         if sys.platform == "linux":
             # Clock ticks since boot. The date `ps` derives from them can shift by a second.
             stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8", errors="replace")
@@ -54,6 +79,8 @@ class InvocationCancelled(Exception):
 class ManagedProcessControl:
     """Private handle for one scoped launch; never reconstruct ownership from a PID."""
 
+    publication_root: Path | None = None
+
     def __init__(
         self,
         launch_allowed: Callable[[], bool] | None = None,
@@ -74,7 +101,16 @@ class ManagedProcessControl:
         """The launched process. On POSIX it leads a process group of the same number."""
         return self._process.pid if self._process else None
 
+    def launch_env(self, env: Mapping[str, str]) -> dict[str, str]:
+        """Apply the same publication restrictions to capability probes and actual children."""
+        from stackos.host_mcp.discovery import unattended_env
+
+        return unattended_env(env, self.publication_root) if self.publication_root else dict(env)
+
     def spawn(self, command: list[str], **kwargs: Any) -> subprocess.Popen[str]:
+        # Scoped workflow tools keep their native route. Only the controller may publish.
+        if self.publication_root is not None:
+            kwargs["env"] = self.launch_env(kwargs.get("env") or os.environ)
         spawned = False
         try:
             with managed_launch_lock:
@@ -108,15 +144,26 @@ class ManagedProcessControl:
         if os.name != "posix":
             return None
         try:
-            result = subprocess.run(
-                ["ps", "-p", str(pid), "-o", "pgid=,lstart="],
-                capture_output=True,
-                text=True,
-                timeout=2,
-                check=False,
-            )
-            group, started = result.stdout.strip().split(maxsplit=1)
-            if result.returncode or int(group) != pid:
+            if sys.platform == "darwin" and (identity := _darwin_identity(pid)):
+                pgid, started = identity
+            else:
+                result = subprocess.run(
+                    ["ps", "-p", str(pid), "-o", "pgid=,lstart="],
+                    capture_output=True,
+                    text=True,
+                    timeout=2,
+                    check=False,
+                    env={**os.environ, "TZ": "UTC", "LC_ALL": "C"}
+                    if sys.platform == "darwin"
+                    else None,
+                )
+                group, started = result.stdout.strip().split(maxsplit=1)
+                if result.returncode:
+                    return None
+                pgid = int(group)
+                if sys.platform == "darwin":
+                    started = " ".join(started.split())
+            if pgid != pid:
                 return None
             return {"schema_version": 1, "pid": pid, "pgid": pid, "started": started}
         except (OSError, ValueError, subprocess.TimeoutExpired):
@@ -147,11 +194,10 @@ class ManagedProcessControl:
             return "surviving_native_group"
         except OSError:
             return "unknown_native_owner"
-        return (
-            "surviving_native_owner"
-            if cls._identity(identity["pid"]) == identity
-            else "changed_native_owner"
-        )
+        observed = cls._identity(identity["pid"])
+        if observed is None:
+            return "unknown_native_owner"
+        return "surviving_native_owner" if observed == identity else "changed_native_owner"
 
     @staticmethod
     def _group_exit_observation(process: subprocess.Popen[str]) -> tuple[bool, str | None]:

@@ -1,4 +1,4 @@
-"""Unattended delivery of single issues. The work itself lives in stackos.headless."""
+"""Unattended delivery of single issues. The daemon owns tracked delivery."""
 
 from __future__ import annotations
 
@@ -36,7 +36,10 @@ def _report(action: Callable[[Any], dict[str, Any]]) -> dict[str, Any]:
 def headless_preflight(
     project: Project = None,
     offline: Annotated[
-        bool, typer.Option("--offline", help="Skip only the live sign-in checks.")
+        bool,
+        typer.Option(
+            "--offline", help="Use local daemon configuration without fetching or probing sign-ins."
+        ),
     ] = False,
 ) -> None:
     """Check this machine and each project before unattended work."""
@@ -49,10 +52,13 @@ def headless_deliver(
     issue: Annotated[str, typer.Argument(help="Issue key in the connected tracker.")],
     project: Project = None,
     dry_run: Annotated[
-        bool, typer.Option("--dry-run", help="Take the lease and read the issue, then stop.")
+        bool,
+        typer.Option(
+            "--dry-run", help="Check intake and read the issue without creating a worktree."
+        ),
     ] = False,
 ) -> None:
-    """Build, prove, review and publish one issue without merging it."""
+    """Submit one issue to tracked delivery and publish its verified draft."""
     result = _report(lambda runner: runner.deliver(issue, project, dry_run=dry_run))
     if result["outcome"] not in {"published", "dry_run"}:
         raise typer.Exit(1)
@@ -68,7 +74,7 @@ def headless_watch(
     while True:
         ticks = _report(lambda runner: runner.watch_once(project))
         if once:
-            bad = {"ACTION_REQUIRED", "blocked", "failed"}
+            bad = {"ACTION_REQUIRED", "blocked", "parked", "failed"}
             waits = any(tick.get("parked_needs_attention") for tick in ticks.values())
             raise typer.Exit(int(waits or any(t["status"] in bad for t in ticks.values())))
         time.sleep(interval)

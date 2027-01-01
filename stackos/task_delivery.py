@@ -43,7 +43,6 @@ from stackos.host_mcp.service import (
     cancel_task_invocations,
     codex_effort_conflicts,
     effective_agent_sandbox,
-    has_live_models,
     invocation_timings,
     managed_execution_error,
     quiesce_task_invocations,
@@ -3094,6 +3093,23 @@ def _evidence_only_candidate(
     raise ValidationError("Evidence-only intent does not match the prior candidate and base")
 
 
+def _retired_inspection(receipt: dict[str, Any], state: dict[str, Any]) -> bool:
+    """A failed read-only launch before session creation has no thread to resume."""
+    execution = receipt.get("execution") or {}
+    launch = receipt.get("launch") or {}
+    return bool(
+        launch.get("inspection_head")
+        and not launch.get("resume_thread_id")
+        and not receipt.get("thread_id")
+        and not receipt.get("result")
+        and not execution.get("thread_id")
+        and not execution.get("cancelled")
+        and execution.get("finished") is True
+        and _native_retired(state, "review", execution)
+        and launch["inspection_head"] == _committed_head(state["project_dir"])
+    )
+
+
 def _archive_attempt(evidence: dict[str, Any]) -> None:
     if "delivery" in evidence or "review" in evidence:
         evidence.setdefault("attempts", []).append(
@@ -3186,18 +3202,8 @@ def _refresh_runtime_evidence(repo, project_id, task_key, ticket_key, evidence, 
         )
 
 
-def _project_agent_source(
-    session: Session,
-    project_id: int,
-    directory: Path,
-    ref,
-    binding_id=None,
-    source_dir: Path | None = None,
-):
-    """Explicit handoff/setup authorizes this bounded read in its bound workspace.
-
-    ``source_dir`` holds the same workspace's files exported at one committed revision.
-    """
+def _project_agent_source(session: Session, project_id: int, directory: Path, ref, binding_id=None):
+    """Explicit handoff/setup authorizes this bounded read in its bound workspace."""
     from stackos.host_mcp.project_agents import ProjectAgentError, ProjectAgentService
     from stackos.repositories.workspaces import WorkspaceRepository
 
@@ -3220,7 +3226,7 @@ def _project_agent_source(
     if matching != {project_id}:
         raise ValidationError("Project agent missing_scope", data={"code": "missing_scope"})
     try:
-        return ProjectAgentService(source_dir or directory).get(ref)
+        return ProjectAgentService(directory).get(ref)
     except ProjectAgentError as error:
         raise ValidationError(f"Project agent {error.data['code']}", data=error.data) from None
 
@@ -3400,15 +3406,11 @@ def resolve_delivery_settings(
     _source_bindings: Mapping[str, int] | None = None,
     _verify_native_routes: bool = True,
     _setup_bootstrap: tuple[int, int, int] | None = None,
-    _source_dir: Path | None = None,
-    _ask_apps: bool = True,
 ) -> dict[str, Any]:
     """Read-only execution preflight for explicit task delivery.
 
     Resolve current settings here; only start_delivery freezes them on a task.
     Its internal retained map resumes an already admitted pre-source task.
-    Without ``_ask_apps`` no agent app is contacted, so a model that only its
-    live list could confirm is accepted unverified.
     """
     directory = Path(project_dir).expanduser().resolve()
     if not directory.is_dir():
@@ -3518,7 +3520,6 @@ def resolve_delivery_settings(
                 directory,
                 choice["source_ref"],
                 (_source_bindings or {}).get(role),
-                _source_dir,
             )
             execution_fields = {
                 "model",
@@ -3619,9 +3620,8 @@ def resolve_delivery_settings(
             model_reasoning_effort=explicit_effort,
             provider=agent.get("provider"),
             profile=agent.get("profile"),
-            refresh=_retained_agents is None and _ask_apps,
-            retained=_retained_agents is not None
-            or (not _ask_apps and has_live_models(agent["host_key"])),
+            refresh=_retained_agents is None,
+            retained=_retained_agents is not None,
         )
         if error:
             raise ValidationError(error)
@@ -4883,6 +4883,9 @@ def start_delivery(
                 assignments.get(ticket.key, "delivery_agent") for ticket in ordinary
             )
         if plan:
+            # A later review may be the only pending step. Revalidate every frozen
+            # route (including completed roles) without scheduling completed work.
+            selected_roles.update(previous.get("mcp_route_identities") or {})
             available_roles = set(defaults.get("agents") or {}) | set(agents or {})
             for step in plan.steps:
                 if step.status in {RunPlanStepStatus.SUCCESS, RunPlanStepStatus.SKIPPED}:
@@ -5323,6 +5326,22 @@ def run_delivery(
                             repo, project_id, task_key, status="stopped", reason=str(error)
                         )
                         return
+                plans = RunPlanRepository(session)
+                adapter_context: dict[str, Any] = {}
+                if state.get("run_plan_id"):
+                    plan = plans.get(state["run_plan_id"], project_id=project_id)
+                    context = plan.inputs_json.get("repo_context")
+                    if isinstance(context, dict) and context.get("adapter_publishes") is True:
+                        metadata = plan.metadata_json or {}
+                        adapter_context = {
+                            "publication": (
+                                "Commit changes locally. Only the controller may push, create a "
+                                "draft pull request or update the external tracker. Never merge."
+                            ),
+                            "run_id": plan.run_id,
+                            "base_sha": metadata.get("delivery_base", context.get("base_sha")),
+                            "owner_replies": metadata.get("owner_replies", {}),
+                        }
                 snapshot = repo.get(project_id=project_id, task_key=task_key, include_graph=False)
                 tickets_by_key = {t.key: t for t in snapshot.tickets}
                 if snapshot.tickets and all(
@@ -5330,7 +5349,17 @@ def run_delivery(
                     for t in snapshot.tickets
                 ):
                     _update_delivery(
-                        repo, project_id, task_key, status="complete", ticket_key=None, reason=None
+                        repo,
+                        project_id,
+                        task_key,
+                        status="complete",
+                        ticket_key=None,
+                        reason=None,
+                        **(
+                            {"completed_head": _committed_head(state["project_dir"])}
+                            if adapter_context
+                            else {}
+                        ),
                     )
                     return
                 if task.status == TrackerItemStatus.COMPLETE:
@@ -5338,7 +5367,6 @@ def run_delivery(
                 _workflow_scope(
                     repo, project_id, task, state.get("run_plan_id"), state.get("step_id")
                 )
-                plans = RunPlanRepository(session)
                 if state.get("run_plan_id"):
                     plans.validate_delivery_controller(
                         run_plan_id=state["run_plan_id"],
@@ -5584,7 +5612,16 @@ def run_delivery(
                             "Ticket role session selection changed; cannot resume"
                         )
                     resume_thread_id = native_session["thread_id"]
-                elif any(phase in attempt for attempt in evidence["attempts"]) and not replacement:
+                elif (
+                    any(phase in attempt for attempt in evidence["attempts"])
+                    and not replacement
+                    and not (
+                        adapter_context
+                        and workflow_step is not None
+                        and phase == "review"
+                        and _retired_inspection(evidence["attempts"][-1].get(phase, {}), state)
+                    )
+                ):
                     raise ValidationError(f"Cannot resume {phase}: missing native session ID")
                 resuming_interruption = bool(upgrade_phase and resume_thread_id)
                 if phase == "review" and evidence.get("candidate", {}).get("kind") == "archives":
@@ -5696,8 +5733,14 @@ def run_delivery(
                         # review consumes the next pass only after candidate admission.
                         evidence["repair_count"] += 1
                         occurrence["repair_count"] = evidence["repair_count"]
+                    inspection_head = None
+                    if adapter_context and selected_role == "review_agent":
+                        failure_code = "candidate_validation"
+                        inspection_head = _committed_head(state["project_dir"])
+                        failure_code = "unknown"
                     launch = {
                         **identity,
+                        **({"inspection_head": inspection_head} if inspection_head else {}),
                         "sandbox": sandbox,
                         "started_at": datetime.now(UTC).isoformat(),
                         **({"resume_thread_id": resume_thread_id} if resume_thread_id else {}),
@@ -5895,6 +5938,7 @@ def run_delivery(
                                     if reporting_correction is not None
                                     else {}
                                 ),
+                                **adapter_context,
                                 "lifecycle": LAUNCH_AUTHORITY_BOUNDARY,
                                 "brief": brief,
                                 "delivery_result": evidence.get("delivery"),
@@ -5917,6 +5961,7 @@ def run_delivery(
                         agent=agent["name"],
                         attempt=evidence["attempt"],
                         phase=phase,
+                        restrict_publication=bool(adapter_context),
                     ),
                     on_execution_change=execution_changed,
                     on_process_started=partial(
@@ -5954,6 +5999,11 @@ def run_delivery(
                     ),
                     **({"resume_thread_id": resume_thread_id} if resume_thread_id else {}),
                 )
+                if inspection_head:
+                    failure_code = "candidate_validation"
+                    if _committed_head(state["project_dir"]) != inspection_head:
+                        raise ValidationError("The reviewer changed the committed candidate")
+                    failure_code = "unknown"
                 # The shared schema owner also protects controlled/injected harnesses.
                 result = validate_agent_result(result, schema, host_key)
                 observed = evidence[phase]

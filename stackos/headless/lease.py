@@ -116,12 +116,24 @@ class LockedJson:
         raise SliceLeaseCorruptError(f"{self.path} is not usable; see {archive.name}. {advice}")
 
 
+_UNKNOWN_BOOT = "unknown-boot"
+
+
 @lru_cache(maxsize=1)
 def host_id() -> str:
     """Identify this boot of this machine. No recorded process outlives it."""
     darwin = ["/usr/sbin/sysctl", "-n", "kern.bootuuid", "kern.bootsessionuuid"]
     cmd = darwin if sys.platform == "darwin" else ["/bin/cat", "/proc/sys/kernel/random/boot_id"]
-    value = subprocess.run(cmd, capture_output=True, text=True, timeout=5).stdout.strip()
+    try:
+        probe = subprocess.run(cmd, capture_output=True, text=True, timeout=5)
+    except PermissionError:
+        if sys.platform == "darwin":
+            return _UNKNOWN_BOOT
+        raise
+    value = probe.stdout.strip()
+    if sys.platform == "darwin" and (probe.returncode or len(value.split()) != 2):
+        # Seatbelt can hide either UUID. Partial data cannot prove a reboot.
+        return _UNKNOWN_BOOT
     if not value:
         raise SliceLeaseError("This machine's boot identity is unavailable")
     return value
@@ -140,10 +152,14 @@ def _group_running(child: Json) -> bool:
 def _blocked_by(lease_id: str, record: Json) -> str | None:
     """Explain why a record must be kept, or None when its run is provably over."""
     owner = f"{record['issue']} (process {record['pid']})"
-    if record["hostId"] != host_id():
-        # Processes end with their boot. Wait anyway in case the state folder is shared.
-        fresh = abs(time.time() - record["heartbeatAt"]) < STALE_SECONDS
-        return f"{owner} reported from another boot moments ago" if fresh else None
+    boot = host_id()
+    if record["hostId"] != boot:
+        # A shared state folder can contain a recent heartbeat from another machine.
+        if abs(time.time() - record["heartbeatAt"]) < STALE_SECONDS:
+            return f"{owner} reported from another boot moments ago"
+        # Unknown boot identity must never let a stale heartbeat trump a live local PID.
+        if _UNKNOWN_BOOT not in (boot, record["hostId"]):
+            return None
     try:
         if lease_id not in _ENDED and process_started(record["pid"]) == record["started"]:
             # Sleep does not count: the monotonic clock stops with the machine.

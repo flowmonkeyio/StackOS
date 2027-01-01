@@ -126,7 +126,6 @@ def test_builtin_templates_can_be_listed_and_described(session: Session) -> None
     assert described.spec.skill_requirements[0].skill_ref == "stackos:stackos"
     assert described.spec.steps[0].id == "clarify-goal"
     assert [item.key for item in engineering_listing.templates] == [
-        "engineering.bounded-slice",
         "engineering.tracked-delivery",
     ]
     assert [item.key for item in branding_listing.templates] == [

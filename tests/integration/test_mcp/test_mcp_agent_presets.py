@@ -377,7 +377,7 @@ def test_engineering_compact_resolution_routes_to_current_delegation_contracts(
     expected_versions = {
         "stackos.sdlc.requirements-flow-definer": "0.6.13",
         "stackos.sdlc.planning": "0.7.35",
-        "stackos.sdlc.delivery": "0.7.35",
+        "stackos.sdlc.delivery": "0.7.34",
         "stackos.sdlc.delivery-reviewer": "0.6.36",
     }
     assert set(actual) == set(expected) == set(expected_versions)

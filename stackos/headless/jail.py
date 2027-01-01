@@ -9,7 +9,6 @@ import subprocess
 import tempfile
 import unicodedata
 from collections.abc import Collection, Iterable, Iterator
-from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -74,20 +73,6 @@ def show(repo: Path, revision: str, path: str) -> str | None:
         return None
 
 
-@contextmanager
-def exported(repo: Path, revision: str, tops: Collection[str]) -> Iterator[Path]:
-    """Yield a folder with the regular files committed below these top-level names."""
-    with tempfile.TemporaryDirectory(prefix="stackos-base-") as name:
-        folder = Path(name).resolve()
-        names = ("ls-tree", "-r", "-z", "--name-only", revision, "--", *tops)
-        listing = git(repo, *names) if tops else ""  # Without a name Git lists everything.
-        for path in listing.split("\0")[:-1]:
-            if (content := show(repo, revision, path)) is not None:
-                (folder / path).parent.mkdir(parents=True, exist_ok=True)
-                (folder / path).write_bytes(content.encode("utf-8", "surrogateescape"))
-        yield folder
-
-
 def keep_out_of_git(folder: Path) -> None:
     if not (folder / ".gitignore").exists():
         (folder / ".gitignore").write_text("*\n", encoding="utf-8")
@@ -112,7 +97,8 @@ def declared_role_paths(root: Path, sources: Iterable[str]) -> frozenset[str]:
         named, target = PurePosixPath(source), (root / source).resolve()
         if named.is_absolute() or ".." in named.parts or not target.is_relative_to(root):
             raise JailViolation("A role source leads outside the repository", [source])
-        protected |= {path_key(p.as_posix()) for p in (named, target.relative_to(root))}
+        # Preserve exact spelling when fingerprinting files on a case-sensitive volume.
+        protected |= {named.as_posix(), target.relative_to(root).as_posix()}
     return frozenset(protected)
 
 
@@ -122,7 +108,9 @@ def is_protected(path: str, declared: frozenset[str]) -> bool:
     if parts[-1] == "repos.yaml" or any(p.startswith(".git") or p == ".stackos" for p in parts):
         return True
     # Replacing a folder above a role file changes that file as well.
-    return any(f"{key}/".startswith(f"{r}/") or r.startswith(f"{key}/") for r in declared)
+    return any(
+        f"{key}/".startswith(f"{r}/") or r.startswith(f"{key}/") for r in map(path_key, declared)
+    )
 
 
 def _fingerprints(path: Path) -> Iterator[tuple[Path, str]]:
@@ -181,16 +169,79 @@ class Jail:
             else:
                 if saved and " 160000 " in git(self.root, "diff-tree", "-r", base, saved):
                     raise JailViolation("It holds another repository", [f".worktrees/{self.issue}"])
-                if entry and base:
-                    git(self.root, "worktree", "remove", "--force", folder)
-                git(self.root, "config", key, self.base_sha)  # Before the branch can exist.
-                git(self.root, "worktree", "add", "-B", self.branch, folder, self.base_sha)
+                if there and (ignored := self.ignored()):
+                    self._refresh(trees[-1], ignored)
+                    git(self.root, "config", key, self.base_sha)
+                else:
+                    if entry and base:
+                        git(self.root, "worktree", "remove", "--force", folder)
+                    git(self.root, "config", key, self.base_sha)  # Before the branch can exist.
+                    git(self.root, "worktree", "add", "-B", self.branch, folder, self.base_sha)
                 git(self.worktree, "update-ref", _MARK, self.base_sha)
         except GitError as exc:
             raise JailViolation(f"The worktree cannot be prepared: {exc}") from None
         self.verify_location()
         self.baseline = self.snapshot_protected_control_state()
         return None if resume else saved
+
+    def _refresh(self, disk: str, ignored: list[str]) -> None:
+        """Reset only the saved files. Git's hard reset would overwrite untracked blockers."""
+        self.verify_location()
+        self.baseline = self.snapshot_protected_control_state()
+        # Include the disk tree as well: a path can have been removed from the real index
+        # and ignored locally, yet still be tracked in the saved base.
+        private = {path_key(name.rstrip("/")) for name in ignored}
+        parents = {str(p) for name in private for p in PurePosixPath(name).parents}
+        private -= parents  # Git may also list a parent containing only ignored children.
+        for tree in (disk, self.base_sha):
+            files = git(self.root, "ls-tree", "--name-only", "-r", "-z", tree).split("\0")[:-1]
+            for name in files:
+                key = path_key(name)
+                if (
+                    key in parents
+                    or key in private
+                    or any(str(parent) in private for parent in PurePosixPath(key).parents)
+                ):
+                    raise JailViolation("Reset would overwrite ignored worktree data", [name])
+        rules = (
+            "diff-tree",
+            "-r",
+            "--name-only",
+            disk,
+            self.base_sha,
+            "--",
+            ":(glob)**/.gitignore",
+        )
+        if git(self.root, *rules):
+            leaves = [name for name in ignored if path_key(name.rstrip("/")) in private]
+            self._check_ignore_rules(leaves)
+        self.verify_location()
+        self.verify_protected()
+        # The disk snapshot includes non-ignored untracked files, so a reset from that
+        # index removes the previous attempt without ever cleaning ignored directories.
+        git(self.worktree, "read-tree", "--reset", disk)
+        git(self.worktree, "reset", "--hard", "-q", self.base_sha)
+
+    def _check_ignore_rules(self, names: list[str]) -> None:
+        """A future git add -A must not silently absorb the retained local files."""
+        with tempfile.TemporaryDirectory(prefix="stackos-ignore-") as folder:
+            root = Path(folder).resolve()
+            rules = ("ls-tree", "-r", "--name-only", "-z", self.base_sha)
+            for name in git(self.root, *rules).split("\0")[:-1]:
+                if PurePosixPath(name).name != ".gitignore":
+                    continue
+                if (content := show(self.root, self.base_sha, name)) is not None:
+                    (root / name).parent.mkdir(parents=True, exist_ok=True)
+                    (root / name).write_bytes(content.encode("utf-8", "surrogateescape"))
+            command = (f"--git-dir={self._common}", f"--work-tree={root}", "check-ignore")
+            paths = "\0".join(names) + "\0"
+            try:
+                kept = git(root, *command, "--no-index", "--stdin", "-z", stdin=paths)
+            except GitError:
+                # No matching ignore rule is itself a non-zero exit.
+                kept = ""
+            if exposed := set(names) - set(kept.split("\0")):
+                raise JailViolation("New ignore rules could expose local worktree data", exposed)
 
     def _save(self, base: str, tip: str, head: str, trees: list[str]) -> str | None:
         """Keep the branch and HEAD under a ref of their own, with these trees as commits on it."""
@@ -285,12 +336,17 @@ class Jail:
     def check_write_scope(self) -> tuple[str, tuple[str, ...]]:
         """Measure the candidate and reject anything outside its authorized scope."""
         self.verify_location()
-        tree, budget = self._tree(self.base_sha), self.budget
+        tree = self._tree(self.base_sha)
+        return tree, self._check_tree(tree, on_disk=True)
+
+    def _check_tree(self, tree: str, *, on_disk: bool) -> tuple[str, ...]:
+        """Apply the base-relative scope to a disk snapshot or an earlier published tree."""
+        budget = self.budget
         difference = ("diff-tree", "-r", "--no-renames", "-z")
         raw = git(self.worktree, *difference, "--raw", self.base_sha, tree).split("\0")
         # Each entry is ":<old mode> <new mode> <old sha> <new sha> <status>", then its name.
         entries = zip(raw[::2], raw[1::2], strict=False)
-        files = {name: tuple(meta.split()[1:4:2]) for meta, name in entries}
+        files = {name: meta.removeprefix(":").split() for meta, name in entries}
 
         def reject(reason: str, paths: Iterable[str]) -> None:
             if found := list(paths):
@@ -298,10 +354,24 @@ class Jail:
 
         blocked = (name for name in files if is_protected(name, self.declared))
         reject("Protected files are not part of a slice", blocked)
-        nested = (name for name, (mode, _) in files.items() if mode == "160000")
+        nested = (name for name, meta in files.items() if "160000" in meta[:2])
         reject("A slice cannot add or change a nested repository", nested)
-        links = (n for n, (mode, s) in files.items() if mode == "120000" and self._escapes(n, s))
-        reject("A link leaves the worktree or reaches a protected file", links)
+        if not on_disk and (added := {n for n, meta in files.items() if meta[0] == "000000"}):
+            # Reproduce the disk snapshot's exclusion of untracked, ignored files even
+            # if a builder force-added a local asset and removed it in a later commit.
+            with tempfile.TemporaryDirectory(prefix="stackos-index-") as folder:
+                index = Path(folder) / "index"
+                git(self.worktree, "read-tree", tree, index=index)
+                listing = ("ls-files", "--cached", "--ignored", "--exclude-standard", "-z")
+                ignored = git(self.worktree, *listing, index=index).split("\0")
+                reject("Ignored files are not part of a slice", added.intersection(ignored))
+        links = {n: meta[3] for n, meta in files.items() if meta[1] == "120000"}
+        if links:
+            if on_disk:
+                escaped = [n for n, sha in links.items() if self._escapes(n, sha)]
+            else:
+                escaped = self._historical_escapes(tree, links)
+            reject("A link leaves the worktree or reaches a protected file", escaped)
         if budget.allowed_globs is not None and files:
             names = (*difference, "--name-only", self.base_sha, tree, "--")
             specs = [f":(glob){pattern}" for pattern in budget.allowed_globs]
@@ -312,7 +382,42 @@ class Jail:
         lines = self._changed_lines(tree)
         if lines > budget.max_diff_lines:
             reject(f"{lines} lines changed; the limit is {budget.max_diff_lines}", files)
-        return tree, tuple(sorted(files))
+        return tuple(sorted(files))
+
+    def _historical_escapes(self, tree: str, changed: Collection[str]) -> list[str]:
+        """Resolve links in this revision, even when the next commit removed their targets."""
+        rows = git(self.worktree, "ls-tree", "-r", "-z", tree).split("\0")
+        links = {}
+        for row in rows:
+            if row.startswith("120000 "):
+                meta, path = row.split("\t", 1)
+                key = path_key(path)
+                if key in links:
+                    raise JailViolation("Ambiguous link paths in published history", [path])
+                links[key] = meta.split()[2]
+
+        def escapes(name: str) -> bool:
+            pending = list(reversed(PurePosixPath(name).parts))
+            resolved: list[str] = []
+            hops = 0
+            while pending:
+                part = pending.pop()
+                if part == "..":
+                    if not resolved:
+                        return True
+                    resolved.pop()
+                    continue
+                resolved.append(part)
+                if sha := links.get(path_key("/".join(resolved))):
+                    hops += 1
+                    target = PurePosixPath(git(self.worktree, "cat-file", "blob", sha))
+                    if target.is_absolute() or hops > 40:
+                        return True
+                    resolved.pop()
+                    pending.extend(reversed(target.parts))
+            return is_protected("/".join(resolved), self.declared)
+
+        return [name for name in changed if escapes(name)]
 
     def _escapes(self, name: str, sha: str) -> bool:
         target = git(self.worktree, "cat-file", "blob", sha)
@@ -329,61 +434,36 @@ class Jail:
         patch = git(self.worktree, *diff, "-p", "-U0", self.base_sha, tree)
         return max(sum(map(int, numbers)), len(patch) // _BYTES_PER_LINE)
 
-    def review_diff(self, commit: str, limit: int) -> str:
-        """Return complete UTF-8 evidence or leave inspection to the reviewer."""
-        # Unchanged context can dwarf the write budget. Read bounded bytes, before
-        # subprocess text mode could normalize a line-ending change away.
-        flags = (
-            "--no-commit-id",
-            "--no-color",
-            "--no-renames",
-            "--no-ext-diff",
-            "--no-textconv",
-            "--no-relative",
-            "--text",
-            "--ignore-submodules=none",
-        )
-        with tempfile.TemporaryDirectory() as folder:
-            output = Path(folder) / "review.diff"
-            git(
-                self.worktree,
-                "diff-tree",
-                "-r",
-                "-p",
-                "-U8",
-                *flags,
-                f"--output={output}",
-                self.base_sha,
-                commit,
-                "--",
-            )
-            with output.open("rb") as stream:
-                data = stream.read(limit + 1)
-        if len(data) > limit or b"\x00" in data or b"\r" in data:
-            return ""
-        try:
-            return data.decode("utf-8")
-        except UnicodeDecodeError:
-            return ""
-
     def _commit(self, tree: str, message: str, *parents: str) -> str:
         above = [part for parent in parents for part in ("-p", parent)]
         return git(self.root, "commit-tree", tree, *above, "-F", "-", stdin=message).strip()
 
-    def commit(self, tree: str, message: str) -> str:
-        commit = self._commit(tree, message, self.base_sha)
-        git(self.root, "update-ref", self.ref, commit)
-        git(self.worktree, "reset", "-q", commit)
-        self.verify_publishable(commit)
-        return commit
-
     def verify_publishable(self, commit: str) -> None:
-        """Prove that disk, index and commit agree, and that only one commit is new."""
-        tree, _ = self.check_write_scope()
-        head = git(self.worktree, "rev-parse", "HEAD", "HEAD^{tree}", "HEAD^@").split()
+        """Require the exact reviewed HEAD and a scoped linear history from the pinned base."""
+        tree, files = self.check_write_scope()
+        head = git(self.worktree, "rev-parse", "HEAD", "HEAD^{tree}").split()
         index = git(self.worktree, "write-tree").strip()
-        if head != [commit, tree, self.base_sha] or index != tree:
+        if head != [commit, tree] or index != tree:
             raise JailViolation("The worktree no longer matches the reviewed commit")
+        # A final diff alone cannot see files added and removed in earlier commits. Check
+        # every tree that the push would publish, including paths later reverted.
+        log = ("rev-list", "--first-parent", "--reverse", "--no-commit-header", "--format=%H %T %P")
+        rows = git(self.worktree, *log, f"{self.base_sha}..{commit}").splitlines()
+        parent = self.base_sha
+        touched = set(files)
+        for row in rows:
+            revision, snapshot, *parents = row.split()
+            if parents != [parent]:
+                raise JailViolation("Publication requires linear history from the pinned base")
+            if revision != commit:
+                touched.update(self._check_tree(snapshot, on_disk=False))
+            parent = revision
+        if not rows or parent != commit:
+            raise JailViolation("Publication requires linear history from the pinned base")
+        if len(touched) > self.budget.max_files:
+            raise JailViolation(
+                f"History exceeds the limit of {self.budget.max_files} files", touched
+            )
         listing = ("status", "--porcelain", "--untracked-files=all", "--ignore-submodules=all")
         if status := git(self.worktree, *listing):
             raise JailViolation("The worktree has uncommitted changes", status.splitlines())

@@ -1,4 +1,4 @@
-"""Repository contract for the bounded-slice workflow: repos.yaml and proof gates.
+"""Repository settings for unattended tracker intake: repos.yaml and proof gates.
 
 repos.yaml is operator-owned and lives outside every repository, so a checkout can
 never choose the command that proves it. This module only parses that contract and
@@ -7,6 +7,7 @@ derives a gate from committed markers. It runs nothing and calls no provider.
     repos:
       example:
         path: ~/code/example
+        bootstrapCommand: [make, setup]
         gateCommand: [make, verify]
         baseBranch: main
         allowedWriteGlobs: ["src/**", "tests/**"]
@@ -31,10 +32,52 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator
 
 
+class DraftCommands(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    probe: tuple[str, ...] = ()
+    create: tuple[str, ...] = Field(min_length=1)
+
+
 class RepoSpec(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     path: Path
+    owner_principal_refs: tuple[str, ...] = Field(default=(), alias="ownerPrincipalRefs")
+    queue_state: str = Field(default="Todo", alias="queueState", min_length=1)
+    working_state: str = Field(default="In Progress", alias="workingState", min_length=1)
+    review_state: str = Field(default="In Review", alias="reviewState", min_length=1)
+    owner_label: str = Field(default="needs-owner", alias="ownerLabel", min_length=1)
+    queue_label: str = Field(default="stackos", alias="queueLabel", min_length=1)
+    stage_timeout_minutes: StrictInt = Field(default=60, alias="stageTimeoutMinutes", ge=1, le=720)
+    tracker_actions: tuple[dict[str, Any], ...] | None = Field(
+        default=None, alias="trackerActions", min_length=1
+    )
+    draft_pr_commands: dict[str, DraftCommands] = Field(
+        default_factory=lambda: {
+            "github.com": DraftCommands(
+                probe=("gh", "auth", "status", "--hostname", "github.com"),
+                create=(
+                    "gh",
+                    "pr",
+                    "create",
+                    "--repo",
+                    "{repo}",
+                    "--draft",
+                    "--base",
+                    "{base}",
+                    "--head",
+                    "{branch}",
+                    "--title",
+                    "{title}",
+                    "--body-file",
+                    "{body_file}",
+                ),
+            )
+        },
+        alias="draftPrCommands",
+    )
+    bootstrap_command: tuple[str, ...] | None = Field(default=None, alias="bootstrapCommand")
     gate_command: tuple[str, ...] | None = Field(default=None, alias="gateCommand")
     base_branch: str | None = Field(default=None, alias="baseBranch", min_length=1)
     allowed_write_globs: tuple[str, ...] | None = Field(default=None, alias="allowedWriteGlobs")
@@ -50,10 +93,12 @@ class RepoSpec(BaseModel):
             raise ValueError("path must be absolute")
         return expanded
 
-    @field_validator("gate_command", "allowed_write_globs")
+    @field_validator("gate_command", "bootstrap_command", "allowed_write_globs")
     @classmethod
     def _nonempty(cls, value: tuple[str, ...] | None) -> tuple[str, ...] | None:
-        if value is not None and (not value or any(not item.strip() for item in value)):
+        if value is not None and (
+            not value or any(not item.strip() or "\x00" in item for item in value)
+        ):
             raise ValueError("must be a list of non-empty strings")
         return value
 
