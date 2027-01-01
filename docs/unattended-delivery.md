@@ -40,13 +40,13 @@ for validation rules.
 | --- | --- |
 | `path`, `projectId` | The primary Git checkout and an optional check on the bound project ID. |
 | `baseBranch` | The remote base. Defaults to the remote’s symbolic HEAD. |
-| `queueState`, `queueLabel` | Both must match for watch intake. Defaults are `Todo` and `stackos`. Give projects sharing a tracker distinct queues. |
+| `queueState`, `queueLabel` | Both must match for watch intake. Defaults are `Todo` and `stackos`. Give projects or separate watcher hosts sharing a tracker distinct queues. |
 | `workingState`, `reviewState` | Default states are `In Progress` and `In Review`. |
 | `ownerLabel`, `ownerPrincipalRefs` | The attention label defaults to `needs-owner`. Only listed tracker principal references can answer Decision Cards. An empty list disables comment-based resume. |
 | `bootstrapCommand` | Optional argument list to hydrate ignored inputs before handoff and on a safe base refresh. Make it repeatable. |
 | `gateCommand` | Argument list for the final local gate. If omitted, a proof command must be discoverable in the committed base. |
 | `stageTimeoutMinutes` | Time limit for each bootstrap or gate command, default 60. |
-| `allowedWriteGlobs`, `maxFiles`, `maxDiffLines` | Relative path restrictions and publication limits. Default limits are 10 files and 600 changed lines. Protected paths always take precedence. |
+| `allowedWriteGlobs`, `maxFiles`, `maxDiffLines` | Relative path restrictions and publication limits. Default limits are 30 files (counted across the union of branch commits) and 2500 changed lines (or 200-byte patch equivalents). Protected paths always take precedence. |
 | `trackerActions` | Optional replacement for the [default tracker mappings](../plugins/engineering/scripts/tracker_actions.yaml). These are controller actions, separate from step grants. |
 | `draftPrCommands` | Commands by forge hostname. The GitHub default probes authentication and creates a draft with the GitHub CLI. Supply a draft creator for other forges. |
 
@@ -80,10 +80,18 @@ repository selector. A project ID or slug also selects a bound repository.
 - Watch polls existing tasks and owner replies before taking queued issues.
   `--once` performs one pass. A queued or running task stays with the daemon
   when the CLI exits. Run watch again to collect its result.
+- Repository leases live in the local `state_dir` (`headless/slice_leases.json`)
+  and coordinate processes on one machine only. Do not point `watch` on two
+  machines at the same tracker queue label simultaneously, or both hosts can
+  claim and branch the same issue concurrently.
 - The daemon handles admission, directory ownership, capacity, planning,
   executable child tickets, result validation, independent review, retained
-  native sessions and repair limits. Inspect the reported workflow task in
-  StackOS. Pause or take control through the normal task controls.
+  native sessions and repair limits through the same workflow engine, StackOS
+  resources and step-granted connectors as UI runs. Unlike interactive UI
+  sessions, `main_agent` does not hold a clarification chat; workflow steps
+  dispatch directly to their assigned roles and stop on a Decision Card when
+  blocked. Inspect the reported workflow task in StackOS, or pause and take
+  control through the normal task controls.
 
 ## Isolation and evidence
 
@@ -104,7 +112,11 @@ uses a strict per-launch configuration containing only the verified StackOS
 bridge and denies its browser tools. Antigravity denies unrelated servers and
 checks the linked Git directory before granting builders and reviewers read
 access to the checkout and shared Git metadata. Review launches also deny
-file writes and disable optional Git locks.
+file writes and disable optional Git locks. Because unrelated host MCP servers
+and `stackos/browser_*` tools are disabled during unattended turns, role
+instructions must rely on local CLI tools rather than external MCP servers, and
+browser-assisted flow scenarios must either run through local test CLIs in the
+worktree or be marked operator-owned or waived.
 
 Bootstrap, proof and agent processes lose controller credentials and normal
 Git push and forge sign-in routes. These safeguards assume trusted local
@@ -114,8 +126,10 @@ They do not contain arbitrary hostile processes.
 ## Holds and publication
 
 A stop produces a Decision Card with a fixed explanation and a local workflow
-reference. Host output and CLI diagnostics stay in the daemon’s evidence and
-local `.stackos/runs/<ISSUE>/` receipts. Inspect them before answering.
+reference. Because Decision Cards omit prompt text, questions and CLI
+diagnostics so local context never leaks to an external tracker, inspect the
+daemon’s task evidence (`workflow-<ID>`) and local `.stackos/runs/<ISSUE>/`
+receipts before answering.
 For a resumable hold, an owner can reply on the issue or return it to the
 configured queue. The cursor ignores earlier answers, unlisted authors and
 StackOS’s own comments. A reply authorizes continuation of the interrupted
@@ -134,8 +148,12 @@ requires local reconciliation.
 
 Publication requires both the completed task and completed plan. The adapter
 checks the exact committed HEAD, clean index and worktree, linear history,
-write limits and protected controls before and after the local gate. It
-creates the remote branch only if absent. For a configured forge, it waits
+write limits and protected controls before and after the local gate. Because
+`allowedWriteGlobs`, `maxFiles` and `maxDiffLines` are enforced on candidate
+retention and final publication rather than before planning, sizing those
+budgets below a multi-ticket change’s code, test and documentation footprint
+parks the finished run for manual reconciliation after agent turns complete.
+It creates the remote branch only if absent. For a configured forge, it waits
 for the draft URL before posting a Delivery Note and moving the issue to
 the review state. If creation is uncertain, check the forge before authorizing
 another attempt. A successful push is retained across tracker interruptions.

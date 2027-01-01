@@ -294,7 +294,12 @@ class Runner:
         return targets
 
     def _roles(self, target: Target, live: bool) -> frozenset[str]:
-        data = self.operation("tracker.get", project_id=target.project_id, include_graph=False)
+        data = self.operation(
+            "tracker.get",
+            project_id=target.project_id,
+            include_graph=False,
+            task_index_only=True,
+        )
         defaults = (data["tracker"]["config_json"] or {}).get("delivery") or {}
         paths = set()
         keys = dict.fromkeys((BUILDER, REVIEWER, *(defaults.get("agents") or {})))
@@ -359,7 +364,7 @@ class Runner:
         if draft:
             installed(draft["create"][0])
         budget = jails.WriteBudget(
-            spec.max_files or 10, spec.max_diff_lines or 600, spec.allowed_write_globs
+            spec.max_files or 30, spec.max_diff_lines or 2500, spec.allowed_write_globs
         )
         plan = Plan(
             target,
