@@ -44,8 +44,6 @@ STACKOS_TOOLS = (
     "browser_session_stop",
 )
 
-MISSING_STRUCTURED_OUTPUT = "Invalid Antigravity result: missing native structured_output."
-
 
 def permission_diagnostic(diagnostic: str) -> bool:
     """Recognize permission prose without inferring requiredness or failure."""
@@ -212,7 +210,7 @@ class _Stream:
             error = error or "Invalid Antigravity result: missing conversation identity."
         value = terminal.get("structured_output") if terminal is not None else None
         if not isinstance(value, dict):
-            error = error or MISSING_STRUCTURED_OUTPUT
+            error = error or "Invalid Antigravity result: missing native structured_output."
             value = None
         return AgentRunResult(
             0,
@@ -239,30 +237,6 @@ def decode_result(
     for line in text.splitlines():
         stream.feed(line)
     return stream.result()
-
-
-def extract_terminal_response_text(text: str) -> str | None:
-    """Return the final assistant text of one cleanly finished native stream.
-
-    Assistant text is weaker evidence than structured_output, so it is usable only
-    when the terminal event names the stream's own conversation, reports SUCCESS
-    and carries no error. Any malformed or conflicting event returns None.
-    """
-    stream = _Stream()
-    for line in text.split("\n"):
-        stream.feed(line)
-    terminal = stream.terminal
-    if (
-        stream.error is not None
-        or terminal is None
-        or stream.session is None
-        or terminal.get("conversation_id") != stream.session
-        or terminal.get("status") != "SUCCESS"
-        or terminal.get("error") is not None
-    ):
-        return None
-    response = terminal.get("response")
-    return response if isinstance(response, str) and response.strip() else None
 
 
 def _session_settings(
@@ -390,7 +364,7 @@ def run_agent(
         return AgentRunResult(None, error="Unsupported Antigravity permissions/provider/profile.")
     try:
         settings = _session_settings(sandbox, default_home(), unattended=unattended)
-        reads = _worktree_reads(project_dir) if sandbox == "normal" else []
+        reads = _worktree_reads(project_dir)
     except ValueError as exc:
         return AgentRunResult(None, error=str(exc))
     cli = resolve_antigravity_bin()
@@ -421,8 +395,8 @@ def run_agent(
         env["GIT_OPTIONAL_LOCKS"] = "0"
         if scoped or unattended:
             denied.append("write_file(*)")
-        if reads:
-            rules["allow"] = list(dict.fromkeys([*rules.get("allow", []), *reads]))
+    if reads:
+        rules["allow"] = list(dict.fromkeys([*rules.get("allow", []), *reads]))
     if denied:
         rules["deny"] = list(dict.fromkeys(denied))
     # Pin native permission policy, overriding a saved always-proceed preset.

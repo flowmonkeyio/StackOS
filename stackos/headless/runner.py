@@ -25,6 +25,7 @@ import yaml
 
 from stackos.artifacts import redact_secret_text, redact_secrets
 from stackos.backups.filesystem import atomic_json
+from stackos.cli_transport import DaemonAPIError
 from stackos.config import Settings, get_settings
 from stackos.headless import jail as jails
 from stackos.headless import lease as leases
@@ -37,7 +38,11 @@ from stackos.host_mcp.discovery import unattended_env
 from stackos.repositories.base import RepositoryError
 from stackos.repositories.tracker.setup import _delivery_role_defaults
 from stackos.repositories.tracker.workflow import workflow_step_ticket_key
-from stackos.task_delivery import _validate_execution_requirements
+from stackos.task_delivery import (
+    _replacement_reviewer,
+    _retired_inspection,
+    _validate_execution_requirements,
+)
 from stackos.workflows import template_loader as templates
 from stackos.workflows.template_schema import ActionContractSpec
 from stackos.workspace_identity import path_fingerprint
@@ -292,8 +297,12 @@ class Runner:
         data = self.operation("tracker.get", project_id=target.project_id, include_graph=False)
         defaults = (data["tracker"]["config_json"] or {}).get("delivery") or {}
         paths = set()
-        for key in (BUILDER, REVIEWER):
-            role = _delivery_role_defaults(defaults, key)
+        keys = dict.fromkeys((BUILDER, REVIEWER, *(defaults.get("agents") or {})))
+        roles = [(key, _delivery_role_defaults(defaults, key)) for key in keys]
+        # Main launch preferences are distinct from the workflow's mapped roles.
+        if defaults.get("main_agent") is not None:
+            roles.append(("main_agent", defaults["main_agent"]))
+        for key, role in roles:
             source = role.get("source_ref") or {}
             if file := source.get("source_path"):
                 paths.add(file)
@@ -313,9 +322,6 @@ class Runner:
                 require(definition.unattended_cli(sandbox, live), f"No compatible CLI for {key}")
             elif definition and definition.cli:
                 require(definition.cli(target.root), f"Install the CLI for {key}")
-        for choice in [defaults.get("main_agent"), *(defaults.get("agents") or {}).values()]:
-            if path := ((choice or {}).get("source_ref") or {}).get("source_path"):
-                paths.add(path)
         return jails.declared_role_paths(target.root, paths)
 
     def plan(self, target: Target, live: bool) -> Plan:
@@ -477,18 +483,19 @@ def configured_command(command: list[str], cwd: Path, control: Any, **values: st
     return str(printed)
 
 
-def _review_replacement(ticket: Json) -> Json:
+def _review_replacement(ticket: Json, delivery: Json) -> Json | None:
     """Pin the original candidate and reviewer for the daemon's replacement protocol."""
     evidence = (ticket.get("completion_evidence_json") or {}).get("automatic_delivery") or {}
     session = (evidence.get("sessions") or {}).get("review") or {}
     sha = (evidence.get("candidate") or {}).get("commit_sha")
-    if not (session.get("thread_id") and session.get("agent_snapshot") and sha):
-        raise JailViolation("The stopped review needs manual reconciliation")
-    digest = hashlib.sha256(json.dumps(session["agent_snapshot"], sort_keys=True).encode())
+    reviewer = _replacement_reviewer(delivery, evidence)
+    if not reviewer or not sha or not evidence.get("attempt"):
+        return None
+    digest = hashlib.sha256(json.dumps(reviewer, sort_keys=True).encode())
     return {
         "ticket_key": ticket["key"],
         "expected_attempt": evidence["attempt"],
-        "expected_review_thread_id": session["thread_id"],
+        "expected_review_thread_id": session.get("thread_id"),
         "expected_candidate_commit_sha": sha,
         "expected_reviewer_snapshot_digest": digest.hexdigest(),
         "reason": "Owner requested independent review of the retained candidate",
@@ -566,7 +573,12 @@ class Delivery:
                 self._record("stopped", error=explain(exc))
                 if self.state and self.lease.held:
                     return self._park(
-                        "controller_check", resumable=not isinstance(exc, JailViolation)
+                        "controller_check",
+                        resumable=not isinstance(exc, JailViolation)
+                        and not (
+                            isinstance(exc, DaemonAPIError)
+                            and exc.status_code in {400, 403, 404, 409, 412, 422}
+                        ),
                     )
             raise
 
@@ -646,6 +658,62 @@ class Delivery:
             )
         require(code == 0 and not guard.timed_out, f"{stage} failed")
 
+    def _recovery(self, plan: Json, tickets: list[Json], delivery: Json) -> Json | None:
+        """Offer a reply only for a supported rehandoff. Recheck on the reply."""
+        if delivery["status"] == "paused":
+            return {}
+        stop = delivery.get("stop_context") or {}
+        if delivery["status"] != "stopped" or stop.get("code") not in {
+            "agent_blocked",
+            "agent_failed",
+            "native_failure",
+            "output_validation",
+        }:
+            return None
+        ticket = next((t for t in tickets if t["key"] == delivery.get("ticket_key")), None)
+        if not ticket or plan["status"] not in {"started", "failed"}:
+            return None
+        phase = stop.get("phase")
+        evidence = (ticket.get("completion_evidence_json") or {}).get("automatic_delivery") or {}
+        if any(
+            ticket["key"] == workflow_step_ticket_key(plan["id"], s["step_id"])
+            for s in plan["steps"]
+        ):
+            if evidence.get("sessions", {}).get(phase, {}).get("thread_id") or (
+                phase == "review" and _retired_inspection(evidence.get("review", {}), delivery)
+            ):
+                return {}
+            return None
+        if (
+            plan["status"] != "started"
+            or ticket.get("status") not in {"in-progress", "failed"}
+            or ticket.get("blocked_by")
+            or not any(
+                s["status"] == "running" and s["id"] == ticket.get("run_plan_step_id")
+                for s in plan["steps"]
+            )
+        ):
+            return None
+        if (
+            phase == "delivery"
+            and stop["code"] == "agent_blocked"
+            and ticket.get("blocker_reason")
+            and evidence.get("delivery", {}).get("validated_outcome") == "blocked"
+            and evidence.get("sessions", {}).get("delivery", {}).get("thread_id")
+        ):
+            return {"unblock": ticket["key"]}
+        if phase != "review":
+            return None
+        request = _review_replacement(ticket, delivery)
+        if (
+            request is None
+            or evidence["review"].get("launch", {}).get("inspection_head")
+            != request["expected_candidate_commit_sha"]
+        ):
+            return None
+        self.jail.verify_publishable(request["expected_candidate_commit_sha"])
+        return {"replace_review": request}
+
     def _sync(self, row: Json, watch: bool) -> Json:
         spec = self.plan.target.spec
         if not self.state.get("plan_id"):
@@ -723,12 +791,21 @@ class Delivery:
             return self._publish(delivery["completed_head"])
         if status == "manual":
             return self._park("manual", resumable=False)
-        if status and not row.get("parked"):
-            code = (delivery.get("stop_context") or {}).get("code", "review_hold")
-            if (delivery.get("stop_context") or {}).get("phase") == "review":
-                self.state["review_head"] = git(self.jail.worktree, "rev-parse", "HEAD").strip()
-            self._record("hold", status=status, code=code, detail=delivery.get("reason"))
-            return self._park(code, resumable=code not in {"repair_limit", "candidate_validation"})
+        recovery: Json = {}
+        if status:
+            try:
+                request = self._recovery(plan, tasks["tickets"], delivery)
+            except (RepositoryError, JailViolation, GitError) as exc:
+                self._record("reconciliation", error=explain(exc))
+                request = None
+            if not row.get("parked") or request is None:
+                stop = delivery.get("stop_context") or {}
+                code = stop.get("code", "review_hold")
+                if request is not None and stop.get("phase") == "review":
+                    self.state["review_head"] = git(self.jail.worktree, "rev-parse", "HEAD").strip()
+                self._record("hold", status=status, code=code, detail=delivery.get("reason"))
+                return self._park(code, resumable=request is not None)
+            recovery = request
         if retained := self.state.get("review_head"):
             if retained == self.jail.base_sha:
                 require(
@@ -784,23 +861,6 @@ class Delivery:
             return self._park("workflow_closed", resumable=False)
         step = next((s for s in plan["steps"] if s["status"] in {"running", "blocked"}), None)
         step = step or next(s for s in plan["steps"] if s["status"] == "pending")
-        recovery: Json = {}
-        if status == "stopped" and delivery.get("ticket_key"):
-            ticket = next(t for t in tasks["tickets"] if t["key"] == delivery["ticket_key"])
-            stop = delivery.get("stop_context") or {}
-            if ticket["key"] != workflow_step_ticket_key(plan_id, step["step_id"]):
-                if stop.get("phase") == "review":
-                    # An ordinary ticket's successful delivery must never be redispatched.
-                    # Only the engine can authorize replacement and retire the old review.
-                    request = _review_replacement(ticket)
-                    self.jail.verify_publishable(request["expected_candidate_commit_sha"])
-                    recovery = {"replace_review": request}
-                elif stop.get("code") == "agent_blocked" and ticket.get("blocker_reason"):
-                    self.op(
-                        "tracker.updateTicket",
-                        ticket_key=ticket["key"],
-                        patch_json={"blocker_reason": None},
-                    )
         if not self.tracker.move(self.issue, spec.working_state, self.issue.state):
             return {"outcome": "skipped"}
         self.cursor.claim(self.lease, self.issue)
@@ -815,6 +875,12 @@ class Delivery:
                     reason="Owner replied on the tracked issue",
                 )
             else:
+                if blocked := recovery.pop("unblock", None):
+                    self.op(
+                        "tracker.updateTicket",
+                        ticket_key=blocked,
+                        patch_json={"status": "not-started", "blocker_reason": None},
+                    )
                 receipt = self.op(
                     "tracker.startDelivery",
                     task_key=task_key,

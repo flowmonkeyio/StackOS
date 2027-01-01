@@ -69,9 +69,11 @@ Replace the bracketed values with the external issue key and the local
 repository selector. A project ID or slug also selects a bound repository.
 
 - Preflight checks project binding, delivery settings, workflow validation,
-  host capabilities, the fetched base, proof configuration, tracker access and
-  configured forge probe. Live Codex discovery checks both execution flags and
-  MCP listing. `--offline` still uses the local daemon and the last fetched base.
+  the fetched base, proof configuration, tracker access and the configured
+  forge probe. Every configured role, including the main agent and specialists,
+  must have a supported host, sandbox and CLI before intake. Live Codex
+  discovery checks both execution flags and MCP listing. `--offline` still uses
+  the local daemon and the last fetched base.
   It skips remote fetch, tracker sign-in and forge probes.
 - A dry run checks intake and reads the issue without moving it or creating a
   worktree. Explicit delivery follows one issue until publication or a hold.
@@ -95,13 +97,18 @@ base. StackOS preserves ignored files and refuses collisions. It snapshots
 displaced work under `refs/stackos/` before resetting tracked content. A change
 that would invalidate retained work or accepted proof requires reconciliation.
 
-Agent turns retain the active workflow step’s StackOS MCP grants. Codex must
-resolve the StackOS bridge to the current worktree and daemon. Antigravity
-inspection verifies the linked Git directory and allows reads of the checkout
-and its shared Git metadata. Scoped launches inspect configured MCP servers
-and enabled plugins and deny unrelated servers. Bootstrap, proof and agent
-processes lose controller credentials and normal Git push and forge sign-in
-routes. These safeguards assume trusted local commands and agent apps.
+Agent turns retain the active workflow step’s StackOS MCP grants. Codex pins
+the verified bridge to the worktree, disables apps and plugins, and checks
+the effective MCP list again after disabling unrelated servers. Claude Code
+uses a strict per-launch configuration containing only the verified StackOS
+bridge and denies its browser tools. Antigravity denies unrelated servers and
+checks the linked Git directory before granting builders and reviewers read
+access to the checkout and shared Git metadata. Review launches also deny
+file writes and disable optional Git locks.
+
+Bootstrap, proof and agent processes lose controller credentials and normal
+Git push and forge sign-in routes. These safeguards assume trusted local
+commands and agent apps.
 They do not contain arbitrary hostile processes.
 
 ## Holds and publication
@@ -113,7 +120,14 @@ For a resumable hold, an owner can reply on the issue or return it to the
 configured queue. The cursor ignores earlier answers, unlisted authors and
 StackOS’s own comments. A reply authorizes continuation of the interrupted
 work, including independent review of the same committed candidate when
-eligible. The daemon verifies retained session and candidate identities.
+eligible. On an ordinary child ticket the daemon preserves the successful
+delivery, its repair count and the owner’s replies. It checks the running
+parent step and exact clean commit before replacing a stopped reviewer.
+If the host failed before creating a thread, the daemon requires evidence
+that the read-only launch finished, retired and inspected that same commit.
+A missing thread alone never authorizes a retry. Unverifiable stops require
+local reconciliation.
+
 A failed publication gate can be retried without launching an agent.
 A manual takeover, changed protected files or an unverifiable candidate
 requires local reconciliation.

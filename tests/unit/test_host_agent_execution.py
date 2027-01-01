@@ -1194,7 +1194,6 @@ def test_codex_managed_cancellation_without_task_route(project, monkeypatch, pay
     assert result.result == (final if payload == "valid" else None)
     assert result.error.startswith("Codex invocation cancelled by managed process control.")
     assert ("Invalid Codex result" in result.error) is (payload in {"not JSON", "wrong schema"})
-    assert "cancelled-thread" in result.raw_text, "a caller must see what was already said"
 
 
 @pytest.mark.parametrize("valid_final", [True, False])
@@ -1875,7 +1874,7 @@ def test_unattended_codex_overrides_native_settings_and_rejects_dotted_mcp_names
     monkeypatch.setattr(codex, "_run_codex", listing)
     monkeypatch.setattr(codex.subprocess, "run", execute)
     if not trouble:
-        effective = codex.without_mcp_servers(
+        effective = codex.isolated_mcp_overrides(
             tmp_path,
             "/native/codex",
             ["-c", 'model_reasoning_summary="concise"', "-c", "features.plugins=true"],
@@ -1902,7 +1901,21 @@ def test_unattended_codex_overrides_native_settings_and_rejects_dotted_mcp_names
 
 
 @pytest.mark.parametrize("resume", [None, "owned"])
-@pytest.mark.parametrize("failure", ["", "masked", "credentials", "disabled", "root", "daemon"])
+@pytest.mark.parametrize(
+    "failure",
+    [
+        "",
+        "masked",
+        "credentials",
+        "disabled",
+        "root",
+        "daemon",
+        "stubborn",
+        "drift",
+        "missing_cwd",
+        "missing_env",
+    ],
+)
 def test_scoped_codex_keeps_worktree_bridge_and_verifies_publication_limits(
     tmp_path, monkeypatch, resume, failure
 ):
@@ -1920,7 +1933,11 @@ Path("started").touch()
 assert sys.argv[1] == "exec" and "--approve-for-me" in sys.argv
 assert "mcp_servers.stackos.cwd=" + json.dumps(os.getcwd()) in sys.argv
 assert "mcp_servers.stackos.env.STACKOS_WORKSPACE_ROOT=" + json.dumps(os.getcwd()) in sys.argv
-assert not any(".enabled=false" in arg for arg in sys.argv)
+assert "mcp_servers.other.enabled=false" in sys.argv
+assert "mcp_servers.stackos.enabled=false" not in sys.argv
+for name in ("plugins", "apps"):
+    assert sys.argv[sys.argv.index(name) - 1] == "--disable"
+    assert "features." + name + "=false" in sys.argv
 assert os.environ["STACKOS_WORKSPACE_ROOT"] == os.getcwd()
 assert "GH_TOKEN" not in os.environ and os.environ["GH_CONFIG_DIR"] == "/dev/null"
 assert os.environ["GIT_CONFIG_PARAMETERS"].count("='https://'") == 1
@@ -1935,10 +1952,15 @@ print(json.dumps(dict(type="turn.completed")))
         assert unattended == "workspace-write"
         return str(cli)
 
+    verified = False
+
     def probe(binary, args, *, cwd, env):
+        nonlocal verified
         assert binary == str(cli) and cwd == tree
         assert "GH_TOKEN" not in env and env["GH_CONFIG_DIR"] == "/dev/null"
+        assert "features.plugins=false" in args and "features.apps=false" in args
         if args[0] == "sandbox":
+            assert verified
             assert f'mcp_servers.stackos.cwd="{tree}"' in args
             shown = [f"{k}={v}" for k, v in env.items()]
             if failure == "masked":
@@ -1947,14 +1969,23 @@ print(json.dumps(dict(type="turn.completed")))
                 shown.append("GH_TOKEN=restored")
             return subprocess.CompletedProcess(args, 0, "\n".join(shown), "")
         assert args[-3:] == ["mcp", "list", "--json"]
+        verified = "mcp_servers.other.enabled=false" in args
+        if verified:
+            assert f'mcp_servers.stackos.cwd="{tree}"' in args
+            assert f'mcp_servers.stackos.env.STACKOS_WORKSPACE_ROOT="{tree}"' in args
         bridge = codex.resolve_bridge_command(runtime="codex")
         server = {"type": "stdio", "command": bridge[0], "args": bridge[1:]}
+        if verified and failure != "missing_cwd":
+            server["cwd"] = str(tree)
+        if verified and failure != "missing_env":
+            server["env"] = {"STACKOS_WORKSPACE_ROOT": str(tree)}
         if failure == "root":
             server["args"] += ["--workspace-root", str(tmp_path)]
-        if failure == "daemon":
-            server["env"] = {"STACKOS_PORT": "invalid"}
+        if failure == "daemon" or (verified and failure == "drift"):
+            server.setdefault("env", {})["STACKOS_PORT"] = "invalid"
         row = {"name": "stackos", "enabled": failure != "disabled", "transport": server}
-        return subprocess.CompletedProcess(args, 0, json.dumps([row]), "")
+        other = {"name": "other", "enabled": not verified or failure == "stubborn"}
+        return subprocess.CompletedProcess(args, 0, json.dumps([row, other]), "")
 
     monkeypatch.setattr(codex, "_select_codex_bin", select)
     monkeypatch.setattr(codex, "_run_codex", probe)
@@ -1974,6 +2005,7 @@ print(json.dumps(dict(type="turn.completed")))
         expected = {
             "masked": "GH_CONFIG_DIR",
             "credentials": "controller credentials",
+            "stubborn": "keeps these MCP servers on",
         }.get(failure, "StackOS bridge")
         assert expected in result.error and "GH_TOKEN=restored" not in result.error
     else:

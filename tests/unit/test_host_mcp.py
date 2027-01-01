@@ -169,33 +169,6 @@ def test_an_unattended_push_is_refused_whatever_address_the_remote_uses(
     assert "refused" not in git("remote", "get-url", "origin", env=env).stdout, "fetching works"
 
 
-def test_codex_output_stays_readable_when_its_result_breaks_the_schema(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    fake = tmp_path / "codex"
-    fake.write_text(
-        f"#!{sys.executable}\n"
-        "import json, sys\n"
-        "sys.stdin.read()\n"
-        "final = json.dumps({'answer': 'P1 finding', 'extra': 1})\n"
-        "open(sys.argv[sys.argv.index('-o') + 1], 'w').write(final)\n"
-        "print(json.dumps({'type': 'thread.started', 'thread_id': 't-1'}))\n"
-        "item = {'type': 'agent_message', 'text': final}\n"
-        "print(json.dumps({'type': 'item.completed', 'item': item}))\n",
-        encoding="utf-8",
-    )
-    fake.chmod(0o755)
-    monkeypatch.setattr(codex, "_select_codex_bin", lambda: str(fake))
-    schema = {
-        "type": "object",
-        "additionalProperties": False,
-        "properties": {"answer": {"type": "string"}},
-    }
-    result = codex.run_agent(tmp_path, "Role", "Prompt", schema, sandbox="read-only")
-    assert result.result is None
-    assert result.raw_text is not None and "P1 finding" in result.raw_text
-
-
 @pytest.mark.parametrize("launcher", [["/app/stackos"], ["/venv/python", "-m", "stackos"]])
 def test_bridge_command_equivalence_preserves_identity_and_custom_context(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, launcher: list[str]

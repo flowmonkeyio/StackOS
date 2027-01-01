@@ -159,20 +159,19 @@ def run_agent(
             *native_agent_overrides(native_settings or {}),
         ]
         env = subprocess_env_for_cli(codex_bin)
-        if unattended:
-            overrides = without_mcp_servers(project_dir, codex_bin, overrides)
-        if publication_root is not None and process_control is not None:
-            if publication_root.resolve() != project_dir:
-                raise ValueError("Codex publication controls target another directory")
-            # Probes and spawn independently fence the original environment, exactly once.
-            env[WORKSPACE_ROOT_ENV] = str(project_dir)
-            probe_env = process_control.launch_env(env)
-            if not unattended:
-                overrides += _workspace_route(project_dir, codex_bin, probe_env, overrides)
+        if fenced:
+            if publication_root is not None and process_control is not None:
+                if publication_root.resolve() != project_dir:
+                    raise ValueError("Codex publication controls target another directory")
+                # Probes and spawn independently fence the original environment, exactly once.
+                env[WORKSPACE_ROOT_ENV] = str(project_dir)
+                probe_env = process_control.launch_env(env)
+            else:
+                env = probe_env = unattended_env(env, project_dir)
+            overrides = isolated_mcp_overrides(
+                project_dir, codex_bin, overrides, env=probe_env, keep_stackos=not unattended
+            )
             _require_shell_env(project_dir, codex_bin, probe_env, overrides)
-        elif unattended:
-            env = unattended_env(env, project_dir)
-            _require_shell_env(project_dir, codex_bin, env, overrides)
     except ValueError as error:
         return AgentRunResult(None, error=str(error))
     return _exec_agent(
@@ -393,7 +392,6 @@ def _exec_agent(
                     thread_id=thread_id,
                     usage=usage,
                     error=execution_error,
-                    raw_text=None if private_diagnostics else stdout,
                 )
             if private_diagnostics:
                 return AgentRunResult(
@@ -413,7 +411,6 @@ def _exec_agent(
                 thread_id=thread_id,
                 usage=usage,
                 error=f"{native_detail}\n{detail}" if native_detail else detail,
-                raw_text=stdout,
             )
         validated = validate_agent_result(
             AgentRunResult(
@@ -422,7 +419,6 @@ def _exec_agent(
                 result=result,
                 usage=usage,
                 error=execution_error,
-                raw_text=None if private_diagnostics else stdout,
             ),
             output_schema,
             "Codex",
@@ -508,10 +504,15 @@ def native_agent_overrides(settings: dict[str, Any]) -> list[str]:
 _MCP_NAME = re.compile(r"[A-Za-z0-9_-]+\Z")
 
 
-def without_mcp_servers(
-    project_dir: Path, codex_bin: str, base_overrides: Sequence[str] = ()
+def isolated_mcp_overrides(
+    project_dir: Path,
+    codex_bin: str,
+    base_overrides: Sequence[str] = (),
+    *,
+    env: dict[str, str] | None = None,
+    keep_stackos: bool = False,
 ) -> list[str]:
-    """Switch every MCP server off over the full effective flag list, and prove none is left.
+    """Disable unrelated servers and verify effective settings before native launch.
 
     Native configuration layers are merged, so an empty mcp_servers table changes nothing.
     Plugin and app servers cannot be named in an override, so both `--disable` and `-c` layers
@@ -529,34 +530,46 @@ def without_mcp_servers(
         "features.apps=false",
     ]
     names: list[str] = []
-    for _ in range(2):
+    for verify in (False, True):
         arguments = [*overrides, "--cd", str(project_dir), "mcp", "list", "--json"]
-        result = _run_codex(codex_bin, arguments, cwd=project_dir)
+        result = _run_codex(codex_bin, arguments, cwd=project_dir, env=env)
         try:
-            names = [str(row["name"]) for row in json.loads(result.stdout) if row["enabled"]]
+            rows = json.loads(result.stdout)
+            if result.returncode or not isinstance(rows, list):
+                raise ValueError
+            names = []
+            for row in rows:
+                name = row["name"]
+                if not isinstance(name, str) or not name or not isinstance(row["enabled"], bool):
+                    raise ValueError
+                if row["enabled"] and not (keep_stackos and name == MCP_SERVER_NAME):
+                    names.append(name)
         except (ValueError, TypeError, KeyError):
             raise ValueError(
                 "Codex did not list its MCP servers, so none can be ruled out"
             ) from None
-        if result.returncode == 0 and not names:
+        if keep_stackos:
+            route = _workspace_route(project_dir, rows, require_pins=verify)
+            if not verify:
+                overrides += route
+        if verify:
+            break
+        if not names and not keep_stackos:
             return overrides
         if bad := next((n for n in names if not _MCP_NAME.fullmatch(n)), None):
             raise ValueError(f"Codex MCP server {bad!r} cannot be switched off on the command line")
         overrides += [arg for n in names for arg in ("-c", f"mcp_servers.{n}.enabled=false")]
-    raise ValueError(f"Codex keeps these MCP servers on: {', '.join(names) or 'unknown'}")
+    if names:
+        raise ValueError(f"Codex keeps these MCP servers on: {', '.join(names)}")
+    return overrides
 
 
-def _workspace_route(
-    root: Path, binary: str, env: dict[str, str], overrides: Sequence[str]
-) -> list[str]:
-    """Pin the existing StackOS bridge to this checkout without changing other servers."""
-    result = _run_codex(
-        binary, [*overrides, "--cd", str(root), "mcp", "list", "--json"], cwd=root, env=env
-    )
+def _workspace_route(root: Path, rows: list[dict[str, Any]], *, require_pins: bool) -> list[str]:
+    """Verify the effective StackOS bridge and pin it to this checkout."""
     try:
-        (row,) = (r for r in json.loads(result.stdout) if r["name"] == MCP_SERVER_NAME)
+        (row,) = (r for r in rows if r["name"] == MCP_SERVER_NAME)
         server = row["transport"]
-        if result.returncode or row["enabled"] is not True or server["type"] != "stdio":
+        if row["enabled"] is not True or server["type"] != "stdio":
             raise ValueError
         command = [server["command"], *server["args"]]
         actual = _bridge_context(command)
@@ -565,14 +578,12 @@ def _workspace_route(
             raise ValueError
         settings = actual[1]
         server_env = server.get("env") or {}
-        roots = (
-            settings["--workspace-root"],
-            server.get("cwd"),
-            server_env.get(WORKSPACE_ROOT_ENV),
-        )
+        pins = (server.get("cwd"), server_env.get(WORKSPACE_ROOT_ENV))
+        if require_pins and pins != (str(root), str(root)):
+            raise ValueError
         if any(
             value is not None and (not Path(value).is_absolute() or Path(value).resolve() != root)
-            for value in roots
+            for value in (settings["--workspace-root"], *pins)
         ):
             raise ValueError
         for key in ("--runtime", "--host", "--port", "--data-dir", "--state-dir"):

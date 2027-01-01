@@ -1909,15 +1909,7 @@ def _select_work(repo, plans, project_id, task_key, state):
     ) == recovery.get("replacement_id"):
         if target.status != TrackerItemStatus.IN_PROGRESS or target.blocked_by:
             raise _replacement_error("prerequisites", "Replacement review prerequisites changed")
-        if target.run_plan_step_id is not None:
-            plan = plans.get(target.run_plan_id, project_id=project_id)
-            if (
-                next(s for s in plan.steps if s.id == target.run_plan_step_id).status
-                != RunPlanStepStatus.RUNNING
-            ):
-                raise _replacement_error(
-                    "prerequisites", "Replacement review attachment step is not running"
-                )
+        _require_review_attachment(plans, project_id, state, target)
         return target, None, False
     for ticket in repo.delivery_ready(project_id=project_id, task_key=task_key):
         step = _workflow_step(plans, state, ticket)
@@ -2314,6 +2306,68 @@ def _review_replacement_replay(previous, request):
     return False
 
 
+def _replacement_reviewer(previous, evidence):
+    """Identify the retired reviewer without fabricating a native session."""
+    delivery = evidence.get("delivery", {})
+    review = evidence.get("review", {})
+    retired = evidence.get("sessions", {}).get("review") or {}
+    expected_role = (previous.get("agent_assignments") or {}).get(
+        previous.get("ticket_key"), "delivery_agent"
+    )
+    if (
+        delivery.get("validated_outcome") != "success"
+        or delivery.get("selected_role") != expected_role
+        or expected_role == "review_agent"
+        or review.get("selected_role") != "review_agent"
+        or review.get("validated_outcome") in {"success", "repair"}
+        or not evidence.get("sessions", {}).get("delivery")
+        or evidence.get("review_replacement_pending")
+        or (review.get("thread_id") is not None and review["thread_id"] != retired.get("thread_id"))
+        or any(
+            review.get("launch", {}).get(key) != value
+            for key, value in retired.items()
+            if key not in {"thread_id", "agent_snapshot"}
+        )
+    ):
+        return None
+    if retired.get("thread_id"):
+        return retired.get("agent_snapshot")
+    launch = review.get("launch", {})
+    stop = previous.get("stop_context") or {}
+    if (
+        previous.get("run_plan_id")
+        and stop.get("phase") == "review"
+        and stop.get("code") == "native_failure"
+        and launch.get("inspection_head") == evidence.get("candidate", {}).get("commit_sha")
+        and _retired_inspection(review, previous)
+    ):
+        reviewer = _ticket_agents(previous, evidence).get("review_agent")
+        if reviewer and (launch.get("agent"), launch.get("host_key")) == (
+            reviewer["name"],
+            reviewer["host_key"],
+        ):
+            return reviewer
+    return None
+
+
+def _require_review_attachment(plans, project_id, state, ticket):
+    if not state.get("run_plan_id"):
+        return
+    plan = plans.get(state["run_plan_id"], project_id=project_id)
+    if not any(
+        step.status == RunPlanStepStatus.RUNNING
+        and (
+            step.id == ticket.run_plan_step_id
+            if ticket.run_plan_step_id is not None
+            else step.step_id == state["step_id"]
+        )
+        for step in plan.steps
+    ):
+        raise _replacement_error(
+            "prerequisites", "Replacement review attachment step is not running"
+        )
+
+
 def _prepare_review_replacement(session, repo, project_id, task, previous, request):
     """Validate and stage one transition inside the existing admission transaction."""
     from stackos.artifacts import redact_secret_text
@@ -2328,9 +2382,10 @@ def _prepare_review_replacement(session, repo, project_id, task, previous, reque
         )
     ticket = repo.brief(project_id=project_id, ticket_key=request["ticket_key"]).ticket
     evidence = deepcopy((ticket.completion_evidence_json or {}).get("automatic_delivery", {}))
-    review, delivery = evidence.get("review", {}), evidence.get("delivery", {})
-    retired = evidence.get("sessions", {}).get("review", {})
+    delivery = evidence.get("delivery", {})
+    retired = evidence.get("sessions", {}).get("review") or {}
     candidate = evidence.get("candidate", {})
+    old_agent = _replacement_reviewer(previous, evidence)
     if (
         not previous.get("handoff_id")
         or previous.get("job_ref")
@@ -2342,16 +2397,7 @@ def _prepare_review_replacement(session, repo, project_id, task, previous, reque
         or previous.get("ticket_key") != ticket.key
         or _workflow_step(RunPlanRepository(session), previous, ticket) is not None
         or ticket.blocked_by
-        or delivery.get("validated_outcome") != "success"
-        or delivery.get("selected_role")
-        != (previous.get("agent_assignments") or {}).get(ticket.key, "delivery_agent")
-        or delivery.get("selected_role") == "review_agent"
-        or review.get("selected_role") != "review_agent"
-        or review.get("validated_outcome") in {"success", "repair"}
-        or not retired.get("thread_id")
-        or not retired.get("agent_snapshot")
-        or not evidence.get("sessions", {}).get("delivery")
-        or evidence.get("review_replacement_pending")
+        or not old_agent
     ):
         raise _replacement_error(
             "ineligible",
@@ -2360,14 +2406,8 @@ def _prepare_review_replacement(session, repo, project_id, task, previous, reque
         )
     if (
         evidence.get("attempt") != request["expected_attempt"]
-        or retired["thread_id"] != request["expected_review_thread_id"]
+        or retired.get("thread_id") != request["expected_review_thread_id"]
         or candidate.get("commit_sha") != request["expected_candidate_commit_sha"]
-        or (review.get("thread_id") is not None and review["thread_id"] != retired["thread_id"])
-        or any(
-            review.get("launch", {}).get(key) != value
-            for key, value in retired.items()
-            if key not in {"thread_id", "agent_snapshot"}
-        )
     ):
         raise _replacement_error(
             "stale_target", "Stopped review attempt, native identity or candidate changed"
@@ -2400,7 +2440,9 @@ def _prepare_review_replacement(session, repo, project_id, task, previous, reque
     digest = sha256(json.dumps(reviewer, sort_keys=True).encode()).hexdigest()
     if digest != request["expected_reviewer_snapshot_digest"]:
         raise _replacement_error("stale_snapshot", "Current resolved reviewer snapshot changed")
-    old_agent = retired["agent_snapshot"]
+    if not retired.get("thread_id") and reviewer != old_agent:
+        raise _replacement_error("stale_snapshot", "Pre-session reviewer settings changed")
+    _require_review_attachment(RunPlanRepository(session), project_id, previous, ticket)
     if any(reviewer.get(key) != old_agent.get(key) for key in ("host_key", "provider", "profile")):
         raise _replacement_error(
             "execution_identity", "Replacement must preserve reviewer host, provider and profile"
@@ -2435,7 +2477,7 @@ def _prepare_review_replacement(session, repo, project_id, task, previous, reque
     _archive_attempt(evidence)
     evidence["delivery"] = delivery
     evidence["delivery_reused_from_attempt"] = delivery_attempt
-    evidence["sessions"].pop("review")
+    evidence["sessions"].pop("review", None)
     evidence["repair_count"] = evidence.get(
         "repair_count", int(bool(evidence.get("repair_pass_used")))
     )
@@ -2556,7 +2598,9 @@ def _queue_delivery(session: Session, repo: TrackerRepository, project_id, task_
             task,
             changes.get("run_plan_id"),
             changes.get("step_id"),
-            starting=True,
+            # The original handoff step can have finished before a child ran.
+            # Replacement checks the child's live attachment in this transaction.
+            starting=replacement is None,
         )
         if replacement is None and reconciliation is None:
             _validate_start_placement(task, workflow=changes.get("run_plan_id") is not None)
@@ -4678,8 +4722,10 @@ def start_delivery(
             raise _replacement_error(
                 "settings_override", "Review replacement cannot override execution settings"
             )
-        replace_review = ReviewReplacement.model_validate(replace_review).model_dump(
-            exclude_none=True
+        validated = ReviewReplacement.model_validate(replace_review)
+        # Preserve explicit null thread pins and the original optional-source replay digest.
+        replace_review = validated.model_dump(
+            exclude={"reviewer_source"} if validated.reviewer_source is None else set()
         )
         if (previous.get("run_plan_id"), previous.get("step_id")) != (run_plan_id, step_id):
             raise _replacement_error("scope", "Replacement must retain its admitted workflow scope")
@@ -6029,7 +6075,6 @@ def run_delivery(
                 ):
                     final_usage = observed["usage"]
                 result_evidence = asdict(result)
-                del result_evidence["raw_text"]
                 if result.result is not None:
                     # Every lifetime path below can persist this observation,
                     # including cancellation/reopen and nonzero native exits.

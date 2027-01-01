@@ -200,7 +200,10 @@ class ReviewReplacement(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True)
     ticket_key: str = Field(min_length=1)
     expected_attempt: int = Field(gt=0)
-    expected_review_thread_id: str = Field(min_length=1)
+    expected_review_thread_id: str | None = Field(
+        min_length=1,
+        description="Exact review thread, or null for a verified retired pre-session inspection.",
+    )
     expected_candidate_commit_sha: str = Field(pattern=r"^[0-9a-f]{40}$")
     expected_reviewer_snapshot_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
     reason: str = Field(min_length=1, max_length=4000)

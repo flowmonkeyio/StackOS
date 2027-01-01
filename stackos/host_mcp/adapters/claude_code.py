@@ -57,20 +57,36 @@ def run_agent(
     if cli is None:
         return AgentRunResult(None, error="No Claude Code CLI was found by host discovery.")
     env = {**subprocess_env_for_cli(cli), "STACKOS_WORKSPACE_ROOT": str(project_dir.resolve())}
+    publication_root = process_control.publication_root if process_control else None
+    scoped = publication_root is not None and not unattended
     if unattended:
         if mcp_config_ref is not None or mcp_route_identity is not None:
             return AgentRunResult(None, error="An unattended run cannot have an MCP route.")
         env = unattended_env(env, project_dir)
     try:
+        if publication_root is not None and publication_root.resolve() != project_dir.resolve():
+            raise ValueError("Claude publication controls target another directory")
+        if scoped:
+            from stackos.host_mcp.service import task_mcp_route
+
+            verified = task_mcp_route(HOST_KEY, project_dir, mcp_config_ref, profile=profile)
+            if mcp_route_identity is not None and verified != mcp_route_identity:
+                raise ValueError("Frozen Claude MCP route changed before native launch")
+            mcp_route_identity = verified
         routed = (
             task_mcp_config(project_dir, mcp_config_ref)
-            if mcp_config_ref or mcp_route_identity
+            if mcp_config_ref is not None or mcp_route_identity is not None
             else None
         )
         if mcp_route_identity is not None:
             digest = hashlib.sha256(json.dumps(routed, sort_keys=True).encode()).hexdigest()
             if digest != mcp_route_identity.get("route_digest"):
                 raise ValueError("Frozen Claude MCP route changed before native launch")
+        if scoped:
+            # Check the full frozen route before projecting it to the step's bridge.
+            if routed is None or MCP_SERVER_NAME not in routed:
+                raise ValueError("Claude requires the StackOS bridge for this worktree")
+            routed = {MCP_SERVER_NAME: routed[MCP_SERVER_NAME]}
     except ValueError as exc:
         return AgentRunResult(None, error=str(exc))
     if model_reasoning_effort is not None:
@@ -100,7 +116,9 @@ def run_agent(
     ]
     if sandbox == "read-only":
         command += ["--tools", "Read,Glob,Grep"]
-    if sandbox == "read-only" or unattended:
+    if scoped:
+        command += ["--disallowedTools", "mcp__stackos__browser_*"]
+    elif sandbox == "read-only" or unattended:
         command += ["--disallowedTools", "mcp__*"]
     if model is not None:
         command += ["--model", model]
@@ -108,7 +126,7 @@ def run_agent(
         command += ["--effort", model_reasoning_effort]
     if resume_thread_id is not None:
         command += ["--resume", resume_thread_id]
-    if mcp_config_ref is not None or unattended:
+    if mcp_config_ref is not None or unattended or scoped:
         servers = {"mcpServers": routed or {}}
         command += ["--mcp-config", json.dumps(servers), "--strict-mcp-config"]
     native_version = _native_version(cli, project_dir)
@@ -143,7 +161,7 @@ def task_mcp_config(project_dir: Path, reference: dict[str, str] | None) -> dict
     from stackos.host_mcp.bridge import default_home
     from stackos.host_mcp.json_config import read_json_object
 
-    routes = read_mcp_config_ref(reference)[1] if reference else {MCP_SERVER_NAME: {}}
+    routes = read_mcp_config_ref(reference)[1] if reference is not None else {MCP_SERVER_NAME: {}}
     loaded = read_json_object(default_home() / ".claude.json")
     project = read_json_object(project_dir / ".mcp.json")
     if not loaded.ok or not project.ok:

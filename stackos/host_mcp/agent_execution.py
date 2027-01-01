@@ -407,7 +407,6 @@ def execute_json_agent(
         return AgentRunResult(
             process.returncode,
             error=f"Invalid {host} result: {detail}",
-            raw_text=process.stdout,
         )
     # A host may use this hook to revoke unsupported counters even when another
     # error already explains the result. Diagnostics must always be consumed.
@@ -421,7 +420,6 @@ def execute_json_agent(
         usage=None if usage_requires_complete_output and process_error else native.usage,
         model_observation=native.model_observation,
         diagnostics=native.diagnostics,
-        raw_text=process.stdout,
         error=process_error
         or native.error
         or diagnostic_error

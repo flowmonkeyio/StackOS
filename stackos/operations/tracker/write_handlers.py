@@ -190,7 +190,7 @@ async def tracker_start_delivery(
         run_plan_id=inp.run_plan_id,
         step_id=inp.step_id,
         agent_assignments=inp.agent_assignments,
-        replace_review=inp.replace_review.model_dump(exclude_none=True)
+        replace_review=inp.replace_review.model_dump(exclude_unset=True)
         if inp.replace_review
         else None,
         reconcile_candidate=inp.reconcile_candidate.model_dump()

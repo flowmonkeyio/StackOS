@@ -14,7 +14,7 @@ import pytest
 from stackos.host_mcp import run_agent, service
 from stackos.host_mcp.adapters import antigravity_execution as native
 from stackos.host_mcp.adapters.retired_gemini import remove_owned_registration
-from stackos.host_mcp.agent_execution import ManagedProcessControl, execute_json_agent
+from stackos.host_mcp.agent_execution import ManagedProcessControl
 from stackos.host_mcp.result import AgentRunResult, normalize_usage
 
 SCHEMA = {"type": "object", "properties": {"summary": {"type": "string"}}, "required": ["summary"]}
@@ -855,12 +855,16 @@ def test_an_unattended_session_denies_every_mcp_tool(tmp_path):
 
 
 @pytest.mark.parametrize("unattended", [True, False])
-def test_linked_review_inspects_unchanged_sibling_and_common_git_dir(
-    tmp_path, monkeypatch, unattended
+@pytest.mark.parametrize("phase", ["delivery", "review"])
+def test_linked_turn_inspects_unchanged_sibling_and_common_git_dir(
+    tmp_path, monkeypatch, unattended, phase
 ):
     """A native protocol double checks its grants before reading real worktree data."""
     from stackos.host_mcp import bridge
 
+    review = phase == "review"
+    sandbox = service.agent_review_sandbox("antigravity") if review else "workspace-write"
+    monkeypatch.delenv("GIT_OPTIONAL_LOCKS", raising=False)
     repo = tmp_path / "sample repo"
     tree = repo / ".worktrees" / "TASK-1"
     repo.mkdir()
@@ -909,7 +913,8 @@ if sys.argv[1:] == ["plugin", "list", "--json"]:
     sys.exit(0)
 settings = json.loads(sys.argv[sys.argv.index("--settings") + 1])
 assert settings["enableTerminalSandbox"] and not settings["allowNonWorkspaceAccess"]
-assert settings["toolPermission"] == "proceed-in-sandbox" and settings["agentMode"] == ""
+assert settings["toolPermission"] == "proceed-in-sandbox"
+assert settings["agentMode"] == {("" if review else "accept-edits")!r}
 assert "--add-dir" not in sys.argv and "--dangerously-skip-permissions" not in sys.argv
 rules = settings["permissions"]
 common = Path({str(repo.resolve())!r}) / ".git"
@@ -918,14 +923,14 @@ assert [r for r in rules["allow"] if not r.startswith("mcp(")] == [
 ]
 assert ("mcp(*)" in rules.get("deny", [])) is {unattended}
 assert ("mcp(stackos/toolbox_call)" in rules["allow"]) is {not unattended}
-assert "write_file(*)" in rules["deny"]
+assert ("write_file(*)" in rules["deny"]) is {review}
 if {not unattended}:
     assert "command(rm)" in rules["deny"]
     assert "mcp(stackos/browser_session_start)" in rules["deny"]
     assert all("mcp(" + name + "/*)" in rules["deny"] for name in
                ["personal-tool", "workspace-tool", "plugin-tool"])
     assert all(not r.startswith("mcp(") or r.startswith("mcp(stackos/") for r in rules["allow"])
-assert os.environ["GIT_OPTIONAL_LOCKS"] == "0"
+assert os.environ.get("GIT_OPTIONAL_LOCKS") == {("0" if review else None)!r}
 assert os.environ["GH_CONFIG_DIR"] == "/dev/null"
 assert os.environ["STACKOS_WORKSPACE_ROOT"] == str(Path.cwd())
 data = Path("sibling.py").read_text()
@@ -945,11 +950,17 @@ print(json.dumps(dict(event="result", result=dict(status="SUCCESS", conversation
         "Inspect the sibling module.",
         patch,
         SCHEMA,
-        sandbox=service.agent_review_sandbox("antigravity"),
+        sandbox=sandbox,
         unattended=unattended,
         mcp_route_identity=route,
         execution_scope=service.AgentExecutionScope(
-            1, "fixture", "child", "reviewer", 1, "review", restrict_publication=not unattended
+            1,
+            "fixture",
+            "child",
+            "reviewer" if review else "builder",
+            1,
+            phase,
+            restrict_publication=not unattended,
         ),
     )
     assert result.ok and not result.diagnostics, result.error
@@ -960,7 +971,7 @@ print(json.dumps(dict(event="result", result=dict(status="SUCCESS", conversation
     admin = Path(git(tree, "rev-parse", "--absolute-git-dir"))
     (admin / "gitdir").write_text(str(repo / ".git") + "\n")
     monkeypatch.setattr(native, "resolve_antigravity_bin", lambda: pytest.fail("must not launch"))
-    refused = native.run_agent(tree, "role", "packet", SCHEMA, sandbox="normal")
+    refused = native.run_agent(tree, "role", "packet", SCHEMA, sandbox=sandbox)
     assert not refused.ok and "worktree" in refused.error
 
 
@@ -1181,50 +1192,3 @@ def test_retired_cleanup_preserves_ambiguous_entries_byte_for_byte(tmp_path, ext
     )
     before = path.read_bytes()
     assert remove_owned_registration(tmp_path) is None and path.read_bytes() == before
-
-
-def test_terminal_response_text_requires_one_clean_matching_success():
-    def text(change=lambda events: None, **options):
-        events = documented_stream(**options)
-        change(events)
-        return native.extract_terminal_response_text("\n".join(json.dumps(e) for e in events))
-
-    expected = '{"summary":"untrusted assistant text"}'
-    assert text() == expected
-    assert text(structured=False) == expected
-    assert text(status="CANCELLED") is None
-    terminal_faults = (
-        {"conversation_id": "another-conversation"},
-        {"conversation_id": None},
-        {"error": "late failure"},
-        {"error": ""},
-        {"response": ""},
-    )
-    for fault in terminal_faults:
-        assert text(lambda events, fault=fault: events[-1]["result"].update(fault)) is None
-    assert text(lambda events: events.append(events[-1])) is None
-    assert native.extract_terminal_response_text('{"verdict": "PASS"}') is None
-    assert native.extract_terminal_response_text("") is None
-
-
-def test_raw_output_reaches_the_caller_without_changing_the_result(tmp_path, monkeypatch):
-    events = documented_stream(structured=False)
-    events[0]["init"]["cwd"] = str(tmp_path.resolve())
-    output = "\n".join(json.dumps(event) for event in events)
-    monkeypatch.setattr(
-        subprocess,
-        "run",
-        lambda command, **kwargs: subprocess.CompletedProcess(command, 0, output, ""),
-    )
-    result = execute_json_agent(
-        [sys.executable],
-        tmp_path,
-        "prompt",
-        SCHEMA,
-        "Antigravity",
-        native.decode_result,
-        {},
-    )
-    assert result.result is None and result.error == native.MISSING_STRUCTURED_OUTPUT
-    assert result.raw_text == output
-    assert output not in repr(result)

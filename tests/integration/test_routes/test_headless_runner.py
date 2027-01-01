@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import sys
 import time
+from dataclasses import replace
 
 import pytest
 
@@ -58,7 +59,7 @@ def test_handoff_and_owner_reply(world):
     assert workflow(world)["plan_id"] == plan
 
 
-def short_contract(world):
+def short_contract(world, *, delegate=False):
     # Keep scheduler, claims, mirrors, permissions and output validation real.
     steps = [
         {
@@ -79,9 +80,23 @@ def short_contract(world):
             "output_refs": ["assessment"],
         },
     ]
+    if delegate:
+        steps.insert(
+            1,
+            {
+                "id": "deliver",
+                "title": "Integrate",
+                "purpose": "Confirm the delegated work",
+                "depends_on": ["scope-work"],
+                "extensions": {"agent_assignment": "delivery_agent"},
+                "output_refs": ["integration"],
+            },
+        )
+        steps[-1]["depends_on"] = ["deliver"]
     outputs = [
         {"key": k, "name": k, "type": "object", "required": True, "schema": {"type": "object"}}
-        for k in ("candidate", "assessment")
+        for step in steps
+        for k in step["output_refs"]
     ]
     world.call(
         "workflowExtension.upsert",
@@ -170,6 +185,54 @@ def test_preflight_host_check_precedes_claim(world):
     assert tick["status"] == "failed"
     assert world.tracker.ticket("ZED-7")["stage"] == "Todo"
     assert not (world.root / ".stackos" / "runs").exists()
+    assert not world.launches
+
+
+def test_preflight_rejects_unsupported_main_host_before_claim(world):
+    runner = world.runner()
+    tracker = runner.operation("tracker.get", project_id=world.project_id, include_graph=False)
+    defaults = tracker["tracker"]["config_json"]["delivery"]
+    world.configure({**defaults, "main_agent": {"host_key": "unsupported"}})
+
+    check = runner.preflight(offline=True)
+    assert not check["ok"]
+    assert check["checks"]["sample"]["detail"] == "Unsupported host for main_agent"
+    tick = runner.watch_once()["sample"]
+    assert tick == {"status": "failed", "detail": "Unsupported host for main_agent"}
+    assert not world.tracker.calls
+    assert world.tracker.ticket("ZED-7")["stage"] == "Todo"
+    assert not world.launches
+
+
+def test_preflight_checks_specialist_cli_in_its_own_sandbox_before_claim(world):
+    world.assign(planner={"host_key": "auditor"})
+    probes = []
+
+    def probe(sandbox, live):
+        probes.append((sandbox, live))
+        return "available" if sandbox == "read-only" else None
+
+    lookup = headless.hosts._definition_by_key
+    auditor = replace(lookup("auditor"), unattended_cli=probe)
+    world.patch.setattr(
+        headless.hosts,
+        "_definition_by_key",
+        lambda key: auditor if key == "auditor" else lookup(key),
+    )
+    runner = world.runner()
+    check = runner.preflight(offline=True)
+    assert not check["ok"]
+    assert check["checks"]["sample"]["detail"] == "No compatible CLI for planner"
+    tick = runner.watch_once()["sample"]
+    assert tick == {"status": "failed", "detail": "No compatible CLI for planner"}
+    assert probes == [
+        ("read-only", False),
+        ("workspace-write", False),
+        ("read-only", True),
+        ("workspace-write", True),
+    ]
+    assert not world.tracker.calls
+    assert world.tracker.ticket("ZED-7")["stage"] == "Todo"
     assert not world.launches
 
 
@@ -433,3 +496,130 @@ def test_invalid_review_reuses_plan_and_preserves_diagnostics_locally(world, thr
     assert tick["status"] == "published", (tick, receipts(world))
     assert [turn["host"] for turn in world.launches] == ["workbench", "auditor", "auditor"]
     assert world.launches[-1].get("resume_thread_id") == thread
+
+
+def delegate_child(world, failure):
+    from stackos.host_mcp.result import AgentRunResult
+
+    short_contract(world, delegate=True)
+
+    def plan(folder, prompt):
+        plan_id = workflow(world)["plan_id"]
+        world.runner().operation(
+            "tracker.createTicket",
+            project_id=world.project_id,
+            run_plan_id=plan_id,
+            step_id="deliver",
+            key="implementation",
+            title="Apply tracked change",
+            dependency_keys=[f"workflow-{plan_id}-deliver"],
+            definition_of_done_json=["Commit the tracked change"],
+        )
+        return {**result(), "outputs": json.dumps({"candidate": {}})}
+
+    def implement(folder, prompt):
+        append_line(folder, prompt)
+        return {**result(), "outputs": json.dumps({"commit_sha": git(folder, "rev-parse", "HEAD")})}
+
+    def hold(folder, prompt):
+        if failure == "blocked":
+            return {
+                **result("blocked", "local-only"),
+                "outputs": json.dumps({"commit_sha": git(folder, "rev-parse", "HEAD")}),
+            }
+        if failure == "invalid":
+            return {**result(), "outputs": "invalid"}
+        return AgentRunResult(
+            1, thread_id=None if failure == "pre-session" else "review", error="local-only"
+        )
+
+    def review(folder, prompt):
+        return {**result(), "outputs": json.dumps({"commit_sha": git(folder, "rev-parse", "HEAD")})}
+
+    world.turns["workbench"] = [
+        plan,
+        implement,
+        lambda *_: {**result(), "outputs": '{"integration": {}}'},
+    ]
+    world.turns["auditor"] = [hold, review, approve]
+
+
+@pytest.mark.parametrize("failure", ["pre-session", "blocked", "invalid", "native"])
+def test_child_review_hold_resumes_without_redelivery(world, failure):
+    delegate_child(world, failure)
+    tick = poll(world)
+    assert tick["status"] == "parked", (tick, receipts(world))
+    assert len(world.launches) == 3, (tick, receipts(world))
+    plan_id = workflow(world)["plan_id"]
+
+    def child():
+        return world.runner().operation(
+            "tracker.brief", project_id=world.project_id, ticket_key="implementation"
+        )["ticket"]
+
+    held = child()
+    evidence = held["completion_evidence_json"]["automatic_delivery"]
+    sha = evidence["candidate"]["commit_sha"]
+    assert evidence["delivery"]["validated_outcome"] == "success"
+    assert bool(evidence["sessions"].get("review", {}).get("thread_id")) == (
+        failure != "pre-session"
+    )
+    assert bool(held["blocker_reason"]) == (failure == "blocked")
+    assert world.published("ZED-7") is None
+    assert "Reply here" in str(world.tracker.cards("ZED-7", "Decision Card"))
+    world.tracker.say("ZED-7", OWNER, "Continue independent inspection")
+    tick = poll(world)
+    assert tick["status"] == "published", (tick, receipts(world))
+    assert world.published("ZED-7") == sha
+    completed = child()
+    assert completed["run_plan_id"] == plan_id
+    assert len(world.tracker.cards("ZED-7", "Decision Card")) == 1
+    assert not completed["blocker_reason"]
+    accepted = completed["completion_evidence_json"]["automatic_delivery"]
+    assert accepted["delivery"] == evidence["delivery"]
+    assert accepted["repair_count"] == evidence["repair_count"]
+    assert accepted["review"]["validated_outcome"] == "success"
+    packets = [json.loads(prompt) for _, prompt in world.prompts]
+    ordinary = [packet for packet in packets if packet["workflow_step"] is None]
+    assert [p["phase"] for p in ordinary] == ["delivery", "review", "review"]
+    assert ordinary[-1]["candidate"]["commit_sha"] == sha
+    assert "Continue independent inspection" in ordinary[-1]["owner_replies"].values()
+    assert not ordinary[-1]["brief"]["ticket"]["blocker_reason"]
+
+
+def test_unverified_child_inspection_requires_reconciliation(world, monkeypatch):
+    delegate_child(world, "pre-session")
+    monkeypatch.setattr(task_delivery, "_native_retired", lambda *_: False)
+    assert poll(world)["status"] == "parked"
+    card = str(world.tracker.cards("ZED-7", "Decision Card"))
+    assert "Manual reconciliation" in card and "Reply here" not in card
+    world.tracker.say("ZED-7", OWNER, "Try again")
+    assert poll(world)["status"] == "idle"
+    assert len(world.launches) == 3
+    assert world.published("ZED-7") is None
+
+
+def test_child_review_rechecks_retained_candidate_on_reply(world):
+    delegate_child(world, "pre-session")
+    assert poll(world)["status"] == "parked"
+    append_line(world.root / ".worktrees" / "ZED-7", "")
+    world.tracker.say("ZED-7", OWNER, "Try again")
+    assert poll(world)["status"] == "parked"
+    assert "Manual reconciliation" in str(world.tracker.cards("ZED-7", "Decision Card")[-1])
+    assert len(world.launches) == 3
+    assert world.published("ZED-7") is None
+
+
+def test_blocked_child_delivery_resumes_its_own_session(world):
+    delegate_child(world, "blocked")
+    world.turns["workbench"].insert(1, lambda *_: result("blocked", "Clarify scope"))
+    world.turns["auditor"].pop(0)
+    assert poll(world)["status"] == "parked"
+    assert len(world.launches) == 2
+    world.tracker.say("ZED-7", OWNER, "Keep the original scope")
+    tick = poll(world)
+    assert tick["status"] == "published", (tick, receipts(world))
+    assert world.launches[2]["resume_thread_id"] == "workbench-2"
+    resumed = json.loads(world.prompts[2][1])
+    assert "Keep the original scope" in resumed["owner_replies"].values()
+    assert not resumed["brief"]["ticket"]["blocker_reason"]

@@ -3507,8 +3507,18 @@ def test_review_replacement_replay_after_workflow_closeout(
     )
     from stackos.headless.runner import _review_replacement
 
-    replacement = _review_replacement({"key": "work", "completion_evidence_json": before})
+    replacement = _review_replacement(
+        {"key": "work", "completion_evidence_json": before}, {"ticket_key": "work"}
+    )
     assert {**replacement, "reason": request["reason"]} == request
+    stale = deepcopy(before)
+    stale["automatic_delivery"]["review"]["thread_id"] = "another-thread"
+    assert (
+        _review_replacement(
+            {"key": "work", "completion_evidence_json": stale}, {"ticket_key": "work"}
+        )
+        is None
+    )
     repo = TrackerRepository(session)
     repo.update_ticket(
         project_id=project_id,

@@ -7,7 +7,6 @@ two agent apps, "workbench" and "auditor", whose turns are Python functions.
 
 from __future__ import annotations
 
-import json
 import subprocess
 import sys
 from collections.abc import Callable
@@ -369,7 +368,6 @@ class World:
             code,
             result=answer,
             thread_id=options.get("resume_thread_id") or f"{host}-{len(self.prompts)}",
-            raw_text=json.dumps(answer),
         )
 
     def assign(self, **roles: Any) -> None:

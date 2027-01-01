@@ -128,8 +128,6 @@ class AgentRunResult:
     usage: dict[str, Any] | None = None
     model_observation: ModelObservation | None = None
     diagnostics: list[NativeDiagnostic] = field(default_factory=list)
-    # Unvalidated stdout for in-process evidence checks. Receipts never store it.
-    raw_text: str | None = field(default=None, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "diagnostics", normalize_native_diagnostics(self.diagnostics))
