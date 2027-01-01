@@ -329,6 +329,43 @@ class Jail:
         patch = git(self.worktree, *diff, "-p", "-U0", self.base_sha, tree)
         return max(sum(map(int, numbers)), len(patch) // _BYTES_PER_LINE)
 
+    def review_diff(self, commit: str, limit: int) -> str:
+        """Return complete UTF-8 evidence or leave inspection to the reviewer."""
+        # Unchanged context can dwarf the write budget. Read bounded bytes, before
+        # subprocess text mode could normalize a line-ending change away.
+        flags = (
+            "--no-commit-id",
+            "--no-color",
+            "--no-renames",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-relative",
+            "--text",
+            "--ignore-submodules=none",
+        )
+        with tempfile.TemporaryDirectory() as folder:
+            output = Path(folder) / "review.diff"
+            git(
+                self.worktree,
+                "diff-tree",
+                "-r",
+                "-p",
+                "-U8",
+                *flags,
+                f"--output={output}",
+                self.base_sha,
+                commit,
+                "--",
+            )
+            with output.open("rb") as stream:
+                data = stream.read(limit + 1)
+        if len(data) > limit or b"\x00" in data or b"\r" in data:
+            return ""
+        try:
+            return data.decode("utf-8")
+        except UnicodeDecodeError:
+            return ""
+
     def _commit(self, tree: str, message: str, *parents: str) -> str:
         above = [part for parent in parents for part in ("-p", parent)]
         return git(self.root, "commit-tree", tree, *above, "-F", "-", stdin=message).strip()

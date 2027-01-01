@@ -108,7 +108,11 @@ project needs attention, also when nobody can answer a parked issue.
   and changes inside a submodule are not saved. A folder that holds another
   repository is refused.
 - StackOS makes the commit, runs the proof command and gives reviewers that
-  exact commit in separate sessions. A P0 or P1 finding always
+  exact commit in separate sessions. Each reviewer receives the complete Git
+  patch when it fits the prompt and can be sent unchanged. If the patch is
+  too large, contains binary data, would lose line endings or triggers secret
+  redaction, the reviewer must inspect the commit locally. If required evidence
+  is unavailable, the reviewer must block. A P0 or P1 finding always
   [blocks](../stackos/headless/review.py).
 - One missing reviewer parks the issue. With three or more reviewers, two
   thirds must answer and none may block.
@@ -120,6 +124,17 @@ credentials it can recognize from records and comments. It cannot recognize
 every secret a proof command might print, so comments never quote the output of
 a command or the error of an agent app. They name the folder with the records
 instead. What the builder and the reviewers write for you is posted.
+
+When a reviewer returns no usable verdict, StackOS retries once in a fresh
+session. The original `review_iter_1_review_agent.json` stays in place.
+The retry gets `review_iter_1_review_agent.attempt-2.json`. Both records identify
+the candidate, session, exit code and any native permission diagnostics.
+
+For unattended Codex runs, preflight checks local help for direct `sandbox`
+commands and the required `exec` option. Older bundles may support
+MCP alone. Set `STACKOS_CODEX_BIN` to restrict discovery to one executable.
+At launch StackOS selects a compatible CLI and verifies MCP and the sandbox.
+A failed policy check stops the launch without switching executables.
 
 When the branch is pushed but the tracker cannot be updated, the result carries
 a `warning`. The next `watch` pass posts the delivery note and moves the issue.

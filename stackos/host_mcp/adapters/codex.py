@@ -132,8 +132,16 @@ def run_agent(
     if not instructions.strip():
         return AgentRunResult(None, error="Project-agent instructions must not be empty.")
 
-    codex_bin = _select_codex_bin()
+    sandbox = native_agent_sandbox(sandbox, native_settings or {})
+    codex_bin = _select_codex_bin(unattended=sandbox) if unattended else _select_codex_bin()
     if codex_bin is None:
+        if unattended:
+            required = "--approve-for-me" if sandbox == "workspace-write" else "--sandbox"
+            return AgentRunResult(
+                None,
+                error=f"No usable Codex CLI supports direct sandbox commands and exec {required}. "
+                "Check the installed CLI and STACKOS_CODEX_BIN.",
+            )
         return AgentRunResult(None, error="No usable Codex CLI was found by host discovery.")
     try:
         if unattended and mcp_config_ref is not None:
@@ -146,7 +154,6 @@ def run_agent(
             ),
             *native_agent_overrides(native_settings or {}),
         ]
-        sandbox = native_agent_sandbox(sandbox, native_settings or {})
         env = subprocess_env_for_cli(codex_bin)
         if unattended:
             overrides = without_mcp_servers(project_dir, codex_bin, overrides)
@@ -874,8 +881,15 @@ def resolve_codex_bins(codex_bin: str | None = None) -> list[str]:
 _DEFAULT_RESOLVE_CODEX_BINS = resolve_codex_bins
 
 
-def _select_codex_bin() -> str | None:
-    """Return the first preferred Codex executable whose MCP surface responds."""
+def unattended_cli(sandbox: AgentSandbox) -> str | None:
+    """Offline compatibility check. MCP and the actual sandbox are verified at launch."""
+    return _select_codex_bin(unattended=sandbox, check_mcp=False)
+
+
+def _select_codex_bin(
+    *, unattended: AgentSandbox | None = None, check_mcp: bool = True
+) -> str | None:
+    """Discover one compatible CLI before checking any project-specific permissions."""
 
     candidates = (
         _iter_codex_bins()
@@ -883,8 +897,22 @@ def _select_codex_bin() -> str | None:
         else resolve_codex_bins()
     )
     for candidate in candidates:
-        if _run_codex(candidate, ["mcp", "list"]).returncode == 0:
-            return candidate
+        if check_mcp and _run_codex(candidate, ["mcp", "list"]).returncode != 0:
+            continue
+        if unattended:
+            # Older bundles expose MCP but require a platform subcommand and lack
+            # automatic approval review. Do not relax policy or switch after launch.
+            probe = _run_codex(candidate, ["sandbox", "--help"])
+            if probe.returncode or not any(
+                line.startswith("Usage:") and "[COMMAND]..." in line
+                for line in probe.stdout.splitlines()
+            ):
+                continue
+            option = "--approve-for-me" if unattended == "workspace-write" else "--sandbox"
+            execution = _run_codex(candidate, ["exec", "--help"])
+            if execution.returncode or option not in execution.stdout.split():
+                continue
+        return candidate
     return None
 
 

@@ -55,6 +55,23 @@ def _link(name: str, target: str) -> Callable[[Path], None]:
     return lambda folder: (folder / name).symlink_to(target)
 
 
+def test_review_patch_uses_only_committed_trees_without_diff_drivers(jail: Jail) -> None:
+    _put("app.txt", "one\ntwo\n")(jail.worktree)
+    _put("src/new.txt", "committed text\n")(jail.worktree)
+    tree, _ = jail.check_write_scope()
+    commit = jail.commit(tree, "Change")
+    _put("app.txt", "uncommitted text\n")(jail.worktree)
+    _put("private.txt", "private input\n")(jail.worktree)
+    _put(".gitattributes", "*.txt diff=custom\n")(jail.worktree)
+    git(jail.root, "config", "diff.external", "false")
+    git(jail.root, "config", "diff.custom.textconv", "false")
+    patch = jail.review_diff(commit, 4000)
+    assert " one\n+two\n" in patch and "+committed text" in patch
+    assert "uncommitted" not in patch and "private" not in patch
+    assert not jail.review_diff(commit, len(patch.encode()) - 1)
+    assert jail.review_diff(commit, len(patch.encode())) == patch
+
+
 def test_an_ordinary_change_becomes_one_verified_commit(jail: Jail) -> None:
     _put("src/new.txt")(jail.worktree)
     git(jail.worktree, "rm", "-q", "app.txt")

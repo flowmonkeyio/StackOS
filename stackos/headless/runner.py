@@ -81,6 +81,8 @@ _SECRET = re.compile(r"(?i)token|secret|pass(w|phr)|key(_|$)|credential|auth(?!o
 _WORD = re.compile(r"(?s)[a-z]{0,11}|.{0,7}")  # Values such as "postgres" also occur in plain text.
 # Some apps take a prompt as one argument. Linux allows 128 KiB there, instructions included.
 _MAX_BODY = 80_000
+# Leave room in the native argument for the schema, host framing and a retry reminder.
+_REVIEW_BYTES = 110_000
 _ACTIVE = ("queued", "running", "pausing", "paused", "manual")
 _CHOICES = ("sandbox", "model", "model_reasoning_effort", "provider", "profile", "native_settings")
 _STATUS = {**reviews.TEXT, "enum": ["ready", "blocked"]}
@@ -302,10 +304,18 @@ def _roles(session: Session, target: Target, live: bool, revision: str) -> dict[
         definition, problem = hosts._definition_by_key(host), hosts.unattended_execution_error(host)
         require(agent.get("model"), f"Choose the model for {key}")
         require(problem is None, f"{key}: {problem}")
-        absent = definition and definition.cli and definition.cli(root) is None
-        require(not absent, f"The app for {key} ({host}) is not installed")
         agent["sandbox"] = _validate_execution_requirements(key, agent, phase=phase)
         require(key != BUILDER or agent["sandbox"] != "read-only", f"{key} cannot write files")
+        if definition and definition.unattended_cli:
+            require(
+                definition.unattended_cli(agent["sandbox"]) is not None,
+                f"No compatible {host} CLI for {key} ({agent['sandbox']}). "
+                "Check the installation or CLI override.",
+            )
+        elif definition and definition.cli:
+            require(
+                definition.cli(root) is not None, f"The app for {key} ({host}) is not installed"
+            )
     return roles
 
 
@@ -722,7 +732,16 @@ class Delivery:
         self.lease.check()
         self.jail.verify_protected()
 
-    def _agent(self, role: str, number: int, prompt: str, schema: Any) -> AgentRunResult:
+    def _agent(
+        self,
+        role: str,
+        number: int,
+        prompt: str,
+        schema: Any,
+        *,
+        attempt: int = 1,
+        candidate: str | None = None,
+    ) -> AgentRunResult:
         agent, project_id = self.plan.roles[role], self.plan.target.project_id
         phase, stage = "delivery", f"build_iter_{number}"
         if role != BUILDER:
@@ -749,8 +768,21 @@ class Delivery:
             ran = replace(ran, error=f"{stage} reached its time limit", exit_code=None)
         # Events contain whole command output. No record keeps them, and no comment quotes an app.
         kept, raw = ran.error or "", (ran.raw_text or "").strip()
-        kept = kept.replace(raw, "(its events)") if "{" in raw else kept
-        self._record(stage, role=role, session=ran.thread_id, result=ran.result, error=kept)
+        kept = kept.replace(raw, "(its events)") if raw else kept
+        # Preserve the original first-attempt path. A retry must never erase its predecessor.
+        # A dot cannot occur in a role name.
+        record = stage if attempt == 1 else f"{stage}.attempt-{attempt}"
+        self._record(
+            record,
+            role=role,
+            session=ran.thread_id,
+            result=ran.result,
+            error=kept,
+            attempt=attempt,
+            candidate_commit=candidate,
+            exit_code=ran.exit_code,
+            diagnostics=ran.diagnostics,
+        )
         ours = {None, reviews.MISSING_STRUCTURED_OUTPUT}
         if self.started and not guard.timed_out and ran.error not in ours:
             ran = replace(ran, error=f"{stage} gave no usable result (exit code {ran.exit_code})")
@@ -823,18 +855,33 @@ class Delivery:
 
     def _review(self, number: int, commit: str, files: Iterable[str]) -> reviews.Decision:
         body, gate = f"{self.title}\n\n{self.issue.body}", " ".join(self.plan.gate)
-        about = (body, self.plan.revision, commit, files, self.jail.ignored(), gate)
+        about = (body, self.plan.revision, commit, tuple(files), self.jail.ignored(), gate)
+        roster = sorted(role for role in self.plan.roles if role != BUILDER)
+        longest = max(len(self.plan.roles[r]["instructions"].encode()) for r in roster)
+        patch = self.jail.review_diff(commit, _REVIEW_BYTES)
+        # Never present a clipped, lossy or scrubbed patch as the committed change.
         prompt = reviews.review_prompt(*about)
+        if patch:
+            inline = reviews.review_prompt(*about, patch=patch)
+            # Git prefixes can conceal a credential assignment at the start of a line.
+            source = re.sub(r"(?m)^[+ -]", "", patch)
+            if (
+                len(inline.encode()) + longest <= _REVIEW_BYTES
+                and clean(patch) == patch
+                and clean(source) == source
+            ):
+                prompt = inline
 
-        def ask(role: str, text: str) -> AgentRunResult:
-            result = self._agent(role, number, text, reviews.REVIEW_SCHEMA)
+        def ask(role: str, text: str, attempt: int) -> AgentRunResult:
+            result = self._agent(
+                role, number, text, reviews.REVIEW_SCHEMA, attempt=attempt, candidate=commit
+            )
             try:
                 self.jail.verify_publishable(commit)
             except JailViolation as exc:
                 return replace(result, error=f"The reviewer changed the worktree. {exc}")
             return result
 
-        roster = sorted(role for role in self.plan.roles if role != BUILDER)
         decision = reviews.review(roster, commit, prompt, ask, self.sessions)
         self._record(f"decision_iter_{number}", outcome=decision.outcome, detail=decision.detail)
         return decision

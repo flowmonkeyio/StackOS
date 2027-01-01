@@ -45,7 +45,7 @@ FAILED = AgentRunResult(1, error="connection reset", raw_text="")
 def _decide(roster: list[str], *answers: AgentRunResult) -> tuple[Any, list[str]]:
     queue, asked = list(answers), []
 
-    def run(role: str, _prompt: str) -> AgentRunResult:
+    def run(role: str, _prompt: str, _attempt: int) -> AgentRunResult:
         asked.append(role)
         return queue.pop(0)
 
@@ -165,6 +165,19 @@ def test_more_than_one_verdict_is_unusable_not_unavailable() -> None:
     assert (opinion.verdict, opinion.genuine_unavailable) == (None, False)
     decision, _ = _decide(["review_agent"], both, _run(_verdict(), session="r2"))
     assert decision.outcome == "PASS"
+
+
+def test_a_denied_tool_without_a_verdict_cannot_count_as_an_outage() -> None:
+    denied = _run(
+        code=1,
+        error="no answer",
+        diagnostics=[{"code": "tool_permission_denied", "source": "antigravity.tool", "count": 1}],
+    )
+    good = [_run(_verdict(), session=s) for s in ("review1", "review2")]
+    result, asked = _decide(["one", "two", "three"], *good, denied, FAILED)
+    assert result.outcome == "review_invalid" and asked == ["one", "two", "three", "three"]
+    blocked = replace(denied, raw_text=json.dumps(_verdict("BLOCK", COMMIT, "P1")))
+    assert _decide(["one"], blocked)[0].outcome == "BLOCK"
 
 
 def test_one_reviewer_never_passes_by_being_unavailable() -> None:

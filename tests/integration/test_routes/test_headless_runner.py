@@ -483,7 +483,12 @@ def native_role(world: World, monkeypatch: pytest.MonkeyPatch) -> World:
         hosts,
         "_definitions",
         lambda: tuple(
-            replace(item, cli=lambda _root: "/bin/true", native_models=None)
+            replace(
+                item,
+                cli=lambda _root: "/bin/true",
+                unattended_cli=lambda _mode: "/bin/true",
+                native_models=None,
+            )
             if item.policy.host_key == "codex"
             else item
             for item in known()
@@ -502,6 +507,35 @@ def native_role(world: World, monkeypatch: pytest.MonkeyPatch) -> World:
         },
     )
     return world
+
+
+def test_offline_preflight_rejects_an_incompatible_codex_pin(
+    world: World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from stackos.host_mcp.adapters import codex
+
+    _commit_role(world, "0.7.34")
+    world.assign(
+        delivery_agent={
+            "source_ref": {
+                "host_key": "codex",
+                "native_name": "builder",
+                "source_path": ".codex/agents/builder.toml",
+            },
+        }
+    )
+    pinned = tmp_path / "local-codex"
+    pinned.write_text(
+        "#!/bin/sh\n"
+        'if [ "$*" = "sandbox --help" ]; then echo "Usage: codex sandbox [OPTIONS] <COMMAND>"; '
+        'else touch "$0.unexpected"; exit 1; fi\n',
+        encoding="utf-8",
+    )
+    pinned.chmod(0o700)
+    monkeypatch.setenv(codex.CODEX_BIN_ENV, str(pinned))
+    report = world.runner().preflight("sample", offline=True)
+    assert "No compatible codex CLI" in _failures(report)["roles"]
+    assert not (tmp_path / "local-codex.unexpected").exists() and not world.launches
 
 
 def _commit_role(world: World, version: str) -> None:
@@ -878,15 +912,111 @@ def test_a_push_redirected_between_stages_is_caught(world: World) -> None:
     assert git(elsewhere, "for-each-ref") == ""
 
 
+def test_headless_deliver_supplies_the_patch_and_preserves_both_review_attempts(
+    world: World,
+) -> None:
+    world.tracker.add("ZED-7")
+    denied = AgentRunResult(
+        0,
+        thread_id="denied",
+        error=headless.reviews.MISSING_STRUCTURED_OUTPUT,
+        raw_text="private event text",
+        diagnostics=[{"code": "tool_permission_denied", "source": "antigravity.tool", "count": 2}],
+    )
+
+    def review(_folder: Path, prompt: str) -> dict[str, Any]:
+        # Use only the inline evidence. This host cannot ask Git or read the worktree.
+        assert "tool was denied" in prompt
+        assert "diff --git a/app.txt b/app.txt" in prompt and " one\n+two\n" in prompt
+        assert "Inspect `git diff" not in prompt
+        commit = prompt.split("Candidate commit: ")[1].splitlines()[0]
+        return {
+            "candidate_commit": commit,
+            "verdict": "PASS",
+            "summary": "Line added",
+            "findings": [],
+        }
+
+    # This role must not collide with the first reviewer's retry.
+    world.assign(
+        review_agent_attempt_2={
+            "name": "other",
+            "instructions": "Judge.",
+            "host_key": "auditor",
+            "model": "aud-fine-2",
+        }
+    )
+    world.turns["auditor"] = [lambda _dir, _text: denied, review, approve]
+    world.patch.setattr(headless, "Runner", world.runner)
+    invoked = CliRunner().invoke(cli, ["headless", "deliver", "ZED-7", "--project", "sample"])
+    assert invoked.exit_code == 0, (invoked.output, invoked.exception)
+    commit = world.published("ZED-7")
+    assert commit and commit == json.loads(invoked.stdout)["commit"]
+    assert len(world.prompts) == 4 and " one\n+two\n" in world.prompts[1][1]
+    records = {
+        p.stem: json.loads(p.read_text(encoding="utf-8"))
+        for p in (world.root / ".stackos").rglob("review_iter_1_review_agent*.json")
+    }
+    first = records["review_iter_1_review_agent"]
+    second = records["review_iter_1_review_agent.attempt-2"]
+    assert records["review_iter_1_review_agent_attempt_2"]["session"] == "auditor-4"
+    assert first["candidate_commit"] == second["candidate_commit"] == commit
+    assert (first["attempt"], first["session"], first["exit_code"]) == (1, "denied", 0)
+    assert first["diagnostics"] == denied.diagnostics and first["result"] is None
+    assert (second["attempt"], second["session"], second["result"]["verdict"]) == (
+        2,
+        "auditor-3",
+        "PASS",
+    )
+    assert "private event text" not in str(first) and "diff --git" not in str(second)
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        b"hidden\x00",
+        b"hidden\xff",
+        b"hidden" * 22000,
+        b"ghp_" + b"X" * 36,
+        b"  password: hidden",
+        b"hidden\r\n",
+    ],
+    ids=["nul", "encoding", "large", "token", "yaml", "carriage-return"],
+)
+def test_review_never_inlines_a_partial_or_sensitive_patch(world: World, data: bytes) -> None:
+    world.tracker.add("ZED-7")
+    world.list_repository(gateCommand=[sys.executable, "-c", "pass"], maxDiffLines=2000)
+
+    def write(project: Path, prompt: str) -> dict[str, Any]:
+        (project / "proof-data").write_bytes(data)
+        return append_line(project, prompt)
+
+    world.turns["workbench"] = [write]
+    world.turns["auditor"] = [lambda _dir, _prompt: AgentRunResult(1, error="offline")] * 2
+    result = world.runner().deliver("ZED-7", "sample")
+    assert result["outcome"] == "parked"
+    assert len(world.prompts) == 3
+    for _, prompt in world.prompts[1:]:
+        assert "Inspect `git diff" in prompt and "diff --git" not in prompt
+        assert "hidden" not in prompt and "X" * 36 not in prompt
+
+
 def test_one_unavailable_reviewer_parks_and_never_publishes(world: World) -> None:
     world.tracker.add("ZED-7")
-    offline = AgentRunResult(1, error="connection refused")
+    offline = AgentRunResult(
+        1, error="connection refused: native event text", raw_text="native event text"
+    )
     world.turns["auditor"] = [lambda _dir, _prompt: offline] * 2
 
     result = world.runner().deliver("ZED-7", "sample")
 
     assert result["outcome"] == "parked"
     assert "review_transport_blocked" in result["reason"]
+    receipts = list((world.root / ".stackos").rglob("review_iter_1_review_agent*.json"))
+    assert len(receipts) == 2
+    for path in receipts:
+        error = json.loads(path.read_text(encoding="utf-8"))["error"]
+        assert "connection refused" in error and "native event text" not in error
     assert world.published("ZED-7") is None
     assert "needs-owner" in world.tracker.ticket("ZED-7")["tags"]
     assert len(world.tracker.cards("ZED-7", "Decision Card")) == 1

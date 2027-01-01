@@ -656,6 +656,7 @@ class HostMcpDefinition:
     native_models: Callable[[str], tuple[str, ...] | None] | None = None
     # The adapter can start without MCP servers or the operator's Git host access.
     unattended: bool = False
+    unattended_cli: Callable[[AgentSandbox], str | None] | None = None
 
 
 def task_mcp_route(
@@ -1982,6 +1983,7 @@ def _definitions() -> tuple[HostMcpDefinition, ...]:
             force_register=lambda home, force: codex.register(home, force=force),
             run_agent=codex.run_agent,
             unattended=True,
+            unattended_cli=codex.unattended_cli,
             subscription=lambda: _read_subscription(codex.resolve_codex_bin(), read_codex),
             account_adapter=codex.accounts,
             cli=lambda _home: codex.resolve_codex_bin(),

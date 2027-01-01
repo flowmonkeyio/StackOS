@@ -1686,6 +1686,50 @@ def test_plain_stdout_auth_failure_is_preserved_at_zero_exit(project, monkeypatc
     assert "No credentials for selected model" in result.error
 
 
+@pytest.mark.parametrize("unsupported", ["platform", "no_auto_review", "help_failed"])
+def test_unattended_codex_skips_incompatible_mcp_capable_cli(monkeypatch, unsupported):
+    calls = []
+
+    def probe(binary, args):
+        calls.append((binary, args))
+        text = ""
+        if args == ["sandbox", "--help"]:
+            text = "Usage: codex sandbox [OPTIONS] [COMMAND]... [COMMAND]"
+            if binary == "bundle" and unsupported == "platform":
+                text = "Usage: codex sandbox [OPTIONS] <COMMAND>\nCommands:\n  macos"
+        elif args == ["exec", "--help"]:
+            text = "  -s, --sandbox <MODE>\n"
+            if binary == "standalone" or unsupported != "no_auto_review":
+                text += "      --approve-for-me\n"
+        else:
+            assert args == ["mcp", "list"]
+        failed = binary == "bundle" and unsupported == "help_failed" and "--help" in args
+        return subprocess.CompletedProcess(args, int(failed), text, "")
+
+    monkeypatch.setattr(codex, "_iter_codex_bins", lambda: iter(["bundle", "standalone"]))
+    monkeypatch.setattr(codex, "_run_codex", probe)
+    assert codex._select_codex_bin() == "bundle"
+    assert calls == [("bundle", ["mcp", "list"])]
+    assert codex._select_codex_bin(unattended="workspace-write") == "standalone"
+    expected = "bundle" if unsupported == "no_auto_review" else "standalone"
+    assert codex._select_codex_bin(unattended="read-only") == expected
+
+
+def test_unattended_codex_never_ignores_an_incompatible_pin(tmp_path, monkeypatch):
+    pinned = tmp_path / "codex"
+    pinned.touch(mode=0o700)
+    monkeypatch.setenv(codex.CODEX_BIN_ENV, str(pinned))
+
+    def probe(binary, args):
+        assert binary == str(pinned)
+        assert args in (["mcp", "list"], ["sandbox", "--help"])
+        return subprocess.CompletedProcess(args, 0, "Usage: codex sandbox [OPTIONS] <COMMAND>", "")
+
+    monkeypatch.setattr(codex, "_run_codex", probe)
+    result = run_agent("codex", tmp_path, "role", "prompt", SCHEMA, unattended=True)
+    assert result.exit_code is None and "STACKOS_CODEX_BIN" in result.error
+
+
 @pytest.mark.parametrize("trouble", ["", "from_plugin", "GIT_CONFIG_PARAMETERS", "no sandbox"])
 def test_unattended_codex_starts_only_with_its_limits_in_place(tmp_path, monkeypatch, trouble):
     """Native 0.180.0 merges an empty mcp_servers table, so each server is named instead."""
@@ -1713,7 +1757,7 @@ def test_unattended_codex_starts_only_with_its_limits_in_place(tmp_path, monkeyp
             command, 0, '{"type":"thread.started","thread_id":"t"}', ""
         )
 
-    monkeypatch.setattr(codex, "_select_codex_bin", lambda: "/native/codex")
+    monkeypatch.setattr(codex, "_select_codex_bin", lambda *, unattended: "/native/codex")
     monkeypatch.setattr(codex, "_run_codex", listing)
     monkeypatch.setattr(codex.subprocess, "run", execute)
     result = run_agent("codex", tmp_path, "role", "prompt", SCHEMA, unattended=True)
@@ -1798,7 +1842,7 @@ def test_unattended_codex_overrides_native_settings_and_rejects_dotted_mcp_names
             command, 0, '{"type":"thread.started","thread_id":"t"}', ""
         )
 
-    monkeypatch.setattr(codex, "_select_codex_bin", lambda: "/native/codex")
+    monkeypatch.setattr(codex, "_select_codex_bin", lambda *, unattended: "/native/codex")
     monkeypatch.setattr(codex, "_run_codex", listing)
     monkeypatch.setattr(codex.subprocess, "run", execute)
     if not trouble:
