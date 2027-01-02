@@ -150,3 +150,23 @@ def test_an_account_that_is_not_ready_is_never_used() -> None:
     with pytest.raises(TrackerError, match="not ready for this project: sign-in"):
         tracker.issue("t-1")
     assert calls == []
+
+
+@pytest.mark.parametrize("bad_ref", [None, "", "   ", 123, ["u-1"]])
+def test_viewer_rejects_non_string_or_blank_principal_refs(bad_ref: Any) -> None:
+    tracker, _ = _tracker(lambda *_: {"me": {"id": bad_ref}})
+    with pytest.raises(TrackerError):
+        tracker.viewer()
+
+
+def test_checks_step_preserves_ok_status_against_dict_payloads() -> None:
+    from stackos.headless.runner import Checks
+
+    checks = Checks()
+    checks.step(
+        "sample", lambda: {"detail": "abc123", "status": "ACTION_REQUIRED", "warnings": ["w1"]}
+    )
+    assert checks["sample"]["status"] == "ok"
+    assert checks["sample"]["detail"] == "abc123"
+    assert checks["sample"]["warnings"] == ["w1"]
+    assert checks.problems == ""

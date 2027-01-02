@@ -149,7 +149,13 @@ class Checks(dict[str, Json]):
             row = value
         else:
             row = {"detail": value}
-        self[name] = {"status": "ok", **clean(row)}
+        cleaned = clean(row)
+        extra = (
+            {k: v for k, v in cleaned.items() if k != "status"}
+            if isinstance(cleaned, dict)
+            else {"detail": cleaned}
+        )
+        self[name] = {"status": "ok", **extra}
         return value
 
     @property
@@ -212,6 +218,7 @@ def _git_config(root: Path, key: str) -> str:
 def _check_git_identity(root: Path) -> None:
     user_name = _git_config(root, "user.name")
     user_email = _git_config(root, "user.email")
+    fallback_email = os.environ.get("EMAIL", "")
     for role, var in (("author", "GIT_AUTHOR_IDENT"), ("committer", "GIT_COMMITTER_IDENT")):
         env_name = os.environ.get(f"GIT_{role.upper()}_NAME")
         env_email = os.environ.get(f"GIT_{role.upper()}_EMAIL")
@@ -221,7 +228,7 @@ def _check_git_identity(root: Path) -> None:
         raw_email = (
             env_email
             if env_email is not None
-            else (_git_config(root, f"{role}.email") or user_email)
+            else (_git_config(root, f"{role}.email") or user_email or fallback_email)
         )
         ident = git(root, "var", var).strip()
         require(
@@ -298,6 +305,10 @@ class Runner:
         projects = {p["project_id"]: p["project_slug"] for p in capacity}
         targets = []
         for name, spec in specs.items():
+            require(
+                name != "configuration",
+                "Rename 'configuration' in repos.yaml; that preflight check name is reserved",
+            )
             root = spec.path.resolve()
             matches = [
                 b
@@ -434,8 +445,7 @@ class Runner:
                     "viewer_principal_ref": None,
                 }
                 if not offline:
-                    verified = plan.tracker(self.call).verify(plan.inputs)
-                    viewer = verified.removeprefix("signed in as ")
+                    viewer = plan.tracker(self.call).verify_viewer(plan.inputs)
                     row["viewer_principal_ref"] = viewer
                     row["viewer_in_owner_principal_refs"] = viewer in owners
                     if owners and viewer not in owners:

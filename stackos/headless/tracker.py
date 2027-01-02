@@ -225,14 +225,20 @@ class Tracker:
         return issue
 
     def viewer(self) -> str:
-        return str(self._record("viewer", {})["ref"])
+        ref = self._record("viewer", {}).get("ref")
+        if not isinstance(ref, str) or not ref.strip():
+            raise TrackerError("Workflow action viewer returned no principal reference")
+        return ref.strip()
 
-    def verify(self, inputs: Json) -> str:
+    def verify_viewer(self, inputs: Json) -> str:
         viewer = self.viewer()
         for key, name in inputs.items():
             if key.endswith(("_state", "_label")):
                 self._named("states" if key.endswith("_state") else "labels", name)
-        return f"signed in as {viewer}"
+        return viewer
+
+    def verify(self, inputs: Json) -> str:
+        return f"signed in as {self.verify_viewer(inputs)}"
 
     def conversation(self, comments: list[Comment], owners: set[str]) -> str:
         """Join the owners' comments and StackOS's own, oldest first, for the next builder."""

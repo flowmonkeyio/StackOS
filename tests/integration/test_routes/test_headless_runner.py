@@ -675,19 +675,26 @@ def test_preflight_surfaces_viewer_principal_and_warns_when_excluded_from_owners
 
 
 @pytest.mark.parametrize(
-    ("config_key", "config_val", "env_key", "env_val", "expected_var"),
+    ("config_key", "config_val", "env_key", "env_val", "unset_key", "expected_var"),
     [
-        ("user.email", "<YOUR_GITHUB_EMAIL>", None, None, "GIT_AUTHOR_IDENT"),
-        ("user.name", "<YOUR_GITHUB_NAME>", None, None, "GIT_AUTHOR_IDENT"),
-        ("user.email", "<USER>@users.noreply.github.com", None, None, "GIT_AUTHOR_IDENT"),
-        ("committer.email", "<YOUR_COMMITTER_EMAIL>", None, None, "GIT_COMMITTER_IDENT"),
-        (None, None, "GIT_AUTHOR_EMAIL", "<YOUR_GITHUB_EMAIL>", "GIT_AUTHOR_IDENT"),
-        (None, None, "GIT_COMMITTER_NAME", "Operator <PLACEHOLDER>", "GIT_COMMITTER_IDENT"),
+        ("user.email", "<YOUR_GITHUB_EMAIL>", None, None, None, "GIT_AUTHOR_IDENT"),
+        ("user.name", "<YOUR_GITHUB_NAME>", None, None, None, "GIT_AUTHOR_IDENT"),
+        ("user.email", "<USER>@users.noreply.github.com", None, None, None, "GIT_AUTHOR_IDENT"),
+        ("committer.email", "<YOUR_COMMITTER_EMAIL>", None, None, None, "GIT_COMMITTER_IDENT"),
+        (None, None, "GIT_AUTHOR_EMAIL", "<YOUR_GITHUB_EMAIL>", None, "GIT_AUTHOR_IDENT"),
+        (None, None, "GIT_COMMITTER_NAME", "Operator <PLACEHOLDER>", None, "GIT_COMMITTER_IDENT"),
+        (None, None, "EMAIL", "<YOUR_GITHUB_EMAIL>", "user.email", "GIT_AUTHOR_IDENT"),
     ],
 )
 def test_preflight_rejects_angle_bracket_git_identity_placeholders(
-    world, monkeypatch, config_key, config_val, env_key, env_val, expected_var
+    world, monkeypatch, tmp_path, config_key, config_val, env_key, env_val, unset_key, expected_var
 ):
+    if unset_key:
+        empty_home = tmp_path / "empty-git-home"
+        empty_home.mkdir(exist_ok=True)
+        monkeypatch.setenv("HOME", str(empty_home))
+        monkeypatch.setenv("XDG_CONFIG_HOME", str(empty_home))
+        git(world.root, "config", "--unset-all", unset_key)
     if config_key and config_val:
         git(world.root, "config", config_key, config_val)
     if env_key and env_val:
@@ -706,3 +713,26 @@ def test_preflight_rejects_angle_bracket_git_identity_placeholders(
     assert expected_var in tick["detail"]
     assert world.tracker.ticket("ZED-7")["stage"] == "Todo"
     assert not world.launches
+
+
+def test_preflight_rejects_reserved_configuration_repo_selector(world):
+    import yaml
+
+    world.repos_file.write_text(
+        yaml.safe_dump(
+            {
+                "repos": {
+                    "configuration": {
+                        "path": str(world.root),
+                        "gateCommand": [sys.executable, "proof.py"],
+                    }
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    check = world.runner().preflight(offline=True)
+    assert check["ok"] is False
+    assert check["status"] == "ACTION_REQUIRED"
+    assert check["checks"]["configuration"]["status"] == "ACTION_REQUIRED"
+    assert "reserved" in check["checks"]["configuration"]["detail"]

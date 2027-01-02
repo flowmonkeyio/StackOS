@@ -33,7 +33,12 @@ export function ensureCryptoRandomUUID(
     Crypto?: { readonly prototype?: { randomUUID?: () => UuidV4 } }
   } = globalThis,
 ): void {
-  const cryptoObject = target.crypto
+  let cryptoObject: CryptoUuidSource | undefined
+  try {
+    cryptoObject = target.crypto
+  } catch {
+    return
+  }
   if (
     !cryptoObject ||
     typeof cryptoObject.randomUUID === 'function' ||
@@ -41,10 +46,14 @@ export function ensureCryptoRandomUUID(
   ) {
     return
   }
-  const getRandomValues = cryptoObject.getRandomValues.bind(cryptoObject)
-  const fallback = (): UuidV4 => {
+  const defaultGetRandomValues = cryptoObject.getRandomValues.bind(cryptoObject)
+  const fallback = function (this: CryptoUuidSource | void): UuidV4 {
     const bytes = new Uint8Array(16)
-    getRandomValues(bytes)
+    if (this && typeof this.getRandomValues === 'function') {
+      this.getRandomValues(bytes)
+    } else {
+      defaultGetRandomValues(bytes)
+    }
     return formatUuidV4FromBytes(bytes)
   }
   const proto = target.Crypto?.prototype
@@ -60,10 +69,14 @@ export function ensureCryptoRandomUUID(
     }
   }
   if (typeof cryptoObject.randomUUID !== 'function') {
-    Object.defineProperty(cryptoObject, 'randomUUID', {
-      value: fallback,
-      configurable: true,
-      writable: true,
-    })
+    try {
+      Object.defineProperty(cryptoObject, 'randomUUID', {
+        value: fallback,
+        configurable: true,
+        writable: true,
+      })
+    } catch {
+      // Frozen or non-configurable crypto object; randomUUID() still falls back safely.
+    }
   }
 }
