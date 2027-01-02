@@ -31,12 +31,12 @@
               hex[10] + hex[11] + hex[12] + hex[13] + hex[14] + hex[15]
             )
           }
-          const proto = typeof Crypto === 'function' ? Crypto.prototype : null
-          if (proto && typeof proto.randomUUID !== 'function') {
-            try {
+          try {
+            const proto = typeof Crypto === 'function' ? Crypto.prototype : null
+            if (proto && typeof proto.randomUUID !== 'function') {
               Object.defineProperty(proto, 'randomUUID', { value: randomUUID, configurable: true, writable: true })
-            } catch { /* Fall back to instance property below. */ }
-          }
+            }
+          } catch { /* Fall back to instance property below. */ }
           if (typeof c.randomUUID !== 'function') {
             try {
               Object.defineProperty(c, 'randomUUID', { value: randomUUID, configurable: true, writable: true })

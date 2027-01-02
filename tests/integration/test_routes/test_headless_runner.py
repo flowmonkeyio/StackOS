@@ -715,24 +715,60 @@ def test_preflight_rejects_angle_bracket_git_identity_placeholders(
     assert not world.launches
 
 
-def test_preflight_rejects_reserved_configuration_repo_selector(world):
+def test_preflight_rejects_reserved_configuration_repo_selector(world, tmp_path):
     import yaml
 
+    from stackos.db.models import Project, TaskTracker, WorkspaceBinding
+    from stackos.repositories.tracker.utils import DEFAULT_TRACKER_KEY
+    from tests.helpers.headless_world import make_repository
+
+    other_dir = tmp_path / "other"
+    other_dir.mkdir()
+    other_root, other_remote = make_repository(other_dir)
+    with world.session() as session:
+        other = Project(
+            slug="other", name="Other", domain="", niche="", locale="en-US", is_active=True
+        )
+        session.add(other)
+        session.flush()
+        assert other.id is not None
+        other_id = other.id
+        session.add(
+            WorkspaceBinding(
+                project_id=other_id,
+                repo_fingerprint="path:other",
+                git_remote_url=str(other_remote),
+                last_known_root=str(other_root),
+            )
+        )
+        session.add(TaskTracker(project_id=other_id, key=DEFAULT_TRACKER_KEY, name="Main"))
+        session.commit()
+
+    sample_spec = yaml.safe_load(world.repos_file.read_text(encoding="utf-8"))["repos"]["sample"]
     world.repos_file.write_text(
         yaml.safe_dump(
             {
                 "repos": {
-                    "configuration": {
-                        "path": str(world.root),
-                        "gateCommand": [sys.executable, "proof.py"],
-                    }
+                    "configuration": {**sample_spec, "path": str(other_root)},
+                    "sample": sample_spec,
                 }
             }
         ),
         encoding="utf-8",
     )
-    check = world.runner().preflight(offline=True)
-    assert check["ok"] is False
-    assert check["status"] == "ACTION_REQUIRED"
-    assert check["checks"]["configuration"]["status"] == "ACTION_REQUIRED"
-    assert "reserved" in check["checks"]["configuration"]["detail"]
+    world.repos_file.chmod(0o600)
+    runner = world.runner()
+
+    for valid_selector in ("sample", str(world.project_id)):
+        selected = runner.preflight(valid_selector)
+        assert selected["ok"] is True
+        assert selected["checks"]["configuration"]["detail"] == ["sample"]
+        assert selected["checks"]["sample"]["status"] == "ok"
+    assert runner.deliver("ZED-7", "sample", dry_run=True)["outcome"] == "dry_run"
+
+    for bad_selector in (None, "configuration", "other", str(other_id)):
+        rejected = runner.preflight(bad_selector, offline=True)
+        assert rejected["ok"] is False
+        assert rejected["status"] == "ACTION_REQUIRED"
+        assert rejected["checks"]["configuration"]["status"] == "ACTION_REQUIRED"
+        assert "reserved" in rejected["checks"]["configuration"]["detail"]

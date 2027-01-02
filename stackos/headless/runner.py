@@ -305,10 +305,6 @@ class Runner:
         projects = {p["project_id"]: p["project_slug"] for p in capacity}
         targets = []
         for name, spec in specs.items():
-            require(
-                name != "configuration",
-                "Rename 'configuration' in repos.yaml; that preflight check name is reserved",
-            )
             root = spec.path.resolve()
             matches = [
                 b
@@ -325,6 +321,10 @@ class Runner:
                 )
             ):
                 continue
+            require(
+                name != "configuration",
+                "Rename 'configuration' in repos.yaml; that preflight check name is reserved",
+            )
             ids = {b["project_id"] for b in matches}
             require(
                 len(ids) == 1 and spec.project_id in {None, *ids},

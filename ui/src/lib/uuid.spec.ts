@@ -95,4 +95,57 @@ describe('uuid plain-HTTP fallback', () => {
     expect(() => ensureCryptoRandomUUID({ crypto: nonConfigurable })).not.toThrow()
     expect(randomUUID(nonConfigurable)).toMatch(UUID_V4_RE)
   })
+
+  it('does not throw when crypto, randomUUID, getRandomValues, or Crypto getters throw', () => {
+    const throwingCryptoGetter = {}
+    Object.defineProperty(throwingCryptoGetter, 'crypto', {
+      get() {
+        throw new Error('crypto getter blocked')
+      },
+    })
+    expect(() => ensureCryptoRandomUUID(throwingCryptoGetter)).not.toThrow()
+
+    const throwingRandomUuidGetter = {
+      getRandomValues: (array: Uint8Array): Uint8Array => {
+        for (let i = 0; i < array.length; i += 1) array[i] = (i * 11 + 1) & 0xff
+        return array
+      },
+    } as { randomUUID?: () => UuidV4; getRandomValues: (array: Uint8Array) => Uint8Array }
+    Object.defineProperty(throwingRandomUuidGetter, 'randomUUID', {
+      get() {
+        throw new Error('randomUUID requires secure context')
+      },
+    })
+    expect(() => ensureCryptoRandomUUID({ crypto: throwingRandomUuidGetter })).not.toThrow()
+    expect(randomUUID(throwingRandomUuidGetter)).toMatch(UUID_V4_RE)
+
+    const throwingGetRandomValuesGetter = {} as {
+      getRandomValues?: (array: Uint8Array) => Uint8Array
+    }
+    Object.defineProperty(throwingGetRandomValuesGetter, 'getRandomValues', {
+      get() {
+        throw new Error('getRandomValues getter blocked')
+      },
+    })
+    expect(() => ensureCryptoRandomUUID({ crypto: throwingGetRandomValuesGetter })).not.toThrow()
+
+    const instanceWithThrowingCtor: {
+      randomUUID?: () => UuidV4
+      getRandomValues: (array: Uint8Array) => Uint8Array
+    } = {
+      getRandomValues: (array: Uint8Array) => array,
+    }
+    const targetWithThrowingCryptoCtor: {
+      crypto: typeof instanceWithThrowingCtor
+      Crypto?: { readonly prototype?: { randomUUID?: () => UuidV4 } }
+    } = { crypto: instanceWithThrowingCtor }
+    Object.defineProperty(targetWithThrowingCryptoCtor, 'Crypto', {
+      get() {
+        throw new Error('Crypto constructor getter blocked')
+      },
+    })
+    expect(() => ensureCryptoRandomUUID(targetWithThrowingCryptoCtor)).not.toThrow()
+    expect(typeof instanceWithThrowingCtor.randomUUID).toBe('function')
+    expect(instanceWithThrowingCtor.randomUUID!()).toMatch(UUID_V4_RE)
+  })
 })
