@@ -5,114 +5,146 @@ type: design
 domain: engineering
 applies_to:
   - stackos/api/
+  - stackos/auth.py
+  - stackos/server.py
   - stackos/auth_providers/
-  - stackos/actions/linear.py
+  - stackos/actions/
+  - stackos/task_delivery.py
   - plugins/linear/plugin.yaml
   - plugins/engineering/
-tags: [ingress, oauth, linear, headless, escalation]
+tags: [ingress, connectors, oauth, linear, tailscale, headless, escalation]
 ---
 
-# Generalized Agentic App Ingress & Multi-Agent Escalation Plan (Linear First)
+# Generalized Agentic App Ingress & Connector-Driven Multi-Agent Escalation Plan
 
 ## Intent
 
-- **What this capability is:** A provider-agnostic **Agentic App Ingress & Orchestration** layer for StackOS that lets external work-management and collaboration apps (starting with **Linear** as adapter #1, and extensible to GitHub Issues, Jira, Slack, Asana, and future apps) treat StackOS agents as native, assignable participants.
-- **Problem being solved:** `stackos headless` currently relies on polling a static queue state/label (`watch`) or manual CLI invocation (`deliver`) under a single project credential, and immediately parks for a human whenever the builder hits ambiguity. Operators cannot assign, re-assign, `@mention`, or trigger specific agents directly from their app UI via webhooks, nor can blocked agents consult specialist roles before interrupting a human.
-- **Architectural boundary:** Keep orchestration 100% app-agnostic in StackOS core (agent identities, inbound event normalization, project/user routing, lease preemption, worktree preservation, per-ticket session continuity, and role escalation) while isolating vendor-specific OAuth, payloads, and webhook signatures inside provider plugins and connectors - reusing StackOS's existing encrypted auth store, FastAPI ingress router, worktree jail, and native CLI session machinery instead of building parallel infrastructure.
+- **What this capability is:** A connector-driven **Agentic App Ingress, Exposure, and Multi-Agent Orchestration** layer for StackOS that lets external work-management and collaboration platforms (starting with **Linear** as work-management connector #1 and **Tailscale** / **ngrok** as ingress-exposure connectors, extensible to GitHub Apps, Jira, Slack, Asana, and Cloudflare Tunnel) treat StackOS agents as native, assignable participants.
+- **Problem being solved:** `stackos headless` currently relies on polling a static queue state and label (`watch`) or manual CLI invocation (`deliver`) under a single tracker credential, and parks for a human whenever a step blocks. Operators cannot delegate, re-assign, `@mention`, or stop specific agents in real time via signed webhooks, expose only the webhook/OAuth ingress paths through a StackOS connector such as Tailscale Funnel, or let a blocked builder consult specialist roles (`architecture`, `requirements-flow-definer`) before interrupting a human owner.
+- **Architectural boundary (Zero Hardcoding in Core):**
+  1. **Everything external is a Plugin + Connector:** Public tunnel/exposure management (`tailscale`, `ngrok`, or static reverse proxy), OAuth app-actor protocol extensions, webhook signature verification, and outbound session/activity mutations live strictly in StackOS plugins (`plugins/*/plugin.yaml`), `ActionConnector` implementations ([`action-executor.md`](./action-executor.md)), and adapter registries ([`auth-providers.md`](./auth-providers.md)). Core CLI, FastAPI routers, `stackos/headless/`, and `stackos/task_delivery.py` contain zero hardcoded vendor CLI flags (no `--ngrok`), zero hardcoded localhost tunnel ports (no `127.0.0.1:4040`), zero hardcoded vendor OAuth endpoints, and zero `if provider_key == "linear"` orchestration branches.
+  2. **Single-engine execution (`engineering.tracked-delivery`):** All planning, readiness review, child-ticket implementation, independent exact-commit review, quota-reset continuation, and process retirement run through daemon-owned `stackos/task_delivery.py` ([`task-tracker.md`](./task-tracker.md)) with `stackos/headless/` owning worktree jail isolation (`Jail`), external tracker synchronization, and Draft PR publication. Do not introduce a second agent loop, parallel JSON session store, or legacy `bounded-slice.yaml` workflow.
 
 ## Target State
 
-- **First-class app agent identities:** Multiple StackOS agent identities (keyed by model like `claude`, `codex`, `gemini` or by role like `builder`, `architect`, `product`, `reviewer`) register as native app actors in the external app (e.g., Linear `actor=app` OAuth users), bootstrapped via a single CLI command with automatic token refresh.
-- **Webhook-driven assignment, re-assignment & status triggers:**
-  - Delegating/assigning a ticket or moving it out of the backlog into an actionable status fires a signed webhook, resolves the target repository via **External Project + optional User override** in `repos.yaml` (with Linear Teams suppressed for routing), and starts a fenced headless run.
-  - Re-assigning, unassigning, or stopping an agent in the app preempts the active repository lease and terminates running child process groups cleanly so the new assignee can start without lease conflicts.
-  - `@mentioning` or replying on the ticket routes follow-up instructions directly into that ticket's active or resumable run.
-- **Autonomous multi-agent escalation flow (reference lifecycle):**
-  1. **Build:** Assigning a backlog ticket to the `claude` builder agent triggers execution in an isolated ticket worktree and moves the ticket to `In Progress`.
-  2. **Specialist consultation (`architect` / `product`):** When blocked on design or product scope, the builder escalates and re-delegates the ticket to the `architect` or `product` agent (keeping human ticket ownership intact), receives structured guidance, and resumes building - bounded by a per-ticket hop cap (`max_escalations`, default `3`) to prevent agent ping-pong loops.
-  3. **Independent verification (`reviewer`):** Once the candidate passes the repository's proof gate, StackOS hands off to an independent `reviewer` agent in a separate read-only session. Review findings loop back to the builder; a passing review pushes the branch, opens/updates the Draft PR, links the PR URL back to the app session, and moves the ticket to `In Review`.
-  4. **Human escalation (last resort & merge gate):** StackOS escalates to the human owner only when specialist agents cannot resolve a blocker, the escalation hop cap is reached, a target repo mapping is missing, or the verified PR is ready for human merge.
-- **Per-ticket session scope:** Native CLI sessions (`thread_id`) are scoped **per ticket and per role** (never shared across tickets). When execution returns to a role that already worked on the ticket (such as `claude` resuming after `architect` guidance or a human comment), StackOS resumes that ticket-role's CLI thread; across role switches, StackOS passes a structured Handoff Packet (ticket spec, current diff, blocker question, and escalation history).
+- **Connector-driven public ingress exposure (`capability: ingress-exposure`):** Operators expose StackOS's public ingress paths (`/api/v1/ingress/agents` and, when interactive OAuth callback reachability is needed, `/api/v1/auth/oauth/callback`) through any installed `ingress-exposure` connector (for example `tailscale` via path-scoped Tailscale Funnel or `ngrok` via `NgrokActionConnector`) or an external TLS reverse proxy, while `/`, `/api/v1/operations/*`, `/api/v1/auth/ui-token`, and `/mcp` remain loopback/tailnet-private ([`security.md`](./security.md)).
+- **First-class app agent identities:** Multiple StackOS agent identities (keyed by model such as `claude`, `codex`, `gemini` or by SDLC role such as `architect`, `product`, `reviewer`) install as native app actors in the external platform (e.g., Linear `actor=app` OAuth actors) inside StackOS's encrypted `Credential` + `IntegrationCredential` store with automatic CAS refresh-token rotation and shared workspace `provider-object:*` references.
+- **Webhook-driven delegation, re-delegation, prompt continuation, and preemption:**
+  - Delegating a ticket or moving a delegated ticket out of backlog into `queueState` fires a signed webhook, emits an immediate `<10s` acknowledgment activity, resolves the target repository via **External Project + optional Human User override** in `repos.yaml` (with Linear Teams suppressed for routing), and starts or resumes `engineering.tracked-delivery`.
+  - Unassigning, re-delegating, or sending a stop signal preempts both the daemon's active `task_delivery` invocation (`control_delivery` / `abort_run_plan` retiring `ManagedProcessControl` process groups under `managed_launch_lock`) and any active `SliceLease` command guard so the new delegate or human takes over cleanly without lease or worktree collisions.
+  - Re-delegating an unstarted (`not-started`) child slice or paused quota-limited task to another configured builder identity (e.g., switching from `claude` to `codex`) rebinds the pending ticket role assignment while preserving completed prerequisite commits and receipts.
+- **Bounded specialist consultation & strict human authority boundary:**
+  1. **Delivery & readiness:** `engineering.tracked-delivery` runs through `task_delivery.py` in `.worktrees/<ISSUE>` with per-ticket, per-phase native CLI session continuity (`automatic_delivery.sessions`).
+  2. **Specialist consultation (`architecture` / `requirements-flow-definer`):** When `delivery_agent` returns `status="blocked"` requesting technical architecture or product-flow clarification within the current contract, the controller dispatches a bounded read-only consultation to the configured specialist agent identity (updating external `delegate_ref` to that specialist's app actor during consultation and restoring `delegate_ref` afterward), capped by `max_escalations` (default `3`) and a `(role, head_sha, question_digest)` cycle guard.
+  3. **Human authority boundary (non-waivable by agents):** Specialist `app_actor_id` identities may clarify code architecture, impact, and requirement consistency within the frozen effective contract, but **cannot** waive required acceptance criteria, approve scope exclusions, authorize external/destructive permissions, or merge pull requests. Only verified human principals in `ownerPrincipalRefs` hold waiver, scope-reduction, and merge authority.
+  4. **Independent verification & Draft PR publication:** Every executable child ticket and final delivery passes independent read-only `review_agent` verification and the repository's committed `gateCommand`, publishes/fast-forwards `stackos/<ISSUE>`, opens or updates the Draft PR, links the PR URL to the external agent session, clears `delegate_ref` for human merge review, and moves the external issue to `reviewState`.
 
-## 0. Worktree Bootstrap & Hard Guardrails
+## 0. Worktree Bootstrap & Architectural Guardrails
 
 ### Base Branch & Worktree Creation
-`stackos/headless/`, `plugins/engineering/scripts/bounded_slice.py`, and `plugins/engineering/workflows/bounded-slice.yaml` live on `codex/linear-run-slice-1` (ahead of `origin/main` while PR #36 is on merge hold). Create the execution worktree from `codex/linear-run-slice-1`, **not** `origin/main`:
+`stackos/headless/`, `plugins/engineering/scripts/bounded_slice.py`, `plugins/engineering/scripts/tracker_actions.yaml`, and the `ea8519c5` / `35d58699` `task_delivery.py` quota-continuation and Linux/preflight hardenings live on `codex/linear-run-slice-1` (PR #36). Create the implementation worktree from `codex/linear-run-slice-1`, **not** `origin/main`:
 
 ```bash
 git worktree add -b feat/agentic-app-flows /private/tmp/stackos-agentic-app-flows codex/linear-run-slice-1
 cd /private/tmp/stackos-agentic-app-flows
 ```
 
-### Mandatory Engineering & Hygiene Rules
-1. **Public-Repo Hygiene (Hard Gate):** `flowmonkeyio/StackOS` is public. Every committed code file, doc, fixture, and test must contain **zero** private consumer project names, Linear team keys, GitHub handles, or local usernames. Use generic fixtures (`acme-web`, `acme-api`, `ENG-101`, `alice@example.com`).
-2. **Core stays provider-agnostic:** Core ingress, target resolution, lease preemption, session continuity, and role-escalation state machines must speak provider-neutral contracts (`AppAgentIdentity`, `NormalizedAgentEvent`, `AgentFlowPolicy`). Linear-specific OAuth params, webhook verification, and GraphQL mutations live strictly in the Linear adapter/connector and plugin manifest.
-3. **Reuse existing StackOS subsystems - do not reinvent:**
-   - **Auth & Token Storage:** Reuse `Credential`, AES-GCM `IntegrationCredential`, `OAuthState`, `CredentialAccount`, `CredentialRefreshEvent`, and `AuthRepository` (`stackos/db/model_auth.py`, `stackos/auth_providers/repository/oauth.py`, `stackos/api/auth_providers.py`). Do **not** create a separate plaintext or git-ignored JSON token store.
-   - **Daemon HTTP & Middleware:** Mount persistent webhook routes on the existing FastAPI daemon (`stackos/server.py`, `stackos/api/__init__.py`) following `stackos/api/slack_ingress.py` and `stackos/api/hubspot_ingress.py`. Reserve the ephemeral high-port HTTP server strictly for the one-shot CLI OAuth/tunnel bootstrap command when the daemon is not serving the public tunnel directly.
-   - **Pinned `stackos-connectors==0.2.10` Boundary:** Do **not** bump or fork `stackos-connectors`. Notice two verified facts in `0.2.10`:
-     - `LinearIntegration.test_credentials()` already sets `provider_account_id = str(organization_id)` and stores `viewer_id` / `viewer_name` in `CredentialAccount.metadata_json`.
-     - `graphql/issues/update.graphql` already accepts `$input: IssueUpdateInput!`, so `delegateId` works on the existing `issues.update` GraphQL asset; new Agent API documents (`agentActivityCreate`, `agentSessionUpdate`, `agentSessionCreateOnIssue`, `agentSession` hydration) are not bundled in `0.2.10` and must execute as StackOS-bundled fixed GraphQL documents through `LinearIntegration.call(...)` inside `stackos/actions/linear.py`.
+### Mandatory Engineering, Connector & Hygiene Rules
+1. **Public-Repo Hygiene (Hard Gate):** `flowmonkeyio/StackOS` is public. Every committed code file, doc, fixture, and test must contain **zero** private project names, Linear team keys, personal GitHub handles, local usernames, or private tailnet hostnames/IPs. Use generic fixtures (`acme-web`, `acme-api`, `ENG-101`, `alice@example.com`, `stackos-node.tailnet-example.ts.net`).
+2. **Zero Hardcoding in StackOS Core:**
+   - Do **not** add `--ngrok`, `127.0.0.1:4040`, `tailscale funnel`, vendor OAuth endpoints, or `Linear-Signature` checks into core CLI, `stackos/server.py`, `stackos/task_delivery.py`, or `stackos/headless/runner.py`.
+   - Tunnel/funnel exposure must go through `ActionConnector` plugins implementing `capability: ingress-exposure`.
+   - OAuth app-actor parameters must go through `OAuthContractAdapterRegistry` in `stackos/auth_providers/`.
+   - Webhook verification and payload normalization must go through `AgentIngressAdapterRegistry`.
+   - Outbound external session/activity/delegate mutations must go through declarative `action_contracts` in `plugins/engineering/scripts/tracker_actions.yaml`.
+3. **Pinned `stackos-connectors==0.2.10` Compatibility (Verified Constraints):**
+   - Do **not** bump, fork, or monkey-patch `stackos-connectors==0.2.10`. Account for four verified facts in `0.2.10`:
+     1. `ProviderManifest._canonical_auth_catalog` (`stackos/plugins/manifest.py`) expands `auth_methods`, `scopes`, and `auth_protocol` from `stackos_connectors` whenever `auth_catalog_ref: linear` is present, allowing host overlays to append `fields`, `field_order`, and `permission_verification.enforcement` on existing catalog methods (`oauth2_authorization_code`, `personal_api_key`) while forbidding replacement of `auth_protocol` or addition of new `auth_methods` keys on that catalog ref.
+     2. `stackos_connectors/connectors/linear/catalog.json` hardcodes `"authorization_params": [["actor", "user"]]` and `"scopes": ["read", "write"]` with `"pkce_mode": "required"`. Passing `actor=app` and `app:assignable,app:mentionable` therefore requires a host-side `OAuthContractAdapter` registered for `linear` when `config_json["actor_mode"] == "app"`, deriving an `OAuthProviderContract` (keeping `pkce_mode="required"`) without altering `provider_key="linear"` or `auth_method_key="oauth2_authorization_code"`.
+     3. `ProviderObjectReferenceRepository` (`stackos/repositories/provider_refs.py`) scopes `provider-object:*` safe refs by `(project_id, credential.provider_key, provider_account_id)`. Keeping `credential.provider_key == "linear"` and `CredentialAccount.provider_account_id == str(organization_id)` guarantees every `provider-object:*` ref resolves across human credentials and all app-actor credentials (`claude`, `codex`, `architect`, `product`, `reviewer`) in the same Linear organization.
+     4. `PackageActionConnector("linear").execute_native(...)` (`stackos/actions/package_bridge.py`) validates inputs against `0.2.10`'s `catalog.json` (`additionalProperties: false`, which lacks `delegateId` on `IssueCreateInput` / `IssueUpdateInput` and lacks `delegate` in `issues.list` / `issues.search` filters, and whose bundled `.graphql` files do not select `delegate`). Therefore, `LinearActionConnector` (`stackos/actions/linear.py`) must execute both new `agent_sessions.*` / `agent_activities.*` actions **and** `delegate_ref`-aware `issues.*` documents using StackOS-bundled fixed `.graphql` files under `plugins/linear/graphql/` directly via `LinearIntegration.call(...)` (preserving `LINEAR_MAX_REQUEST_BYTES`, `LINEAR_MAX_RESPONSE_BYTES`, QPS bucket limiting, `write` zero-retry semantics, and `_safe_output` ref projection).
+4. **Dual Middleware Alignment & Outbound Sanitization:**
+   - Any public webhook prefix added to `_PUBLIC_INGRESS_PREFIXES` in `stackos/server.py` (`HostHeaderMiddleware`) **must** also be added to `WHITELIST_PREFIXES` in `stackos/auth.py` (`BearerTokenMiddleware`) with an explicit threat-model note, otherwise FastAPI rejects external webhooks with `HTTP 401 missing bearer token`.
+   - Every outbound activity string (`thought`, `action`, `elicitation`, `response`, `error`) and Decision Card sent to an external provider must pass through `runner.clean()` secret redaction plus workspace path scrubbing (stripping absolute host paths and `.worktrees/<ISSUE>` prefixes to repo-relative paths).
 
 ## 1. File Reuse vs. Adjust vs. Add Inventory
 
 | Action | Path | Responsibility |
 | :--- | :--- | :--- |
-| **Reuse (unchanged)** | `stackos/db/model_auth.py` | Encrypted `IntegrationCredential`, `Credential`, `CredentialAccount`, `OAuthState`, `CredentialRefreshEvent` |
-| **Reuse (unchanged)** | `stackos/repositories/provider_refs.py` | `ProviderObjectReferenceRepository` (`provider-object:*` scoped by `(project_id, provider_key, organization_id)`) |
-| **Reuse (unchanged)** | `stackos/host_mcp/adapters/*` | Native CLI invocation & session resumption (`--resume`, `codex exec resume`, `--conversation`) |
-| **Adjust** | `stackos/auth_providers/repository/oauth.py` | Support provider app-actor OAuth options (`actor=app`, `app:assignable`, `app:mentionable`) and verify `viewer.id` is an app actor while binding `provider_account_id = organization.id` |
-| **Adjust** | `stackos/server.py` & `stackos/api/__init__.py` | Add `/api/v1/ingress/agents` to `_PUBLIC_INGRESS_PREFIXES` in `HostHeaderMiddleware` (preventing `HTTP 421`) and register `agent_ingress_router` |
-| **Adjust** | `stackos/actions/linear.py` & `plugins/linear/plugin.yaml` | Add `delegate_ref` (`delegateId`) to `issues.{create,update,list,get}` and add fixed GraphQL actions: `agent_sessions.get`, `agent_sessions.create_on_issue`, `agent_sessions.update`, `agent_activities.create` |
-| **Adjust** | `plugins/engineering/scripts/bounded_slice.py` | Extend `RepoSpec` backwards-compatibly with provider-neutral `bindings` (`project` + optional `user` overrides; zero team coupling) |
-| **Adjust** | `plugins/engineering/workflows/bounded-slice.yaml` | Add optional `architect_agent` / `product_agent` role bindings, `max_escalations` input (default `3`), and `delegate` / `activity` / `session_link` action contracts |
-| **Adjust** | `stackos/headless/lease.py` | Add ticket-keyed lease lookup and `preempt(scope, ticket_ref, reason)` to stop active `ChildGuard` process groups cleanly on reassignment or stop signal |
-| **Adjust** | `stackos/headless/jail.py` | Add `preserve_existing: bool = False` on `Jail.create()` for in-progress role handoffs/resumes, and allow fast-forward branch updates on `Jail.publish()` when updating an existing ticket PR |
-| **Adjust** | `stackos/headless/tracker.py` | Support explicit per-agent `credential_ref`, nullable `delegate` updates, semantic agent activities (`thought`, `action`, `elicitation`, `response`, `error`), and external PR link registration |
-| **Adjust** | `stackos/headless/runner.py` | Per-ticket `(role, host_key) -> thread_id` persistence & `resume_thread_id` wiring, structured cross-role Handoff Packet, and `builder -> architect/product -> reviewer -> human` escalation loop with hop cap |
+| **Reuse (unchanged)** | `stackos/db/model_auth.py` | Encrypted `IntegrationCredential`, `Credential`, `CredentialAccount`, `CredentialScope`, `OAuthState`, `CredentialRefreshEvent` |
+| **Reuse (unchanged)** | `stackos/repositories/provider_refs.py` | `ProviderObjectReferenceRepository` (`provider-object:*` scoped by `(project_id, "linear", organization_id)`) |
+| **Reuse (unchanged)** | `stackos/host_mcp/adapters/*` | Native CLI invocation, `quota_reset_at` stream extraction, and session resumption (`--resume`, `codex exec resume`, `--conversation`) |
+| **Adjust** | `stackos/auth.py` & `stackos/server.py` | Add `/api/v1/ingress/agents` to both `WHITELIST_PREFIXES` (`BearerTokenMiddleware`) and `_PUBLIC_INGRESS_PREFIXES` (`HostHeaderMiddleware`), plus dynamic `oauth_callback_host` validation when an `ingress-exposure` connector is active |
+| **Adjust** | `stackos/auth_providers/repository/{oauth,resolution,testing}.py` | Delegate OAuth contract lookup, consent URL building, token exchange/refresh, scope satisfaction, and app-actor identity verification through `OAuthContractAdapterRegistry` (falling back to `stackos_connectors.auth`) |
+| **Adjust** | `plugins/linear/plugin.yaml` & `stackos/actions/linear.py` | Overlay `actor_mode` (`user` / `app`) and `webhook_secret` fields on `oauth2_authorization_code`; add local fixed `.graphql` transport via `LinearIntegration.call` for `delegate_ref`-enabled `issues.*` and `agent_sessions.{get,create_on_issue,update}` + `agent_activities.create` |
+| **Adjust** | `stackos/actions/__init__.py` | Register `tailscale` (`TailscaleActionConnector`) and `ngrok` (`NgrokActionConnector`) in `_CLASS_CONNECTOR_SPECS` / `_CONNECTOR_EXPORTS` |
+| **Adjust** | `plugins/engineering/scripts/tracker_actions.yaml` & `bounded_slice.py` | Add declarative `hydrate_session`, `open_session`, `emit_activity`, `link_external_url`, and `set_delegate` `action_contracts`; extend `RepoSpec` backwards-compatibly with provider-neutral `bindings` (`project` + optional `users` overrides) and `specialistAgents` / `maxEscalations` |
+| **Adjust** | `stackos/repositories/tracker/mutations.py` | Authorize `plan-tickets` step grants to apply `TrackerDeliveryScopeExclusion` (`status="skipped"` with `metadata_json.delivery_scope`) on owner-waived `not-started` child tickets without requiring manual `take_over` |
+| **Adjust** | `stackos/task_delivery.py` | Emit structured lifecycle hooks for external agent activities (including `quota_reset_at` cooldown status), support bounded read-only specialist consultation on `agent_blocked` before parking, and support human re-delegation of `not-started` tickets across configured builder roles |
+| **Adjust** | `stackos/headless/{lease,jail,tracker,runner}.py` | Coordinate `SliceLeases.preempt(...)` with daemon `control_delivery` / `abort_run_plan`; allow fast-forward Draft PR branch updates on resumed runs; wire per-agent `credential_ref` execution and path-scrubbed outbound activities |
 | **Adjust** | `stackos/cli/app.py` | Register `stackos agent-ingress` CLI command group |
-| **Add** | `stackos/api/agent_ingress.py` | FastAPI `POST /api/v1/ingress/agents/{provider}/{agent_key}` webhook receiver (raw-body HMAC, replay window, dedupe, self-echo filter, `<5s` `200 OK` ACK, `<10s` async `thought` dispatch) |
-| **Add** | `stackos/headless/ingress.py` | Provider-neutral `NormalizedAgentEvent`, `AppAgentIdentity` resolver, Project+User target resolver, and Linear webhook/hydration adapter |
-| **Add** | `stackos/cli/agent_ingress_commands.py` | `stackos agent-ingress auth <provider> <agent_key> [--port] [--ngrok] [--ngrok-domain]` ephemeral high-port (`49152-65535`) OAuth bootstrap + managed `ngrok` discovery |
-| **Add** | `tests/test_agent_app_ingress.py` | Fast offline deterministic unit & integration test suite covering all protocol, routing, security, and adversarial edge cases |
+| **Add** | `plugins/tailscale/plugin.yaml` & `stackos/actions/tailscale.py` | First-class Tailscale plugin and `TailscaleActionConnector` implementing `ingress-exposure` (`tailscale.ingress.{status,expose,revoke}`) using path-scoped Tailscale Funnel |
+| **Add** | `plugins/ngrok/plugin.yaml` & `stackos/actions/ngrok.py` | Optional ngrok plugin and `NgrokActionConnector` implementing the identical `ingress-exposure` capability (`ngrok.ingress.{status,expose,revoke}`) without CLI hardcoding |
+| **Add** | `plugins/linear/graphql/*.graphql` | StackOS-bundled fixed GraphQL documents for `agent_sessions`, `agent_activities`, `viewer_agent_identity`, and `delegate`-aware issue queries/mutations |
+| **Add** | `stackos/auth_providers/oauth_adapters.py` | Provider-neutral `OAuthContractAdapter` protocol + `OAuthContractAdapterRegistry` + Linear `actor=app` adapter |
+| **Add** | `stackos/ingress/agents.py` & `stackos/ingress/linear_agents.py` | Provider-neutral `NormalizedAgentEvent`, `AppAgentIdentity` resolver, `AgentIngressAdapterRegistry`, Project+User target resolver, and `LinearAgentIngressAdapter` |
+| **Add** | `stackos/api/agent_ingress.py` | FastAPI `POST /api/v1/ingress/agents/{provider}/{agent_key}` webhook endpoint (raw-body signature check via `AgentIngressAdapter`, replay window, SQLite dedupe, self-echo suppression, `<5s` `200 OK` ACK) |
+| **Add** | `stackos/cli/agent_ingress_commands.py` | Connector-driven `stackos agent-ingress {expose,revoke,status,auth}` CLI commands using `--exposure-connector <provider>` or `--public-base-url` |
+| **Add** | `tests/test_agent_app_ingress.py` | Offline deterministic unit and integration test suite covering connectors, auth, security, routing, preemption, quota/re-delegation, and specialist escalation |
 
-## 2. Generalized Contracts (Provider-Neutral Core)
+## 2. Generalized Connector & Orchestration Contracts
 
-### 2.1 `AppAgentIdentity`
-Stored as standard StackOS `Credential` rows (`provider_key="linear"`, `display_name_key=f"agent:{agent_key}"`) with non-secret routing metadata in `Credential.config_json` and secrets (`client_secret`, `webhook_secret`, `access_token`, `refresh_token`) encrypted inside `IntegrationCredential`:
+### 2.1 Public Ingress Exposure Capability (`capability: ingress-exposure`)
+Instead of hardcoding tunnel CLIs in StackOS core, any exposure plugin contributes a provider implementing `capability: ingress-exposure` with three curated `ActionConnector` actions:
+
+- **`<provider>.ingress.status`** (`risk_level: read`): Inspects local tunnel/daemon availability, TLS hostname, and active path mappings.
+- **`<provider>.ingress.expose`** (`risk_level: write`):
+  - Input schema: `{"local_port": 5180, "paths": ["/api/v1/ingress/agents"], "include_oauth_callback": false}` where `paths` is strictly validated against StackOS's allowlisted public ingress prefixes (`/api/v1/ingress/agents`, `/api/v1/ingress/slack`, `/api/v1/ingress/hubspot`, and `/api/v1/auth/oauth/callback` only when `include_oauth_callback=true`). Attempting to expose `/`, `/api/v1/operations`, `/api/v1/auth/ui-token`, or `/mcp` fails `ActionConnector.validate()` immediately.
+  - Output schema: `{"public_base_url": "<verified-tls-origin>", "exposed_paths": ["/api/v1/ingress/agents"], "path_scoped": true}`.
+  - **`TailscaleActionConnector` (`stackos/actions/tailscale.py`)**: Executes `tailscale status --json` (via `ManagedProcessControl` without a shell) to verify tailnet DNS/Funnel capability, then configures path-scoped Funnel (`tailscale funnel --bg --set-path=<path> 127.0.0.1:<local_port>`) for each allowlisted path only. The StackOS Web UI (`/`), REST operations (`/api/v1/operations/*`), and MCP (`/mcp`) are never mounted on Funnel and remain reachable solely over private `tailscale0` / `127.0.0.1`.
+  - **`NgrokActionConnector` (`stackos/actions/ngrok.py`)**: Manages a background `ngrok` tunnel session or inspects a configured `ngrok` agent API endpoint from Account config (never hardcoded in core CLI), warning when `path_scoped` is `false` that `HostHeaderMiddleware` + `BearerTokenMiddleware` enforce path isolation at the daemon boundary.
+- **`<provider>.ingress.revoke`** (`risk_level: write`): Tears down the exposed path rules (`tailscale funnel --set-path=<path> off` or stopping the managed tunnel session).
+
+### 2.2 `AppAgentIdentity` & `OAuthContractAdapterRegistry`
+App agent identities are stored as standard StackOS `Credential` rows (`provider_key="linear"`, `auth_method_key="oauth2_authorization_code"`, `display_name=f"agent:{agent_key}"`) with non-secret routing metadata in `Credential.config_json` and all secrets (`client_id`, `client_secret`, `webhook_secret`, `access_token`, `refresh_token`) encrypted inside `IntegrationCredential`:
 
 ```json
 {
-  "agent_kind": "app_actor",
+  "auth_method_key": "oauth2_authorization_code",
+  "actor_mode": "app",
   "agent_key": "claude",
   "role": "delivery_agent",
   "host_key": "claude-code",
   "model": "claude-sonnet-4-6",
-  "app_actor_id": "lin-app-user-uuid",
-  "organization_id": "lin-org-uuid",
+  "app_actor_id": "00000000-0000-4000-8000-000000000101",
+  "organization_id": "00000000-0000-4000-8000-000000000999",
+  "scope_status": "known",
   "webhook_enabled": true
 }
 ```
 
-Multiple `agent_key` identities can coexist in one workspace (e.g., `claude` $\rightarrow$ `delivery_agent`, `architect` $\rightarrow$ `architect_agent`, `product` $\rightarrow$ `product_agent`, `reviewer` $\rightarrow$ `review_agent`). Because `CredentialAccount.provider_account_id` is set to `organization_id` (not `app_actor_id`), `provider-object:*` safe refs resolve identically across all agents in the workspace.
+- **Host `OAuthContractAdapter` protocol (`stackos/auth_providers/oauth_adapters.py`):**
+  - `plugins/linear/plugin.yaml` overlays optional `actor_mode` (`user` default, `app` for installable workspace agents), `agent_key`, `role`, and secret `webhook_secret` fields onto `oauth2_authorization_code` (100% compliant with `ProviderManifest._canonical_auth_catalog`).
+  - When `actor_mode == "app"`, `LinearOAuthContractAdapter` derives the `OAuthProviderContract` from `connector_auth.get_auth_contract("linear", method="oauth2_authorization_code")` via `dataclasses.replace`, setting `authorization_params=(("actor", "app"),)` and `scopes=("read", "write", "app:assignable", "app:mentionable")` while keeping `pkce_mode="required"` (S256 PKCE), the catalog token endpoint, and `scope_separator=","`.
+  - After authorization-code exchange, `account.test` runs `plugins/linear/graphql/viewer_agent_identity.graphql` (`viewer { id name app organization { id name } }`), rejects the setup if `actor_mode == "app"` and `viewer.app` is not `true`, persists `CredentialAccount.provider_account_id = str(organization.id)` so `provider-object:*` safe refs are shared workspace-wide, and records `app_actor_id = str(viewer.id)`.
 
-### 2.2 `NormalizedAgentEvent`
-Every provider webhook adapter normalizes raw payloads into one immutable core event:
+### 2.3 `NormalizedAgentEvent` & `AgentIngressAdapterRegistry`
+Each work-management plugin registers an `AgentIngressAdapter` (`verify_and_parse(headers, raw_body, resolved_credential) -> list[NormalizedAgentEvent]`) so `stackos/api/agent_ingress.py` contains zero vendor payload parsing:
 
-- `provider_key`: `"linear"` (extensible to `"github"`, `"jira"`, `"asana"`)
+- `provider_key`: `"linear"` (extensible to `"github"`, `"jira"`, `"slack-bot"`, `"asana"`)
 - `agent_key`: target configured agent identity key
-- `delivery_id`: provider delivery GUID (`Linear-Delivery`)
-- `dedupe_key`: `(provider_key, external_session_id or external_ticket_id, event_kind, activity_id or updated_at)`
-- `event_kind`: `"session_created" | "session_prompted" | "assigned" | "reassigned" | "unassigned" | "status_changed" | "stop_requested"`
+- `delivery_id`: provider delivery GUID (e.g., `Linear-Delivery`)
+- `dedupe_key`: `(provider_key, agent_key, external_session_id or external_ticket_id, event_kind, activity_id or delivery_id)`
+- `event_kind`: `"session_created" | "session_prompted" | "delegated" | "redelegated" | "undelegated" | "status_changed" | "stop_requested"`
 - `external_ticket_id`, `external_ticket_key`, `external_ticket_url`
-- `external_project`: `ExternalProjectRef(id, slug, name) | None` (no team fields!)
+- `external_project`: `ExternalProjectRef(id, slug, name) | None` (zero team fields)
 - `external_session_id`: `str | None`
 - `trigger_actor`: `ExternalActor(id, email, name, is_app_actor)`
 - `human_owner`: `ExternalActor(id, email, name) | None`
 - `prompt_body`: `str | None`
 
-### 2.3 Target Resolution (`repos.yaml`, Teams Suppressed)
-Extend `RepoSpec` in `plugins/engineering/scripts/bounded_slice.py` while keeping existing `repos.yaml` files 100% valid:
+### 2.4 Target Resolution (`repos.yaml`, Teams Suppressed)
+Extend `RepoSpec` in `plugins/engineering/scripts/bounded_slice.py` backwards-compatibly so existing `repos.yaml` files remain 100% valid:
 
 ```yaml
 repos:
@@ -120,9 +152,10 @@ repos:
     path: ~/code/acme-web
     projectId: 17
     gateCommand: [make, verify]
+    maxEscalations: 3
     bindings:
       - provider: linear
-        projectSlug: acme-web-slug      # matches project_id, project_slug, or normalized project_name
+        projectSlug: acme-web-slug      # matches project id, slugId, or normalized project name
         users:
           - userEmail: alice@example.com
             pathOverride: ~/code/acme-web-alice
@@ -130,150 +163,134 @@ repos:
               delivery_agent: {host_key: claude-code, model: claude-opus-4-7}
 ```
 
-**Resolution Precedence & Adversarial Safeguards:**
-1. **Human Principal Extraction:** Resolve the human user from the first non-bot actor in:
-   `(trigger_actor if not is_registered_app_actor, session_human_creator if not is_registered_app_actor, issue.assignee if not is_registered_app_actor)`.
-   *Why:* When `claude` escalates by delegating to `architect`, `agentSession.creator` on the new session is `claude` (an app actor). Filtering out registered `app_actor_id`s preserves the human user's override.
-2. **Precedence Order:**
+**Resolution Precedence & Safeguards:**
+1. **Human Principal Extraction:** Resolve the human user from the first non-app actor in `(trigger_actor, session_creator, issue_assignee)` after excluding every `actor` where `actor.is_app_actor` is `true` or `actor.id` matches any registered StackOS `app_actor_id`. When `claude` consults `architect`, `agentSession.creator` is `claude`; filtering out `app_actor_id` preserves `alice@example.com`'s user binding.
+2. **Deterministic Precedence:**
    1. `(provider, project, human_user)` override
    2. `(provider, project)` match
-   3. Explicit `(provider, human_user, defaultTarget: true)` fallback (only when opted in)
-   4. **Unmapped $\rightarrow$ Elicit, Never Guess:** Emit an `elicitation` activity (or Decision Card comment) naming the ticket key, observed project slug/name, and required `repos.yaml` `bindings` entry. Never acquire a lease.
-3. **Strict Team Suppression Boundary:** Never read `issue.team` in webhook filtering, queue selection, or `repos.yaml` target matching. Two projects inside the same Linear team resolve cleanly to different repositories. `issue.team_ref` remains strictly internal to `Tracker.move()` / `Tracker.set_label()` only because Linear's GraphQL schema scopes `WorkflowState` and `IssueLabel` IDs per team.
+   3. Explicit `(provider, human_user, defaultTarget: true)` fallback (only when opted in; ambiguous multi-default configs fail `repos.yaml` validation at load time)
+   4. **Unmapped -> Elicit, Never Guess:** Emit a sanitized `elicitation` activity naming the ticket key, observed project slug/name, and required `repos.yaml` `bindings` snippet without acquiring a `SliceLease` or creating a `RunPlan`.
+3. **Strict Team Suppression Boundary:** Never inspect `issue.team` in webhook filtering, queue admission, or `repos.yaml` target matching. Two projects inside the same Linear team route cleanly to distinct repositories. `issue.team_ref` remains strictly internal to `Tracker.move()` / `Tracker.set_label()` because Linear's GraphQL schema scopes `WorkflowState` and `IssueLabel` IDs per team.
 
 ## 3. Phase-by-Phase Implementation Details
 
-### Phase 1: Ephemeral High-Port + `ngrok` CLI & `actor=app` OAuth Bootstrap
-**Files:** `stackos/cli/agent_ingress_commands.py`, `stackos/auth_providers/repository/oauth.py`
+### Phase 1: Exposure Connectors (`tailscale`, `ngrok`), `actor=app` OAuth Adapter & CLI Bootstrap
+**Files:** `plugins/tailscale/plugin.yaml`, `stackos/actions/tailscale.py`, `plugins/ngrok/plugin.yaml`, `stackos/actions/ngrok.py`, `stackos/actions/__init__.py`, `stackos/auth_providers/oauth_adapters.py`, `stackos/auth_providers/repository/{oauth,resolution,testing}.py`, `stackos/cli/agent_ingress_commands.py`
 
-1. **CLI Command:**
-   `stackos agent-ingress auth <provider> <agent_key> --role <role> [--host-key ...] [--model ...] [--port 0] [--ngrok] [--ngrok-domain <domain>] [--attach-project <id>]`
-   - Reads `client_id`, `client_secret`, and `webhook_secret` from env var names passed via `--client-id-env`, `--client-secret-env`, `--webhook-secret-env` (never CLI literals in process args).
-   - Binds a local stdlib/uvicorn listener to a free random port in `49152-65535` (or explicit `--port`).
-   - When `--ngrok` is set, spawns `ngrok http <port> [--domain <domain>]` in a managed process group, polls `http://127.0.0.1:4040/api/tunnels` (with `User-Agent` and 10s timeout) to discover the active `https://` public URL, and registers `SIGINT`/`SIGTERM` cleanup to terminate the `ngrok` child group reliably.
-   - If `--ngrok` is used without `--ngrok-domain`, prints a clear warning that ephemeral free `ngrok` URLs work for one-shot OAuth exchange, while persistent webhook delivery requires `--ngrok-domain` (or a stable HTTPS tunnel pointed at the StackOS daemon port `5180`).
-2. **Printed Setup Block & CSRF `state`:**
-   - Prints exact **Redirect URI**: `https://<public-host>/oauth/<provider>/<agent_key>/callback` (supported by the ephemeral bootstrap listener, and mirrored on the daemon at `/api/v1/auth/oauth/callback`).
-   - Prints exact **Webhook URL**: `https://<daemon-public-host>/api/v1/ingress/agents/<provider>/<agent_key>`.
-   - Mints a 32-byte `OAuthState` digest in SQLite and prints the Linear `actor=app` install URL:
-     `https://linear.app/oauth/authorize?client_id=...&redirect_uri=...&response_type=code&scope=read,write,app:assignable,app:mentionable&actor=app&state=...`
-3. **Callback Exchange, App-Actor Verification & Refresh Rotation:**
-   - Validates `state` via `AuthRepository.consume_oauth_state()`, exchanges `code` via `POST https://api.linear.app/oauth/token` (`application/x-www-form-urlencoded`), and probes `viewer { id name isMe organization { id name } }`.
-   - Stores tokens encrypted in `IntegrationCredential` (`access_token`, `refresh_token`, `client_id`, `client_secret`, `webhook_secret`), sets `Credential.expires_at`, sets `CredentialAccount.provider_account_id = organization.id`, and stores `app_actor_id = viewer.id` in `Credential.config_json` + `CredentialAccount.metadata_json`.
-   - Automatic renewal: `AuthRepository.resolve_for_execution()` already handles pre-expiry/401 `grant_type=refresh_token` refresh and CAS persistence of rotated refresh tokens; verify `actor=app` credentials flow through the exact same CAS refresh path.
+1. **Exposure Connector Commands (Zero Vendor Flags in CLI):**
+   - `stackos agent-ingress expose --connector <provider> [--include-oauth-callback]`
+   - `stackos agent-ingress status [--connector <provider>]`
+   - `stackos agent-ingress revoke --connector <provider>`
+   - Dispatches `<provider>.ingress.{expose,status,revoke}` through `ActionConnectorRegistry`, updating runtime allowed `oauth_callback_host` from the connector's verified `public_base_url` when `include_oauth_callback=true` (or reading `--public-base-url` when an external reverse proxy such as Caddy/Cloudflare fronts `127.0.0.1:5180`).
+2. **App-Actor OAuth Bootstrap Command:**
+   - `stackos agent-ingress auth <provider> <agent_key> --role <role> [--host-key ...] [--model ...] [--client-id-env ...] [--client-secret-env ...] [--webhook-secret-env ...] [--exposure-connector <provider> | --public-base-url <origin>] [--attach-project <id>]`
+   - Reads secrets exclusively from named environment variables or stdin prompts (never raw secret literals in argv).
+   - Creates/updates the global `Credential` + encrypted `IntegrationCredential` (`actor_mode="app"`, `agent_key`, `role`), starts an `OAuthState` S256 PKCE transaction via `AuthRepository.start()`, and prints:
+     - Exact **OAuth Callback URI**: `<public-base-url>/api/v1/auth/oauth/callback`
+     - Exact **Agent Webhook URL**: `<public-base-url>/api/v1/ingress/agents/<provider>/<agent_key>`
+     - Provider **Install / Authorize URL** produced by `OAuthContractAdapter` (for Linear: `actor=app`, `scope=read,write,app:assignable,app:mentionable`, `code_challenge_method=S256`).
+   - Waits for the daemon's `/api/v1/auth/oauth/callback` completion (and automatically revokes temporary `/api/v1/auth/oauth/callback` funnel exposure if `--exposure-connector` opened it solely for bootstrap, leaving only `/api/v1/ingress/agents` exposed), runs `AuthRepository.test()` to verify `viewer.app == true` and record `organization_id` + `app_actor_id`, and confirms CAS refresh readiness.
 
-### Phase 2: Linear Plugin Actions & `delegateId` Support
-**Files:** `stackos/actions/linear.py`, `plugins/linear/plugin.yaml`, `plugins/engineering/workflows/bounded-slice.yaml`
+### Phase 2: StackOS-Bundled Linear GraphQL Actions & Declarative `tracker_actions.yaml` Contracts
+**Files:** `plugins/linear/plugin.yaml`, `plugins/linear/graphql/*.graphql`, `stackos/actions/linear.py`, `plugins/engineering/scripts/tracker_actions.yaml`, `stackos/headless/tracker.py`
 
-1. **`delegate` vs. `assignee` Separation:**
-   - Add `"delegate_ref": ("delegateId", "user")` to `_ISSUE_PATCH_REFS` and `"delegate": "user"` to `_FIELD_OBJECT_TYPES` in `stackos/actions/linear.py`.
-   - Add nullable `delegate_ref` to `issues.create`, `issues.update`, and filterable `delegate_ref` to `issues.list` / `issues.search` in `plugins/linear/plugin.yaml`.
-   - **Invariant:** Agent assignment and agent-to-agent escalation mutate **only `delegateId`** (`delegate_ref`). `issue.assignee` stays untouched so the human retains ticket ownership. Escalating back to the human clears `delegate_ref: None` (or leaves the active `AgentSession` in `awaitingInput` via `elicitation`).
-2. **StackOS-Bundled Fixed GraphQL Documents (via `LinearIntegration.call`):**
-   Add four curated actions in `stackos/actions/linear.py` + `plugins/linear/plugin.yaml` with local fixed `.graphql` templates (avoiding `stackos_connectors.read_linear_graphql_asset` wheel lookup):
-   - `linear.agent_sessions.get`: hydrates `agentSession { id state externalUrls creator { id name email app } issue { id identifier title description url project { id slugId name } assignee { id name email app } delegate { id name email app } state { id name type } team { id } } }`.
-   - `linear.agent_sessions.create_on_issue`: `agentSessionCreateOnIssue(input: { issueId })` so backlog/status-triggered tickets without an existing session open a native Linear Agent Session.
-   - `linear.agent_activities.create`: `agentActivityCreate(input: { agentSessionId, content })` supporting `type` in `{"thought", "action", "elicitation", "response", "error"}`.
-   - `linear.agent_sessions.update`: `agentSessionUpdate(id, input: { addedExternalUrls })` to attach opened/updated PR URLs to Linear Workbench.
+1. **Direct Fixed-Document Transport in `LinearActionConnector` (`stackos/actions/linear.py`):**
+   - Extend `LinearActionSpec` with `local_document: str | None = None`. Whenever `spec.local_document` is set or `delegate_ref` is supplied on `issues.{get,list,search,create,update}`, load the fixed `.graphql` file from `plugins/linear/graphql/` (and wheel `_assets/plugins/linear/graphql/`) and execute via `LinearIntegration.call(...)` with `get_bucket(project_id=request.project_id, kind="linear", qps=LinearIntegration.default_qps)`, bypassing `0.2.10`'s closed `IssueUpdateInput` / `IssueCreateInput` schema while passing responses through `_safe_output(..., refs=refs)`.
+   - Add `"delegate_ref": ("delegateId", "user")` to `_ISSUE_PATCH_REFS`, `"delegate": "user"` to `_FIELD_OBJECT_TYPES`, and `delegate_ref` filtering to `_filter_for_action`.
+   - **Ownership Invariant:** Agent delegation and specialist handoffs mutate **only `delegate_ref`** (`delegateId`). `assignee_ref` (`assigneeId`) is never modified by StackOS so human ticket ownership remains intact.
+2. **Curated Agent Session & Activity Actions (`plugins/linear/plugin.yaml`):**
+   - `linear.agent_sessions.get` (`agent_session_ref` or raw ingress session ID resolved into a `linear.agent-session` safe ref): hydrates `agentSession` state, `externalUrls`, `creator { id name email app }`, and `issue { id identifier title description url project { id slugId name } assignee { id name email app } delegate { id name email app } state { id name type } labels { nodes { id name } } team { id } }`.
+   - `linear.agent_sessions.create_on_issue`: `agentSessionCreateOnIssue(input: { issueId })` for status/delegation webhooks that arrive without an existing session.
+   - `linear.agent_activities.create`: `agentActivityCreate(input: { agentSessionId, content })` supporting `thought`, `action`, `elicitation`, `response`, and `error`.
+   - `linear.agent_sessions.update`: `agentSessionUpdate(id, input: { addedExternalUrls })` to attach Draft PR URLs.
+3. **Declarative Engineering Tracker Contracts (`plugins/engineering/scripts/tracker_actions.yaml`):**
+   - Add provider-neutral contract keys `hydrate_session`, `open_session`, `emit_activity`, `link_external_url`, and `set_delegate` mapped via `tracker_map` so `stackos/headless/tracker.py` executes every external session/activity/delegate operation without referencing `linear.*` action names in Python code.
 
-### Phase 3: Webhook Receiver, 10s Responsiveness SLA & Echo Suppression
-**Files:** `stackos/api/agent_ingress.py`, `stackos/server.py`, `stackos/api/__init__.py`, `stackos/headless/ingress.py`
+### Phase 3: Signed Webhook Ingress, Dual Middleware Wiring, `<10s` Thought SLA & Echo Suppression
+**Files:** `stackos/auth.py`, `stackos/server.py`, `stackos/api/__init__.py`, `stackos/api/agent_ingress.py`, `stackos/ingress/agents.py`, `stackos/ingress/linear_agents.py`
 
-1. **Middleware & Route Wiring:**
-   - Add `"/api/v1/ingress/agents"` to `_PUBLIC_INGRESS_PREFIXES` in `stackos/server.py` so tunnel `Host:` headers never fail with `HTTP 421`.
-   - Expose `POST /api/v1/ingress/agents/{provider}/{agent_key}`.
-2. **Verification & Fast `<5s` ACK:**
-   - Resolve `AppAgentIdentity` globally by `(provider, agent_key)` (no `project_id` required in the webhook URL).
-   - Read raw request bytes (capped at `1 MiB`), compute HMAC-SHA256 with `webhook_secret`, verify `Linear-Signature` via `hmac.compare_digest`, and reject if `abs(now_ms - payload["webhookTimestamp"]) > 60_000` with `HTTP 401`.
-   - Deduplicate atomically against `(provider, Linear-Delivery)` and `(provider, agentSession.id, action, agentActivity.id)` in SQLite (`IdempotencyKey` / ingress receipt table).
-   - **Self-Actor Echo Filter:** Query all registered `app_actor_id`s for the workspace. Ignore `Issue` / `Comment` data-change webhooks whose `actor.id` is one of StackOS's own `app_actor_id`s, while still honoring `AgentSessionEvent` (`action == "created"` / `"prompted"`) targeted explicitly to `{agent_key}` by Linear when another agent delegates to `{agent_key}`.
-   - Enqueue background task on the daemon executor and immediately return `HTTP 200` with exact JSON `{"ok": true}`.
-3. **Under-10s `thought` SLA:**
-   - At the very start of the background task for `AgentSessionEvent` (`action == "created"`), immediately invoke `agentActivityCreate` using `{agent_key}`'s token with:
-     `{"type": "thought", "body": "StackOS resolving project target (<role> / <model>)..."}`
-     **before** running full GraphQL hydration, `repos.yaml` matching, `git fetch`, or waiting on `SliceLease`.
-4. **Status-Change & Assignment Triggers (`Issue` Webhooks):**
-   - Support Linear `Issue` webhooks in addition to `AgentSessionEvent`:
-     - Ticket transitions from `Backlog` $\rightarrow$ `queue_state` (`Todo`) while `delegate` (or configured default role) matches `{agent_key}` $\rightarrow$ call `agentSessionCreateOnIssue` (or reuse active session) and dispatch.
-     - `updatedFrom.delegateId` changed away from `{agent_key}` (unassigned or reassigned) $\rightarrow$ emit `unassigned`/`reassigned` to preempt `{agent_key}`'s active lease immediately.
-     - Stop signal in `AgentSessionEvent` (`action == "prompted"` with stop signal metadata/directive) $\rightarrow$ preempt active lease and emit `response` confirming stop.
+1. **Dual Middleware & Router Wiring:**
+   - Add `"/api/v1/ingress/agents"` to `_PUBLIC_INGRESS_PREFIXES` in `stackos/server.py` (`HostHeaderMiddleware`, preventing `HTTP 421` on tunnel `Host:` headers) **and** to `WHITELIST_PREFIXES` in `stackos/auth.py` (`BearerTokenMiddleware`, preventing `HTTP 401 missing bearer token`, with a threat-model comment matching `slack` and `hubspot`).
+   - Mount `POST /api/v1/ingress/agents/{provider}/{agent_key}` in `stackos/api/__init__.py`.
+2. **Signature Verification, Replay Guard, Dedupe & Fast `<5s` ACK:**
+   - Look up the connected global `Credential` for `(provider, agent_key)` (`actor_mode == "app"`, `webhook_enabled == true`) and decrypt its `webhook_secret` via `AuthRepository` (`local_admin=True`).
+   - Enforce a `1 MiB` streaming body limit (checking both `Content-Length` and chunked stream byte count before buffering), delegate constant-time HMAC signature verification and replay-window validation (`abs(now_ms - webhookTimestamp) <= 60_000` for Linear) to `AgentIngressAdapterRegistry.get(provider)`, and return `HTTP 401` on any signature or timestamp failure.
+   - Persist atomic deduplication receipts in SQLite keyed by `(provider, delivery_id)` and semantic `dedupe_key` so webhook retries are idempotent no-ops.
+   - **Self-Actor Echo Suppression:** Ignore `Issue` and `Comment` data-change events whose `trigger_actor.id` belongs to the set of registered StackOS `app_actor_id`s in that workspace, while **allowing** `AgentSessionEvent` (`session_created` / `session_prompted`) explicitly targeted to `{agent_key}` when another StackOS role delegates a consultation to `{agent_key}`.
+   - Schedule background dispatch on the daemon executor and immediately return `HTTP 200` `{"ok": true}`.
+3. **Under-10s Initial `thought` SLA & Event Routing:**
+   - For `session_created`, the background worker's very first network call emits a sanitized `thought` activity (`"Resolving project target (<role>)..."`) under `{agent_key}`'s credential **before** full issue hydration, `repos.yaml` lookup, or `git fetch`.
+   - For `Issue` webhooks:
+     - Transition into `queueState` (`Todo`) while `delegate` matches `{agent_key}` opens/reuses an agent session via `open_session` and starts tracked delivery.
+     - `delegate` changed away from `{agent_key}` (`undelegated` / `redelegated`) or an `AgentSessionEvent` `stop_requested` directive immediately triggers daemon preemption for that ticket.
 
-### Phase 4: Lease Preemption, Worktree Preservation, Session Continuity & Multi-Agent Escalation
-**Files:** `stackos/headless/lease.py`, `stackos/headless/jail.py`, `stackos/headless/runner.py`, `stackos/headless/tracker.py`
+### Phase 4: Single-Engine `task_delivery.py` Integration, Preemption, Quota/Re-Delegation & Specialist Escalation
+**Files:** `stackos/task_delivery.py`, `stackos/repositories/tracker/mutations.py`, `stackos/headless/{lease,jail,runner,tracker}.py`
 
-1. **Ticket-Scoped Lease Preemption (`lease.py`):**
-   - Record `ticketRef` and `agentKey` in `_Lease`.
-   - Add `SliceLeases.preempt(scope: Path, ticket_ref: str, reason: str) -> bool`: signals the active in-process `SliceLease` (or kills recorded `children` process groups via `os.killpg` if cross-process), waits boundedly (`<= 5s`) for process-group exit, and releases the lease so the newly delegated agent (`architect`, `product`, or `reviewer`) does not hit `SliceLeaseConflictError`.
-2. **Worktree & Branch Continuity (`jail.py`):**
-   - Update `Jail.create(*, preserve_existing: bool = False)`: when `preserve_existing=True` and `.worktrees/<ISSUE>` already exists on `stackos/<ISSUE>` descending from `base_sha`, keep the working tree and commits intact (re-verifying `verify_protected()` against baseline) instead of resetting `stackos/<ISSUE>` back to `base_sha`.
-   - Update `Delivery._prepare()` and `Jail.publish()`: if `stackos/<ISSUE>` is already published on `remote` **and** this run is a continuation (`prompted` follow-up or post-escalation resume) whose prior published SHA equals `remote`'s ref, allow fast-forward push (`--force-with-lease=refs/heads/stackos/<ISSUE>:<prior_remote_sha>`) instead of raising `JailViolation("branch is already published")`.
-3. **Per-Ticket, Per-Role Session Continuity (`runner.py`):**
-   - Persist `.stackos/runs/<ISSUE>/sessions.json` (via `LockedJson`) mapping:
-     - `external_sessions`: `{external_session_id: {"agent_key": ..., "role": ...}}`
-     - `role_threads`: `{f"{role}:{host_key}": {"thread_id": ..., "model": ..., "updated_at": ...}}`
-     - `escalation_history`: `[{"hop": 1, "from_role": ..., "to_role": ..., "reason": ..., "question": ..., "answer": ...}]`
-   - When `Delivery._agent()` runs `(role, host_key)` and a matching `thread_id` exists in `role_threads` with unchanged `(host_key, model)`, pass `resume_thread_id=saved_thread_id` into `hosts.run_agent(...)`.
-   - When `prompted` arrives on `agentSession.id`, pass `agentActivity.body` (wrapped in untrusted `<user_prompt>` data tags after verifying the sender is in `owner_principal_refs` or a workspace member) directly into the resumed `(role, host_key)` session.
-   - Across role transitions (`delivery_agent` $\rightarrow$ `architect_agent`, etc.), never cross-resume another role's `thread_id`; pass a structured **Handoff Packet** containing the ticket spec, current `git diff --stat` + changed files against `base_sha`, the escalating agent's exact question, and prior `escalation_history`.
-4. **Target Escalation State Machine & Ping-Pong Guard (`runner.py`):**
-   - Extend builder output schema:
-     ```python
-     BUILD_SCHEMA = reviews.closed_object(
-         status={**reviews.TEXT, "enum": ["ready", "blocked"]},
-         summary=reviews.TEXT,
-         question=reviews.TEXT,
-         escalate_to={**reviews.TEXT, "enum": ["none", "architect", "product", "human"]},
-     )
-     ```
-   - Add specialist consultation schema (`ARCHITECT_PRODUCT_SCHEMA`: `status` in `["resolved", "needs_human"]`, `guidance`, `question`).
-   - **Flow transitions for one ticket:**
-     1. **Backlog / Todo $\rightarrow$ Builder (`claude`):** Moves ticket to `working_state` (`In Progress`), emits `thought`/`action` milestones, runs build in `.worktrees/<ISSUE>`.
-     2. **Builder returns `blocked`:**
-        - Check `len(escalation_history) < max_escalations` (default `3`) and verify target role (`architect_agent` or `product_agent`) is configured and was not just consulted on the identical diff SHA (cycle guard).
-        - If specialist consultation is eligible: emit `action` activity (`"Escalating to <role>..."`), update Linear `delegateId` to that specialist's `app_actor_id` (if distinct app identity is configured) or run the specialist role in-place (read-only sandbox), append its `guidance` to `escalation_history`, restore `delegateId` to builder, and resume builder's `thread_id` with `preserve_existing=True`.
-        - If `escalate_to == "human"`, specialist returns `needs_human`, or `len(escalation_history) >= max_escalations`: clear `delegateId` (or keep session `awaitingInput`), add `owner_label`, and emit `elicitation` with the concrete question.
-     3. **Builder returns `ready`:**
-        - StackOS commits candidate tree in `Jail` and runs `plan.gate` (`_prove`). On gate failure, loops back to builder (within `max_iterations`).
-        - On gate pass, transitions to independent `review_agent` (distinct `(host_key, thread_id)`, read-only sandbox; optionally updates `delegateId` to `reviewer` app identity while reviewing).
-        - On review `BLOCK`: feeds structured findings back into builder's `thread_id` (within `max_iterations`).
-        - On review `PASS`: pushes branch, opens/updates draft PR, calls `agentSessionUpdate(addedExternalUrls=[pr_url])`, moves ticket to `review_state` (`In Review`), clears `delegateId` so human owner reviews/merges, and emits final `response` activity with commit + proof + PR link.
+1. **Coordinated Preemption (`task_delivery.py` + `lease.py`):**
+   - Record `ticket_ref`, `run_plan_id`, `task_key`, and `agent_key` in `SliceLeases` metadata (`stackos/headless/lease.py`).
+   - On `stop_requested`, `undelegated`, or `redelegated`, invoke daemon `control_delivery(..., action="pause", reason=...)` (or `abort_run_plan` on terminal cancellation) to atomically fence dispatch and retire active native CLI `ActiveInvocation` / `ManagedProcessControl` process groups under `managed_launch_lock`, and call `SliceLeases.preempt(scope, ticket_ref, reason)` to terminate any in-flight `bootstrap` / `gate` / `draft` command group within `<= 5s`.
+2. **Worktree Preservation & Fast-Forward PR Updates (`jail.py`, `runner.py`):**
+   - Keep `.worktrees/<ISSUE>` on `stackos/<ISSUE>` across `session_prompted` follow-ups, specialist consultations, and owner-reply resumptions (verifying `jail.verify_protected()` against the pinned control-plane baseline).
+   - Update `Delivery._prepare()` and `Jail.publish()` (`stackos/headless/jail.py`) so a resumed run whose previously published commit matches the remote branch tip pushes a verified fast-forward descendant (`--force-with-lease=refs/heads/stackos/<ISSUE>:<prior_published_sha>`) and updates the existing Draft PR instead of failing with `JailViolation("The issue branch already exists on the remote")`.
+3. **`plan-tickets` Scope-Exclusion Grant Alignment (`mutations.py`):**
+   - Update `stackos/repositories/tracker/mutations.py` so an active `plan-tickets` workflow step grant may record `TrackerDeliveryScopeExclusion` (`status="skipped"` with `metadata_json.delivery_scope`) on `not-started` child tickets when reconciling owner-approved scope waivers, avoiding manual `take_over` deadlocks while still forbidding arbitrary child completion or deletion.
+4. **Subscription Quota Cooldown & Mid-Plan Builder Re-Delegation (`task_delivery.py`):**
+   - Build directly on `ea8519c5`'s native `AgentRunResult.quota_reset_at` (Unix epoch seconds extracted strictly from structured host protocol events, never from untrusted agent prose):
+     - Extend native protocol reset-deadline extraction to Codex and Antigravity host adapters alongside Claude Code.
+     - When `_queue_quota_continuation()` schedules a `:quota` wakeup timer (`<= 6h`), emit a sanitized external `thought` / status activity stating the exact UTC reset timestamp so operators see why the ticket is paused without marking it failed.
+     - If a human operator re-delegates the external issue (or an unstarted child slice) to a different configured builder identity (e.g., `claude` -> `codex`) while the task is paused, stopped, or waiting on a `:quota` timer on a clean baseline (`HEAD == base_commit_sha`, no dirty `owned_work`), cancel the pending `:quota` timer, update `agent_assignments[ticket_key]` for `not-started` / clean-baseline tickets to the newly delegated builder role, preserve all completed prerequisite tickets and commits, and drain delivery immediately.
+5. **Bounded Specialist Consultation & Human Waiver Authority (`task_delivery.py`, `runner.py`):**
+   - Map configured specialist `AppAgentIdentity` rows onto `engineering.tracked-delivery` roles (`architecture` for technical/design blockers, `requirements-flow-definer` for product/flow questions, `delivery-reviewer` for `review_agent`).
+   - When `delivery_agent` returns `status="blocked"` with structured `outputs` requesting `consult_role` in `{"architecture", "requirements-flow-definer"}`:
+     - Verify `hop_count < max_escalations` (default `3`), verify `consult_role` has a configured agent binding, and verify `(consult_role, current_head_sha, question_sha256)` has not already been consulted (cycle guard).
+     - Enforce the **Human Authority Filter**: if the blocker requests a scope waiver, `not_applicable` criterion disposition, write-budget increase, or external permission grant, bypass specialist consultation and escalate directly to the human owner.
+     - Otherwise, run the specialist role in a read-only sandbox (`effective_agent_sandbox(..., "read-only")`) with a structured **Handoff Packet** (issue brief, frozen effective contract summary, `git diff --stat` against `base_commit_sha`, escalating question, and prior consultation receipts), updating external `delegate_ref` to the specialist's `app_actor_id` while running and restoring `delegate_ref` to the builder afterward.
+     - If the specialist returns `status="success"` with `guidance`, append the consultation receipt to ticket `context_json["specialist_consultations"]`, unblock the ticket, and resume `delivery_agent`'s retained `thread_id` in `automatic_delivery.sessions["delivery"]`.
+     - If the specialist returns `blocked` / `needs_human` or `hop_count >= max_escalations`, clear `delegate_ref` (or leave the session awaiting human input), apply `ownerLabel`, and emit a path-scrubbed, secret-redacted `elicitation` activity.
+   - When human `session_prompted` input arrives on an active or parked session:
+     - Verify the prompting actor against `ownerPrincipalRefs` before granting waiver, scope-exclusion, or unblock authority (prompts from non-owner workspace members when `ownerPrincipalRefs` is non-empty are rejected with a safe `error` activity explaining that owner authorization is required), wrap the body as untrusted operator input in `metadata_json["owner_replies"]`, and resume `task_delivery`.
 
 ## 4. Offline Deterministic Test Plan (`tests/test_agent_app_ingress.py`)
 
-All tests must run 100% offline (`pytest -q tests/test_agent_app_ingress.py`) using `fastapi.testclient.TestClient` / `httpx.MockTransport` and local tmp Git repos - zero live network, Linear, or `ngrok` calls:
+All tests must execute 100% offline (`uv run --frozen pytest -q tests/test_agent_app_ingress.py`) using `fastapi.testclient.TestClient`, `httpx.MockTransport`, mocked `ManagedProcessControl` subprocesses, and temporary local Git repositories - zero live network, Tailscale, ngrok, or Linear calls:
 
-1. **Ephemeral High-Port & Managed `ngrok` Lifecycle:** Verifies random port binding in `49152-65535`, mocked `127.0.0.1:4040/api/tunnels` HTTPS URL discovery, printed Redirect/Webhook/Install URLs (`actor=app`, `app:assignable`, `app:mentionable`), and clean `ngrok` child termination on `SIGINT`/`SIGTERM`.
-2. **Webhook Security & `HostHeaderMiddleware`:** Verifies raw-body `Linear-Signature` HMAC-SHA256 validation, `401` on tampered bytes/signature, `401` on `webhookTimestamp` drift `> 60s`, and confirms tunnel `Host: <sub.ngrok.app>` succeeds on `/api/v1/ingress/agents/linear/claude` (no `421`) while still blocking non-ingress daemon routes with `421`.
-3. **Fast `200 OK`, Deduplication & Self-Echo Suppression:** Verifies exact `{"ok": true}` `200` response, deduplication on `Linear-Delivery` and `(agentSession.id, action, agentActivity.id)`, and dropping of `Issue` webhooks authored by registered StackOS `app_actor_id`s.
-4. **OAuth `actor=app` Exchange, Shared Workspace `provider-object:*` Refs & Refresh Rotation:** Verifies mocked `code` exchange + `viewer` probe stores `organization.id` as `provider_account_id` and `viewer.id` as `app_actor_id`, proves a `provider-object:*` ref minted by `claude` resolves under `architect` and `reviewer`, and verifies `refresh_token` rotation on `401`/expiry.
-5. **Project + User Target Resolution & Team Suppression:**
-   - `(project, user)` override beats `project`, which beats explicit `user` default.
-   - Two different Linear projects inside the **exact same Linear team** resolve to two different local Git repositories.
-   - Bot-delegated session (`agentSession.creator` is `claude`'s `app_actor_id`) still resolves the human `issue.assignee` override.
-   - Missing or unmapped project emits Linear `elicitation` naming the required `repos.yaml` mapping and starts **zero** leases.
-6. **End-to-End Escalation, Worktree Preservation, Session Resume & PR Linking:**
-   - `created` emits `<10s` initial `thought` immediately, runs `claude` builder (writes partial files, returns `blocked` with `escalate_to="architect"`).
-   - Escalates via `delegateId` (leaving human `assigneeId` untouched!) to `architect`, receives architectural guidance, hands back to `claude` **preserving `.worktrees/<ISSUE>`** and passing `resume_thread_id`.
-   - `claude` finishes $\rightarrow$ gate passes $\rightarrow$ independent `reviewer` passes $\rightarrow$ branch pushed, PR URL registered via `agentSessionUpdate(addedExternalUrls=[...])`, final `response` emitted.
-   - Follow-up `prompted` event on the same `agentSession.id` resumes `claude`'s `thread_id`, fast-forwards the existing branch without `JailViolation`, and posts updated `response`.
-   - Ping-pong loop (`builder <-> architect` exceeding `max_escalations=3`) halts and emits human `elicitation` while clearing `delegateId`.
-   - Mid-run reassignment / stop signal preempts active `SliceLease` and terminates child process group cleanly.
+1. **Connector-Driven Ingress Exposure (`TailscaleActionConnector` & `NgrokActionConnector`):**
+   - Verifies `tailscale.ingress.expose` allows `/api/v1/ingress/agents` (and `/api/v1/auth/oauth/callback` only when `include_oauth_callback=true`), invokes path-scoped `tailscale funnel` argv without a shell, and **rejects** `/`, `/api/v1/operations`, `/api/v1/auth/ui-token`, and `/mcp` during `validate()`.
+   - Verifies `ngrok.ingress.expose` and `tailscale.ingress.revoke` lifecycle and confirms zero vendor CLI flags exist on core `stackos agent-ingress` commands beyond `--connector` / `--exposure-connector`.
+2. **Dual Middleware Security (`HostHeaderMiddleware` + `BearerTokenMiddleware`) & Body Limits:**
+   - Verifies external tunnel `Host: stackos-node.tailnet-example.ts.net` **without** an `Authorization: Bearer` header succeeds on `POST /api/v1/ingress/agents/linear/claude` (neither `421` nor `401 missing bearer token`), while the same external `Host:` header is rejected with `421` on `/`, `/api/v1/auth/ui-token`, `/api/v1/operations/*`, and `/mcp`.
+   - Verifies raw-body `Linear-Signature` HMAC-SHA256 validation, `401` on tampered bytes, `401` on `webhookTimestamp` drift `> 60s`, and `413` on chunked payloads exceeding `1 MiB`.
+3. **Fast `<5s` ACK, SQLite Deduplication, Self-Echo Suppression & Outbound Path/Secret Redaction:**
+   - Verifies `{"ok": true}` `200` ACK, duplicate `Linear-Delivery` suppression, dropping of `Issue` / `Comment` webhooks authored by registered StackOS `app_actor_id`s while honoring cross-agent `AgentSessionEvent` consultations, and confirms outbound `agent_activities` strip secrets (`ghp_...`, `lin_oauth_...`) and scrub `/private/tmp/.../.worktrees/ENG-101/` paths to repo-relative paths.
+4. **Host `OAuthContractAdapter` (`actor=app` + PKCE), Shared `provider-object:*` Refs & CAS Refresh:**
+   - Verifies `LinearOAuthContractAdapter` builds `actor=app` + `read,write,app:assignable,app:mentionable` + S256 PKCE URLs under pinned `stackos-connectors==0.2.10` without violating `ProviderManifest._canonical_auth_catalog`.
+   - Verifies `viewer.app == true` enforcement, confirms `provider-object:*` refs minted by `claude` resolve under `codex`, `architect`, and `reviewer` via shared `(project_id, "linear", organization_id)`, and proves CAS `refresh_token` rotation.
+5. **Direct Fixed-GraphQL `delegate_ref` & Session Actions + Project/User Routing (Teams Suppressed):**
+   - Verifies `LinearActionConnector` executes `issues.update` with `delegate_ref` (`delegateId`, including `null` clear) and `agent_sessions.{get,create_on_issue,update}` + `agent_activities.create` via local `.graphql` assets without tripping `0.2.10`'s closed `IssueUpdateInput` validator.
+   - Verifies `(project, user)` > `project` > explicit `defaultTarget` precedence, proves two projects in the **same Linear team** resolve to distinct Git repos, proves app-delegated sessions preserve human `assignee` overrides, and confirms unmapped projects emit `elicitation` with zero leases acquired.
+6. **Single-Engine `task_delivery` Escalation, Quota Cooldown, Re-Delegation, Preemption & Fast-Forward PR Update:**
+   - Verifies `<10s` initial `thought`, `plan-tickets` scope-exclusion (`TrackerDeliveryScopeExclusion`) without manual `take_over`, builder `blocked` -> read-only `architecture` consultation (preserving human `assignee` and builder `thread_id` in `automatic_delivery.sessions`), and rejection of agent-attempted scope waivers in favor of human `ownerPrincipalRefs` elicitation.
+   - Verifies `max_escalations=3` ping-pong cap, non-owner `session_prompted` rejection when `ownerPrincipalRefs` is configured, native `quota_reset_at` cooldown activity + human re-delegation from `claude` to `codex` on a clean baseline, coordinated `control_delivery` + `SliceLeases.preempt` process-group retirement on stop/unassign, and fast-forward Draft PR branch update + `agentSessionUpdate(addedExternalUrls=[pr_url])`.
 
 ## 5. Execution & Verification Sequence for the Worktree Agent
 
-Execute in three clean, reviewable commits inside `/private/tmp/stackos-agentic-app-flows`:
+Execute in four clean, reviewable commits inside `/private/tmp/stackos-agentic-app-flows`:
 
-1. **Commit 1 - Auth, Linear Actions & `repos.yaml` Generalized Bindings:**
-   - Implement `actor=app` OAuth support, `delegate_ref` + Linear Agent Session/Activity actions (`stackos/actions/linear.py`, `plugins/linear/plugin.yaml`), and `repos.yaml` `bindings` (`plugins/engineering/scripts/bounded_slice.py`).
-2. **Commit 2 - Generalized Agent Webhook Ingress & CLI `ngrok` Bootstrap:**
-   - Implement `stackos/headless/ingress.py`, `stackos/api/agent_ingress.py`, `HostHeaderMiddleware` ingress prefix update (`stackos/server.py`), and `stackos/cli/agent_ingress_commands.py`.
-3. **Commit 3 - Headless Lease Preemption, Session/Worktree Continuity, Escalation Loop & Offline Tests:**
-   - Update `stackos/headless/{lease,jail,tracker,runner}.py`, `plugins/engineering/workflows/bounded-slice.yaml`, `docs/unattended-delivery.md` (canonical in-place update), and `tests/test_agent_app_ingress.py`.
+1. **Commit 1 - Exposure Connectors (`tailscale`, `ngrok`) & Host `OAuthContractAdapter` (`actor=app`):**
+   - Add `plugins/tailscale/plugin.yaml`, `stackos/actions/tailscale.py`, `plugins/ngrok/plugin.yaml`, `stackos/actions/ngrok.py`, `stackos/auth_providers/oauth_adapters.py`, and wire `OAuthLifecycleMixin` / `CredentialResolutionMixin` / `CredentialTestingMixin` + `plugins/linear/plugin.yaml` `actor_mode` overlay.
+2. **Commit 2 - StackOS-Bundled Linear Agent/Delegate GraphQL Actions & `repos.yaml` Bindings:**
+   - Add `plugins/linear/graphql/*.graphql`, direct `LinearIntegration.call` local-document execution + `delegate_ref` in `stackos/actions/linear.py`, declarative `action_contracts` in `plugins/engineering/scripts/tracker_actions.yaml`, and `bindings` / `maxEscalations` in `plugins/engineering/scripts/bounded_slice.py`.
+3. **Commit 3 - Generalized Agent Webhook Ingress, Dual Middleware & Connector-Driven CLI:**
+   - Add `stackos/ingress/{agents,linear_agents}.py`, `stackos/api/agent_ingress.py`, update `stackos/auth.py` (`WHITELIST_PREFIXES`) + `stackos/server.py` (`_PUBLIC_INGRESS_PREFIXES`), and add `stackos/cli/agent_ingress_commands.py`.
+4. **Commit 4 - `task_delivery` Specialist Consultation, Preemption, Quota Re-Delegation & Offline Tests:**
+   - Update `stackos/repositories/tracker/mutations.py`, `stackos/task_delivery.py`, `stackos/headless/{lease,jail,tracker,runner}.py`, canonical `docs/unattended-delivery.md` in-place guidance, and `tests/test_agent_app_ingress.py`.
 
 ### Required Proof Commands Before Signoff
 ```bash
 uv run --frozen pytest -q tests/test_agent_app_ingress.py
-uv run --frozen pytest -q -k "headless or linear or ingress or auth_provider"
+uv run --frozen pytest -q tests/unit/test_documentation_routes.py
+uv run --frozen pytest -q -k "headless or linear or ingress or auth_provider or task_delivery"
 uv run --frozen ruff check stackos plugins tests
 uv run --frozen mypy stackos
 ```
