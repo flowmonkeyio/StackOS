@@ -7,6 +7,7 @@ import json
 import re
 import subprocess
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -143,13 +144,56 @@ def run_agent(
         prompt,
         output_schema,
         "Claude Code",
-        lambda stdout: MessagesStream(HOST_KEY, decode).decode_output(stdout),
+        lambda stdout: _decode_stream(stdout, decode),
         env,
         process_control=process_control,
         on_output_line=stream.feed
         if on_session is not None or on_usage is not None or on_model is not None
         else None,
     )
+
+
+def _decode_stream(stdout: str, decode: Callable[[str], AgentRunResult]) -> AgentRunResult:
+    """Correlate native quota and assistant errors within the validated session."""
+    reset: int | None = None
+    rate_limited = False
+
+    def observe(event: dict[str, Any]) -> None:
+        nonlocal reset, rate_limited
+        kind = event.get("type")
+        if kind == "rate_limit_event":
+            info = event.get("rate_limit_info")
+            reset = None
+            if (
+                isinstance(info, dict)
+                and info.get("status") == "rejected"
+                and not info.get("errorCode")
+                and not info.get("isUsingOverage")
+                and type(info.get("resetsAt")) is int
+            ):
+                reset = info["resetsAt"]
+        elif kind in ("user", "assistant"):
+            rate_limited = (
+                kind == "assistant"
+                and event.get("parent_tool_use_id") is None
+                and event.get("error") == "rate_limit"
+            )
+            if not rate_limited:
+                reset = None
+        elif kind == "result" and (
+            event.get("is_error") is not True
+            or event.get("subtype") != "success"
+            or event.get("permission_denials")
+            or event.get("errors")
+            or event.get("structured_output") is not None
+        ):
+            reset = None
+
+    stream = MessagesStream(HOST_KEY, decode, on_session_event=observe)
+    result = stream.decode_output(stdout)
+    if stream.error or stream.terminal is None or not rate_limited or not result.error:
+        return result
+    return replace(result, quota_reset_at=reset)
 
 
 def task_mcp_config(project_dir: Path, reference: dict[str, str] | None) -> dict[str, Any]:

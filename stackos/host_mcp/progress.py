@@ -42,12 +42,14 @@ class MessagesStream:
         on_session: Callable[[str], None] | None = None,
         on_usage: Callable[[dict[str, Any] | None], None] | None = None,
         on_model: Callable[[ModelObservation], None] | None = None,
+        on_session_event: Callable[[dict[str, Any]], None] | None = None,
     ):
         self.host_key = host_key
         self.decode = decode
         self.on_session = on_session
         self.on_usage = on_usage
         self.on_model = on_model
+        self.on_session_event = on_session_event
         self.session: str | None = None
         self.terminal: AgentRunResult | None = None
         self.error: str | None = None
@@ -122,6 +124,8 @@ class MessagesStream:
         if self.session is not None and identity is not None and identity != self.session:
             self._fail("Native session identity mismatch")
             return
+        if self.on_session_event and self.session is not None and identity == self.session:
+            self.on_session_event(event)
         if kind == "assistant" and self.session is not None:
             message = event.get("message")
             self._model(message.get("model") if isinstance(message, dict) else None)

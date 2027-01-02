@@ -420,6 +420,11 @@ def execute_json_agent(
         usage=None if usage_requires_complete_output and process_error else native.usage,
         model_observation=native.model_observation,
         diagnostics=native.diagnostics,
+        quota_reset_at=(
+            native.quota_reset_at
+            if process.returncode == 1 and not process_error and not diagnostic_error
+            else None
+        ),
         error=process_error
         or native.error
         or diagnostic_error

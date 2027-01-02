@@ -5,6 +5,8 @@ import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
+from dataclasses import replace
+from datetime import UTC, datetime
 from threading import Event
 from types import SimpleNamespace
 
@@ -48,6 +50,154 @@ def startup(session, scheduler):
     task_delivery.continue_delivery(
         session_factory=lambda: Session(session.get_bind()), scheduler=scheduler
     )
+
+
+class QuotaScheduler(QueuedScheduler):
+    def __init__(self):
+        super().__init__()
+        self.wakes = {}
+
+    def add_job(self, function, **options):
+        if function is task_delivery._request_delivery_drain:
+            assert options["replace_existing"] and options["misfire_grace_time"] is None
+            self.wakes[options["id"]] = (function, options)
+        else:
+            super().add_job(function, **options)
+
+
+@pytest.mark.parametrize(
+    "scenario",
+    ["success", "limited_again", "changed", "prose", "expired", "too_late", "partial", "workflow"],
+)
+def test_quota_reset_continues_once_in_retained_session(
+    session, project_id, tmp_path, monkeypatch, git_project, scenario
+):
+    class Clock(datetime):
+        current = datetime.now(UTC)
+
+        @classmethod
+        def now(cls, tz=None):
+            return cls.current.astimezone(tz)
+
+    monkeypatch.setattr(task_delivery, "datetime", Clock)
+    calls = []
+
+    def native(_dir, _instructions, prompt, _schema, *, on_session, **kwargs):
+        packet = json.loads(prompt)
+        phase = packet["phase"]
+        key = packet["brief"]["ticket"]["key"]
+        if key != "first":
+            on_session(f"{key}-{phase}")
+            return AgentRunResult(0, thread_id=f"{key}-{phase}", result=generic_result())
+        calls.append((phase, kwargs.get("resume_thread_id")))
+        thread = f"first-{phase}"
+        on_session(thread)
+        if len(calls) == 1 or scenario == "limited_again":
+            if scenario == "partial":
+                (tmp_path / "partial").write_text("incomplete")
+            reset = int(Clock.current.timestamp()) + {"expired": -1, "too_late": 86400}.get(
+                scenario, 300
+            )
+            return AgentRunResult(
+                1,
+                thread_id=thread,
+                error="Quota reached. Resets 4am (UTC)",
+                quota_reset_at=None if scenario == "prose" else reset,
+            )
+        return AgentRunResult(0, thread_id=thread, result=generic_result())
+
+    lookup = service._definition_by_key
+    monkeypatch.setattr(
+        service,
+        "_definition_by_key",
+        lambda key: replace(lookup(key), run_agent=native),
+    )
+    monkeypatch.setattr(task_delivery, "run_agent", service.run_agent)
+    repo = TrackerRepository(session)
+    scope = {}
+    task_key = "deliver"
+    if scenario == "workflow":
+        plans = RunPlanRepository(session)
+        plan = plans.create(
+            project_id=project_id,
+            run_plan_json={
+                "schema_version": "stackos.run-plan.v1",
+                "key": "runtime-quota",
+                "title": "Fixture",
+                "steps": [{"id": "verify", "title": "Verify"}],
+            },
+        ).data
+        started = plans.start(plan.id, project_id=project_id)
+        plans.claim_step(run_plan_id=plan.id, run_id=started.run_id, step_id="verify")
+        task_key = f"workflow-{plan.id}"
+        scope = {"run_plan_id": plan.id, "step_id": "verify"}
+        repo.create_ticket(
+            project_id=project_id,
+            task_key=task_key,
+            key="first",
+            title="First",
+            parent_ticket_key=f"{task_key}-verify",
+            dependency_keys=[f"{task_key}-verify"],
+            run_plan_id=plan.id,
+            run_plan_step_id=plans.get_step(plan.id, "verify").id,
+        )
+    else:
+        repo.create_task(project_id=project_id, key=task_key, title="Deliver")
+        repo.create_ticket(project_id=project_id, task_key=task_key, key="first", title="First")
+
+    def current():
+        session.expire_all()
+        return repo.get(project_id=project_id, task_key=task_key).tasks[0].metadata_json["delivery"]
+
+    old = QuotaScheduler()
+    submit(session, project_id, tmp_path, old, task_key=task_key, host_key="claude-code", **scope)
+    old.run()
+    waiting = current()
+    if scenario in {"prose", "expired", "too_late", "partial"}:
+        assert waiting["status"] == "stopped" and not old.wakes
+        return
+    assert waiting["status"] == "queued", waiting.get("reason")
+    assert not waiting["slot_reserved"] and not old.jobs
+    assert len(old.wakes) == 1
+    if scenario == "success":
+        other = tmp_path.parent / f"{tmp_path.name}-other"
+        other.mkdir()
+        repo.create_task(project_id=project_id, key="other", title="Independent")
+        repo.create_ticket(project_id=project_id, task_key="other", key="parallel", title="Next")
+        submit(session, project_id, other, old, task_key="other", host_key="claude-code")
+        assert len(old.jobs) == 1 and old.jobs[0][1]["kwargs"]["task_key"] == "other"
+        old.run()
+        assert current()["status"] == "queued" and not old.jobs
+        assert repo.get(project_id=project_id, task_key="other").tasks[0].status == "complete"
+    new = QuotaScheduler()
+    startup(session, new)
+    assert not new.jobs and len(new.wakes) == 1
+    wake, options = next(iter(new.wakes.values()))
+    wake(**options["kwargs"])
+    assert not new.jobs and len(new.wakes) == 1
+    if scenario == "changed":
+        (tmp_path / "intervening-edit").write_text("hold")
+    Clock.current = options["run_date"]
+    wake(**options["kwargs"])
+    wake(**options["kwargs"])
+    assert len(new.jobs) == 1
+    new.run()
+    final = current()
+    if scenario == "changed":
+        assert final["status"] == "stopped" and len(calls) == 1
+        return
+    assert calls[:2] == [("delivery", None), ("delivery", "first-delivery")], final.get("reason")
+    if scenario == "limited_again":
+        assert final["status"] == "stopped" and len(calls) == 2
+    else:
+        assert final["status"] == "complete", final.get("reason")
+        assert calls[2:] == [("review", None)]
+        if scenario == "workflow":
+            assert plans.get(plan.id).status == "completed"
+    ticket = repo.brief(project_id=project_id, ticket_key="first").ticket
+    evidence = ticket.completion_evidence_json["automatic_delivery"]
+    assert evidence["attempt"] == 1 and evidence["repair_count"] == 0
+    assert evidence["runtime_interruptions"][0]["receipt"]["exit_code"] == 1
 
 
 def test_new_generation_rejoins_authorized_queue_once_and_fences_old_callback(

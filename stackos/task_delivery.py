@@ -1185,6 +1185,13 @@ def _validate_upgrade_checkpoint(session, task, state, checkpoint, *, consumed=F
     evidence_key = "continuation_evidence_digest" if consumed else "evidence_digest"
     if _upgrade_evidence_digest(evidence) != checkpoint.get(evidence_key):
         raise ValidationError("Checkpoint candidate, session or attempt evidence changed")
+    if (deadline := checkpoint.get("quota_reset_at")) is not None and (
+        checkpoint.get("phase") != "delivery"
+        or deadline != evidence.get("delivery", {}).get("quota_reset_at")
+        or (consumed and datetime.now(UTC).timestamp() < deadline)
+        or _committed_head(state["project_dir"]) != evidence["candidate"]["base_commit_sha"]
+    ):
+        raise ValidationError("Quota continuation deadline or clean baseline changed")
     phase = checkpoint.get("phase")
     ticket = (
         TrackerRepository(session)
@@ -4372,7 +4379,7 @@ def delivery_capacity(
         }
 
 
-def _reserve_delivery(session_factory, scheduler):
+def _reserve_delivery(session_factory, scheduler, deferred):
     """Reserve one slot under the existing launch lock, before job registration."""
     from stackos.repositories.projects import ProjectRepository
 
@@ -4410,6 +4417,10 @@ def _reserve_delivery(session_factory, scheduler):
                 continue  # Explicit finish must revalidate and clear this retained hold.
             if state.get("slot_reserved"):
                 continue
+            deadline = (state.get("continuation_intent") or {}).get("quota_reset_at")
+            if deadline is not None and datetime.now(UTC).timestamp() < deadline:
+                deferred[state["job_ref"]] = (task.project_id, task.key, state)
+                continue
             try:
                 ProjectRepository(session).require_available(task.project_id, reserve=True)
             except (NotFoundError, ConflictError):
@@ -4444,7 +4455,8 @@ def drain_delivery(*, session_factory, scheduler: BaseScheduler) -> None:
         scheduler, "task_delivery_started", False
     ):
         return
-    while reserved := _reserve_delivery(session_factory, scheduler):
+    deferred: dict[str, tuple[int, str, dict[str, Any]]] = {}
+    while reserved := _reserve_delivery(session_factory, scheduler, deferred):
         project_id, task_key, state = reserved
         # Keep registration outside managed_launch_lock. Abort must be able to
         # fence a callback even while scheduler registration is blocked.
@@ -4516,6 +4528,38 @@ def drain_delivery(*, session_factory, scheduler: BaseScheduler) -> None:
                 task_key=task_key,
                 handoff_id=state["handoff_id"],
             )
+    # A date callback only wakes the normal queue. It never owns a ticket or
+    # a slot. Startup recreates it from the retained continuation deadline.
+    for job_ref, (project_id, task_key, state) in deferred.items():
+        deadline = state["continuation_intent"]["quota_reset_at"]
+        try:
+            scheduler.add_job(
+                _request_delivery_drain,
+                trigger="date",
+                run_date=datetime.fromtimestamp(deadline, UTC),
+                id=f"{job_ref}:quota",
+                jobstore="memory",
+                replace_existing=True,
+                misfire_grace_time=None,
+                kwargs={"session_factory": session_factory, "scheduler": scheduler},
+            )
+        except Exception:
+            with managed_launch_lock, session_factory() as session:
+                repo = TrackerRepository(session)
+                task = _task(repo, project_id, task_key)
+                current = (task.metadata_json or {}).get("delivery", {})
+                if (
+                    current.get("handoff_id") == state["handoff_id"]
+                    and current.get("status") == "queued"
+                    and not current.get("slot_reserved")
+                ):
+                    _update_delivery(
+                        repo,
+                        project_id,
+                        task_key,
+                        status="stopped",
+                        reason="Could not schedule quota continuation.",
+                    )
 
 
 def _release_delivery_slot(*, session_factory, project_id, task_key, handoff_id, confirmed=False):
@@ -5279,6 +5323,61 @@ def _record_execution_transition(
             session.commit()
         else:
             record_execution_change(session, call, active)
+
+
+def _queue_quota_continuation(repo, task, ticket_key, evidence):
+    """Permit one exact-session continuation after a host-reported quota reset."""
+    receipt = evidence["delivery"]
+    deadline = receipt.get("quota_reset_at")
+    now = datetime.now(UTC).timestamp()
+    if type(deadline) is not int or not now < deadline <= now + 6 * 3600:
+        return False
+    state = deepcopy(task.metadata_json["delivery"])
+    intent = state.get("continuation_intent") or {}
+    execution = receipt.get("execution") or {}
+    thread = receipt.get("thread_id")
+    base = evidence.get("candidate", {}).get("base_commit_sha")
+    if (
+        not thread
+        or thread != evidence.get("sessions", {}).get("delivery", {}).get("thread_id")
+        or not execution.get("invocation_id")
+        or not execution.get("finished")
+        or execution.get("cancelled")
+        or not _native_retired(state, "delivery", execution)
+        or receipt.get("result") is not None
+        or receipt.get("exit_code") != 1
+        or not base
+        or evidence.get("owned_work")
+        or evidence.get("repair_count", 0) >= MAX_REPAIR_PASSES
+        or any(
+            (item.get("receipt") or {}).get("quota_reset_at")
+            for item in evidence.get("runtime_interruptions", [])
+        )
+        or intent.get("kind") != "runtime"
+        or intent.get("settings_digest") != _upgrade_settings_digest(state)
+        or intent.get("handoff_id") != state["handoff_id"]
+        or intent.get("phase") != "delivery"
+        or intent.get("ticket_key") != ticket_key
+        or intent.get("attempt") != evidence["attempt"]
+        or _committed_head(state["project_dir"]) != base
+    ):
+        return False
+    # Preserve the incoming authority and settings digests. The next launch
+    # checks the complete checkpoint again under the normal admission fence.
+    _save_evidence(repo, task.project_id, ticket_key, evidence, _commit=False)
+    intent["quota_reset_at"] = deadline
+    _queue_continuation(
+        repo,
+        task,
+        state,
+        intent,
+        "delivery",
+        evidence,
+        state["admission_id"],
+        "quota_reset",
+        reason=f"Waiting for quota reset at {datetime.fromtimestamp(deadline, UTC).isoformat()}",
+    )
+    return True
 
 
 def run_delivery(
@@ -6804,6 +6903,14 @@ def run_delivery(
                         )
                         if setup_context is not None:
                             session.commit()
+                    elif (
+                        scheduler is not None
+                        and phase == "delivery"
+                        and not result.ok
+                        and not validation_error
+                        and _queue_quota_continuation(repo, task, ticket_key, evidence)
+                    ):
+                        return
                     else:
                         _save_evidence(
                             repo, project_id, ticket_key, evidence, accepted=accepted, **patch

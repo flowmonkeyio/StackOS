@@ -166,7 +166,16 @@ canonical ticket fields. Native, malformed-result, candidate-integrity and
 explicit `failed` outcomes retain failure behavior; exhausted ordinary repair
 allowance still stops delivery. Historical attempts are not rewritten.
 
-There is no automatic retry or blocker clearing. Main must resolve the actual
+An ordinary builder interrupted by a timed usage limit can continue once in
+its exact native session. Claude Code must report a rejected quota event with
+a future reset time within six hours, a matching rate-limit error and a failed
+terminal result. A warning, free-text error, credit-purchase requirement or
+incomplete stream gives no retry authority. The task waits in the existing
+queue without a worker slot. At the deadline normal admission rechecks the
+session, authority and unchanged clean base. A second rejection or a failed
+check requires explicit reconciliation. Previously stopped work stays stopped.
+
+For a blocked result there is no automatic retry or blocker clearing. Main must resolve the actual
 prerequisite, explicitly clear `blocker_reason` through `tracker.updateTicket`,
 requeue the ordinary ticket as `not-started`, then explicitly hand off delivery
 again. Neither an unresolved blocker nor an `in-progress` ordinary ticket can
