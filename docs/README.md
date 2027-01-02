@@ -76,6 +76,7 @@ approved change. Keep the actual decision and amendment history with it.
 | Project setup, schedules or agent requests | [Setup operations](./operations-setup.md), [folders and schedules](./operations-schedules.md), [requests and communication](./operations-communications.md) |
 | Designing bounded session supervision | [`session-supervision-spec.md`](./session-supervision-spec.md) |
 | Designing feedback, resolution and verified learning | [`feedback-resolution-spec.md`](./feedback-resolution-spec.md) |
+| Designing generalized agentic app ingress and multi-agent escalation | [`agentic-app-flows-plan.md`](./agentic-app-flows-plan.md) |
 | Choosing OAuth versus a static key/token, or adding providers, auth methods, or credentials | [`auth-providers.md`](./auth-providers.md), [`oauth-provider-setup.md`](./oauth-provider-setup.md), [`security.md`](./security.md), [`integration-contracts/AGENTS.md`](./integration-contracts/AGENTS.md) |
 | Adding or changing communications, chat, email, targets, or memberships | [`integration-contracts/communications.md`](./integration-contracts/communications.md), [`operations.md`](./operations.md), [`resources-and-artifacts.md`](./resources-and-artifacts.md) |
 | Adding or changing plugins | [`plugins.md`](./plugins.md), [`extending.md`](./extending.md), [`workflow-templates.md`](./workflow-templates.md) |
