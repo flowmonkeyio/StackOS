@@ -42,7 +42,7 @@ for validation rules.
 | `baseBranch` | The remote base. Defaults to the remote’s symbolic HEAD. |
 | `queueState`, `queueLabel` | Both must match for watch intake. Defaults are `Todo` and `stackos`. Give projects or separate watcher hosts sharing a tracker distinct queues. |
 | `workingState`, `reviewState` | Default states are `In Progress` and `In Review`. |
-| `ownerLabel`, `ownerPrincipalRefs` | The attention label defaults to `needs-owner`. Only listed tracker principal references can answer Decision Cards. An empty list disables comment-based resume. |
+| `ownerLabel`, `ownerPrincipalRefs` | The attention label defaults to `needs-owner`. Only listed tracker principal references can answer Decision Cards. An empty list disables comment-based resume. Principal references are installation-scoped (derived from the local installation seed and active tracker credential) and must be refreshed from `stackos headless preflight` (`viewer_principal_ref`) whenever an installation seed or tracker credential is replaced. |
 | `bootstrapCommand` | Optional argument list to hydrate ignored inputs before handoff and on a safe base refresh. Make it repeatable. |
 | `gateCommand` | Argument list for the final local gate. If omitted, a proof command must be discoverable in the committed base. |
 | `stageTimeoutMinutes` | Time limit for each bootstrap or gate command, default 60. |
@@ -69,11 +69,14 @@ Replace the bracketed values with the external issue key and the local
 repository selector. A project ID or slug also selects a bound repository.
 
 - Preflight checks project binding, delivery settings, workflow validation,
-  the fetched base, proof configuration, tracker access and the configured
-  forge probe. Every configured role, including the main agent and specialists,
-  must have a supported host, sandbox and CLI before intake. Live Codex
-  discovery checks both execution flags and MCP listing. `--offline` still uses
-  the local daemon and the last fetched base.
+  Git author and committer identities (rejecting unreplaced `<...>` template
+  placeholders), the fetched base, proof configuration, tracker access and the
+  configured forge probe. Live preflight also reports the authenticated tracker
+  `viewer_principal_ref` and warns when a non-empty `ownerPrincipalRefs` list
+  omits that viewer. Every configured role, including the main agent and
+  specialists, must have a supported host, sandbox and CLI before intake. Live
+  Codex discovery checks both execution flags and MCP listing. `--offline` still
+  uses the local daemon and the last fetched base.
   It skips remote fetch, tracker sign-in and forge probes.
 - A dry run checks intake and reads the issue without moving it or creating a
   worktree. Explicit delivery follows one issue until publication or a hold.
@@ -100,6 +103,22 @@ project. It runs bootstrap and the final gate there with `CI=true`, no interacti
 input and a time limit. Bootstrap may produce ignored assets. It must leave
 the tracked tree, index, HEAD and protected controls unchanged.
 
+Because `git worktree add` omits ignored directories such as `node_modules` and
+`.venv`, and strict unattended sandboxes (`allowNonWorkspaceAccess: false` in
+Antigravity and `bwrap` workspace jails in Codex) cannot read
+`../../node_modules` in the primary checkout, hydrate ignored worktree
+dependencies with `bootstrapCommand`. For JavaScript/TypeScript repositories
+whose primary checkout already has locked dependencies installed, a repeatable
+zero-disk-space hardlink command avoids per-issue reinstalls:
+
+```yaml
+bootstrapCommand: ["sh", "-c", "test -d node_modules || cp -al ../../node_modules node_modules"]
+```
+
+Install any repository-required helper CLIs globally in `/usr/local/bin` rather
+than private `$HOME` directories that `bwrap` sandboxes mask during unattended
+turns.
+
 A clean worktree parked before its first accepted step can advance to a newer
 base. StackOS preserves ignored files and refuses collisions. It snapshots
 displaced work under `refs/stackos/` before resetting tracked content. A change
@@ -122,6 +141,26 @@ Bootstrap, proof and agent processes lose controller credentials and normal
 Git push and forge sign-in routes. These safeguards assume trusted local
 commands and agent apps.
 They do not contain arbitrary hostile processes.
+
+## Linux and Tailnet hosts
+
+- **Ubuntu 24.04+ sandbox and `systemd --user` environment:** Ubuntu 24.04+
+  restricts unprivileged user namespaces by default
+  (`kernel.apparmor_restrict_unprivileged_userns=1`), so `bwrap`-backed agent
+  CLIs require an AppArmor `userns` profile permitting `/usr/bin/bwrap` (loaded
+  with `apparmor_parser -r`). In `systemd --user` units (with
+  `loginctl enable-linger`), set a non-empty `SSH_CONNECTION` marker (for
+  example `Environment="SSH_CONNECTION=127.0.0.1 0 127.0.0.1 22"`) so headless
+  Antigravity (`agy`) uses its non-GUI auth store instead of waiting on a
+  desktop keyring, and add
+  `UnsetEnvironment=ANTHROPIC_API_KEY OPENAI_API_KEY GEMINI_API_KEY GOOGLE_API_KEY`
+  so subscription CLIs never accidentally bill ambient API keys.
+- **Tailnet reverse-proxy binding:** Keep `stackos serve` bound strictly to
+  `127.0.0.1` (for example `127.0.0.1:5180`). Expose Caddy or Tailscale HTTP
+  reverse proxies only on the `tailscale0` interface / Tailnet address (for
+  example `100.64.0.10:5180`, forwarding `Host: 127.0.0.1:5180` to the loopback
+  daemon) with UFW denying all public inbound ports and allowing inbound access
+  on `tailscale0` only.
 
 ## Holds and publication
 

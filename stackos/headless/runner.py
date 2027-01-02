@@ -62,6 +62,7 @@ _BARE = re.compile(
 )
 _SECRET = re.compile(r"(?i)token|secret|pass(w|phr)|key(_|$)|credential|auth(?!or)|_(pat|dsn)$")
 _WORD = re.compile(r"(?s)[a-z]{0,11}|.{0,7}")  # Values such as "postgres" also occur in plain text.
+_IDENT = re.compile(r"[^<>]+?\s+<[^<>@\s]+@[^<>@\s]+>\s+\d+\s+[+-]\d{4}")
 # Some apps take a prompt as one argument. Linux allows 128 KiB there, instructions included.
 _MAX_BODY = 80_000
 
@@ -142,7 +143,13 @@ class Checks(dict[str, Json]):
         except EXPECTED as exc:
             self[name] = {"status": "ACTION_REQUIRED", "detail": explain(exc)}
             return None
-        self[name] = {"status": "ok", "detail": clean(detail(value) if detail else value)}
+        if detail:
+            row: Json = {"detail": detail(value)}
+        elif isinstance(value, dict) and "detail" in value:
+            row = value
+        else:
+            row = {"detail": value}
+        self[name] = {"status": "ok", **clean(row)}
         return value
 
     @property
@@ -198,12 +205,41 @@ def installed(program: str) -> str:
     return program
 
 
+def _git_config(root: Path, key: str) -> str:
+    return git(root, "config", "--default", "", "--get", key).strip()
+
+
+def _check_git_identity(root: Path) -> None:
+    user_name = _git_config(root, "user.name")
+    user_email = _git_config(root, "user.email")
+    for role, var in (("author", "GIT_AUTHOR_IDENT"), ("committer", "GIT_COMMITTER_IDENT")):
+        env_name = os.environ.get(f"GIT_{role.upper()}_NAME")
+        env_email = os.environ.get(f"GIT_{role.upper()}_EMAIL")
+        raw_name = (
+            env_name if env_name is not None else (_git_config(root, f"{role}.name") or user_name)
+        )
+        raw_email = (
+            env_email
+            if env_email is not None
+            else (_git_config(root, f"{role}.email") or user_email)
+        )
+        ident = git(root, "var", var).strip()
+        require(
+            "<" not in raw_name
+            and ">" not in raw_name
+            and "<" not in raw_email
+            and ">" not in raw_email
+            and _IDENT.fullmatch(ident) is not None,
+            f"Configure Git {role} identity without angle-bracket placeholder tokens ({var})",
+        )
+
+
 def _repository(target: Target, inputs: Json, live: bool) -> tuple[str, tuple[str, str], str, str]:
     """Return remote, its host and path, base branch and the fetched base revision."""
     root, recorded = target.root, target.recorded_remote
     top = Path(git(root, "rev-parse", "--show-toplevel").strip()).resolve()
     require(top == root, f"{root} is not the top folder of a Git repository")
-    git(root, "var", "GIT_COMMITTER_IDENT")
+    _check_git_identity(root)
     urls = {name: git(root, "remote", "get-url", name) for name in git(root, "remote").split()}
     places = {name: remote_identity(url.strip()) for name, url in urls.items()}
     if recorded:
@@ -389,19 +425,41 @@ class Runner:
         )
         for target in targets or []:
 
-            def inspect(t: Target = target) -> str:
+            def inspect(t: Target = target) -> Json:
                 plan = self.plan(t, not offline)
+                owners = list(t.spec.owner_principal_refs)
+                row: Json = {
+                    "detail": plan.revision,
+                    "owner_principal_refs": owners,
+                    "viewer_principal_ref": None,
+                }
                 if not offline:
-                    plan.tracker(self.call).verify(plan.inputs)
+                    verified = plan.tracker(self.call).verify(plan.inputs)
+                    viewer = verified.removeprefix("signed in as ")
+                    row["viewer_principal_ref"] = viewer
+                    row["viewer_in_owner_principal_refs"] = viewer in owners
+                    if owners and viewer not in owners:
+                        row["warnings"] = [
+                            "ownerPrincipalRefs does not include the authenticated tracker "
+                            f"viewer ({viewer}); refresh ownerPrincipalRefs after rotating "
+                            "installation seeds or tracker credentials if this account posts "
+                            "owner replies."
+                        ]
                     if command := plan.draft_commands.get("probe"):
                         configured_command(command, t.root, ManagedProcessControl())
-                return plan.revision
+                return row
 
             checks.step(target.name, inspect)
+        warnings = {
+            name: row["warnings"]
+            for name, row in checks.items()
+            if isinstance(row.get("warnings"), list) and row["warnings"]
+        }
         return {
             "ok": not checks.problems,
             "status": "ACTION_REQUIRED" if checks.problems else "READY",
             "checks": checks,
+            "warnings": warnings,
         }
 
     def deliver(self, key: str, selector: str | None = None, *, dry_run: bool = False) -> Json:

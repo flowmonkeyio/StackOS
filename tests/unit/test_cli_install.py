@@ -1327,8 +1327,9 @@ def test_bulk_install_can_finish_while_unmanaged_host_needs_review(
 
 
 @pytest.fixture
-def install_postflight(sandbox: Path, monkeypatch: pytest.MonkeyPatch):
+def install_postflight(sandbox: Path, monkeypatch: pytest.MonkeyPatch, mac_browser_host):
     """Real install, repair classification and Doctor; fake only native/runtime edges."""
+    del mac_browser_host
     with socket.socket() as reservation:
         reservation.bind(("127.0.0.1", 0))
         monkeypatch.setenv("STACKOS_HOST", "127.0.0.1")
@@ -3089,3 +3090,135 @@ def test_prepared_integrations_require_live_launchd_owner(
     result = CliRunner().invoke(app, args, catch_exceptions=False)
     assert result.exit_code == 0, result.output
     assert calls == ["repair"]
+
+
+@pytest.mark.parametrize(
+    ("os_name", "arch", "expected"),
+    [
+        ("Darwin", "arm64", True),
+        ("Darwin", "x86_64", False),
+        ("Linux", "x86_64", False),
+        ("Linux", "aarch64", False),
+    ],
+)
+def test_platform_supports_managed_browser(
+    monkeypatch: pytest.MonkeyPatch, os_name: str, arch: str, expected: bool
+) -> None:
+    monkeypatch.setattr(installer.platform, "system", lambda: os_name)
+    monkeypatch.setattr(installer.platform, "machine", lambda: arch)
+    assert installer.platform_supports_managed_browser() is expected
+
+
+@pytest.mark.parametrize("entry", ["restart", "finish-upgrade"])
+def test_linux_install_doctor_and_upgrade_postflight_skip_managed_browser(
+    sandbox: Path, install_postflight, monkeypatch: pytest.MonkeyPatch, entry: str
+) -> None:
+    from fastapi.testclient import TestClient
+
+    from stackos.server import create_app
+
+    del install_postflight
+    monkeypatch.setattr(installer.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(installer.platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(
+        installer,
+        "ensure_browser_runtime",
+        lambda **kw: pytest.fail("Linux install must not provision managed Chromium"),
+    )
+    monkeypatch.setattr(
+        doctor_cli,
+        "_check_browser_runtime",
+        lambda: (False, {"repair": "Chromium provisioning is available only for macOS arm64."}),
+    )
+
+    installed = CliRunner().invoke(app, ["install"])
+    assert installed.exit_code == 0, installed.output
+    assert "install complete" in installed.output
+
+    strict_report = CliRunner().invoke(app, ["doctor", "--json"])
+    assert strict_report.exit_code == 9, strict_report.output
+    strict_payload = json.loads(strict_report.stdout)
+    assert strict_payload["checks"]["browser_runtime_ready"] is False
+    assert strict_payload["installation"] == {"ok": True, "code": 0}
+
+    install_report = CliRunner().invoke(app, ["doctor", "--json", "--installation"])
+    assert install_report.exit_code == 0, install_report.output
+
+    settings = Settings()
+    with TestClient(create_app(settings), base_url=f"http://127.0.0.1:{settings.port}") as api:
+        api.headers["Authorization"] = f"Bearer {settings.token_path.read_text().strip()}"
+        scheduler = api.app.state.scheduler
+        scheduler.pause()
+
+        def request(method, path, *, body=None, **kwargs):
+            del kwargs
+            response = api.request(method, path, json=body)
+            assert response.status_code == 200, response.text
+            return response.json()
+
+        monkeypatch.setattr(upgrade_cli, "_api_request", request)
+        status = upgrade_cli._call(settings, "upgradeStatus")
+        target = status["runtime"]["running_identity"]
+        upgrade_id = f"linux-postflight-{entry}"
+        prepared = upgrade_cli._call(
+            settings,
+            "prepareUpgrade",
+            {
+                "upgrade_id": upgrade_id,
+                "source_identity": target,
+                "target_identity": target,
+                "expected_revision": 0,
+            },
+        )["data"]
+        assert prepared["status"] == "quiesced" and prepared["fenced"] is True
+        scheduler.task_delivery_admission_id = f"linux-target-{entry}"
+        monkeypatch.setattr(upgrade_cli, "prepare_for_upgrade", lambda *a, **k: prepared)
+        monkeypatch.setattr(
+            daemon_cli, "_launchd_plist_for_requested_context", lambda *a, **k: None
+        )
+        monkeypatch.setattr(daemon_processes, "_discover_daemon_processes", lambda *a: ([], []))
+        monkeypatch.setattr(daemon_processes, "_tcp_can_connect", lambda *a, **k: False)
+        monkeypatch.setattr(
+            daemon_processes, "_spawn_detached_daemon", lambda *a, **k: (True, "fixture started")
+        )
+        monkeypatch.setattr(upgrade_cli, "_daemon_health_ok", lambda *a: True)
+
+        def doctor_process(command, **kwargs):
+            del kwargs
+            with monkeypatch.context() as probe:
+                probe.setattr(daemon_processes, "_tcp_can_connect", lambda *a: True)
+                report = CliRunner().invoke(app, command[3:])
+            return subprocess.CompletedProcess(
+                command, report.exit_code, report.stdout, report.stderr
+            )
+
+        class PreloadedDoctor:
+            returncode = None
+
+            def __init__(self, command, **kwargs):
+                self.command, self.kwargs = command, kwargs
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                pass
+
+            def poll(self):
+                return self.returncode
+
+            def communicate(self, *, input, timeout):
+                assert input == doctor_cli._DOCTOR_PERMIT and timeout == 90
+                result = doctor_process(self.command, **self.kwargs)
+                self.returncode = result.returncode
+                return result.stdout, result.stderr
+
+        with monkeypatch.context() as native:
+            native.setattr(upgrade_cli.subprocess, "run", doctor_process)
+            native.setattr(upgrade_cli.subprocess, "Popen", PreloadedDoctor)
+            command = [entry] if entry == "restart" else [entry, "--upgrade-id", upgrade_id]
+            result = CliRunner().invoke(app, command)
+            assert result.exit_code == 0, result.output
+
+        completed = upgrade_cli._call(settings, "upgradeStatus", {"upgrade_id": upgrade_id})
+        assert completed["status"] == "continued" and completed["fenced"] is False

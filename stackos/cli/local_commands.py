@@ -284,6 +284,11 @@ def install(
         typer.echo(f"==> Database schema ready: {settings.db_path}")
         if installer.desktop_provisions_browser():
             typer.echo("==> Browser runtime: StackOS will prepare the browser after startup.")
+        elif not installer.platform_supports_managed_browser():
+            typer.echo(
+                "==> Browser runtime: Chromium provisioning is available only for "
+                "macOS arm64; skipping."
+            )
         else:
             install_browser()
 

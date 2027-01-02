@@ -2,6 +2,7 @@ import { computed, nextTick, ref, shallowRef, type Ref } from 'vue'
 import type { DropdownItem } from '@/components/ui/UiDropdownMenu.vue'
 import { ApiError, formatApiError } from '@/lib/client'
 import { callOperation } from '@/lib/operations'
+import { randomUUID } from '@/lib/uuid'
 import type { DeliveryAction, TaskDeliveryState } from '@/lib/task-tracker/delivery'
 import { isTerminalTrackerStatus } from '@/lib/task-tracker/status'
 import type { TrackerTask } from '@/lib/task-tracker/types'
@@ -93,7 +94,7 @@ export function useTaskDeliveryControl(options: {
     const { action, key, handoff, status } = target
     const args = {
       project_id: options.projectId, task_key: key, expected_handoff_id: handoff, expected_status: status,
-      reason: `${actions[action].label} requested from the local console.`, idempotency_key: crypto.randomUUID(),
+      reason: `${actions[action].label} requested from the local console.`, idempotency_key: randomUUID(),
     }
     pending.value = true
     let receipt: Receipt['data'] | undefined

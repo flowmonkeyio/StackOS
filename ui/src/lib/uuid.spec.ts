@@ -1,0 +1,57 @@
+import { describe, expect, it, vi } from 'vitest'
+
+import { ensureCryptoRandomUUID, formatUuidV4FromBytes, randomUUID, type UuidV4 } from './uuid'
+
+const UUID_V4_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+
+describe('uuid plain-HTTP fallback', () => {
+  it('formats 16 bytes into an RFC 4122 version 4 variant 1 UUID', () => {
+    const bytes = Uint8Array.from([
+      0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0xff, 0x77, 0xff, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee,
+      0xff,
+    ])
+    const id = formatUuidV4FromBytes(bytes)
+    expect(id).toBe('00112233-4455-4f77-bf99-aabbccddeeff')
+    expect(id).toMatch(UUID_V4_RE)
+  })
+
+  it('uses native crypto.randomUUID when present', () => {
+    const expected: UuidV4 = '12345678-1234-4234-8234-123456789abc'
+    const randomUuidSpy = vi.fn(() => expected)
+    const getRandomValuesSpy = vi.fn((array: Uint8Array) => array)
+    expect(
+      randomUUID({
+        randomUUID: randomUuidSpy,
+        getRandomValues: getRandomValuesSpy,
+      }),
+    ).toBe(expected)
+    expect(randomUuidSpy).toHaveBeenCalledOnce()
+    expect(getRandomValuesSpy).not.toHaveBeenCalled()
+  })
+
+  it('falls back to crypto.getRandomValues when crypto.randomUUID is omitted on plain HTTP', () => {
+    const getRandomValues = vi.fn((array: Uint8Array): Uint8Array => {
+      for (let i = 0; i < array.length; i += 1) array[i] = i * 17
+      return array
+    })
+    const id = randomUUID({ getRandomValues })
+    expect(getRandomValues).toHaveBeenCalledOnce()
+    expect(id).toMatch(UUID_V4_RE)
+  })
+
+  it('installs crypto.randomUUID polyfill on insecure contexts lacking native randomUUID', () => {
+    class InsecureCrypto {
+      getRandomValues(array: Uint8Array): Uint8Array {
+        for (let i = 0; i < array.length; i += 1) array[i] = (i * 29 + 7) & 0xff
+        return array
+      }
+    }
+    const instance = new InsecureCrypto() as InsecureCrypto & { randomUUID?: () => UuidV4 }
+    ensureCryptoRandomUUID({
+      crypto: instance,
+      Crypto: InsecureCrypto as unknown as { readonly prototype?: { randomUUID?: () => UuidV4 } },
+    })
+    expect(typeof instance.randomUUID).toBe('function')
+    expect(instance.randomUUID!()).toMatch(UUID_V4_RE)
+  })
+})

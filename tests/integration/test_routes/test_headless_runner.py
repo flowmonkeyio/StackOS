@@ -623,3 +623,86 @@ def test_blocked_child_delivery_resumes_its_own_session(world):
     resumed = json.loads(world.prompts[2][1])
     assert "Keep the original scope" in resumed["owner_replies"].values()
     assert not resumed["brief"]["ticket"]["blocker_reason"]
+
+
+def test_preflight_surfaces_viewer_principal_and_warns_when_excluded_from_owners(
+    world, monkeypatch
+):
+    from typer.testing import CliRunner
+
+    from stackos.cli import app
+    from tests.helpers.headless_world import ROBOT
+
+    runner = world.runner()
+
+    mismatch = runner.preflight("sample")
+    assert mismatch["ok"] is True
+    sample = mismatch["checks"]["sample"]
+    assert sample["viewer_principal_ref"] == ROBOT
+    assert sample["owner_principal_refs"] == [OWNER]
+    assert sample["viewer_in_owner_principal_refs"] is False
+    assert sample["warnings"] and ROBOT in sample["warnings"][0]
+    assert mismatch["warnings"] == {"sample": sample["warnings"]}
+
+    monkeypatch.setattr("stackos.headless.runner.Runner", lambda: world.runner())
+    cli_res = CliRunner().invoke(app, ["headless", "preflight", "--project", "sample"])
+    assert cli_res.exit_code == 0, cli_res.output
+    cli_payload = json.loads(cli_res.stdout)
+    assert cli_payload["checks"]["sample"]["viewer_principal_ref"] == ROBOT
+    assert "headless: warning (sample):" in cli_res.stderr
+
+    world.list_repository(
+        ownerPrincipalRefs=[OWNER, ROBOT],
+        gateCommand=[sys.executable, "proof.py"],
+    )
+    matched = world.runner().preflight("sample")
+    assert matched["ok"] is True
+    assert matched["checks"]["sample"]["viewer_principal_ref"] == ROBOT
+    assert matched["checks"]["sample"]["viewer_in_owner_principal_refs"] is True
+    assert "warnings" not in matched["checks"]["sample"]
+    assert matched["warnings"] == {}
+
+    world.list_repository(
+        ownerPrincipalRefs=[],
+        gateCommand=[sys.executable, "proof.py"],
+    )
+    disabled = world.runner().preflight("sample")
+    assert disabled["ok"] is True
+    assert disabled["checks"]["sample"]["viewer_principal_ref"] == ROBOT
+    assert disabled["checks"]["sample"]["viewer_in_owner_principal_refs"] is False
+    assert "warnings" not in disabled["checks"]["sample"]
+    assert disabled["warnings"] == {}
+
+
+@pytest.mark.parametrize(
+    ("config_key", "config_val", "env_key", "env_val", "expected_var"),
+    [
+        ("user.email", "<YOUR_GITHUB_EMAIL>", None, None, "GIT_AUTHOR_IDENT"),
+        ("user.name", "<YOUR_GITHUB_NAME>", None, None, "GIT_AUTHOR_IDENT"),
+        ("user.email", "<USER>@users.noreply.github.com", None, None, "GIT_AUTHOR_IDENT"),
+        ("committer.email", "<YOUR_COMMITTER_EMAIL>", None, None, "GIT_COMMITTER_IDENT"),
+        (None, None, "GIT_AUTHOR_EMAIL", "<YOUR_GITHUB_EMAIL>", "GIT_AUTHOR_IDENT"),
+        (None, None, "GIT_COMMITTER_NAME", "Operator <PLACEHOLDER>", "GIT_COMMITTER_IDENT"),
+    ],
+)
+def test_preflight_rejects_angle_bracket_git_identity_placeholders(
+    world, monkeypatch, config_key, config_val, env_key, env_val, expected_var
+):
+    if config_key and config_val:
+        git(world.root, "config", config_key, config_val)
+    if env_key and env_val:
+        monkeypatch.setenv(env_key, env_val)
+
+    runner = world.runner()
+    check = runner.preflight("sample", offline=True)
+    assert check["ok"] is False
+    assert check["status"] == "ACTION_REQUIRED"
+    assert check["checks"]["sample"]["status"] == "ACTION_REQUIRED"
+    assert expected_var in check["checks"]["sample"]["detail"]
+    assert "placeholder" in check["checks"]["sample"]["detail"]
+
+    tick = runner.watch_once()["sample"]
+    assert tick["status"] == "failed"
+    assert expected_var in tick["detail"]
+    assert world.tracker.ticket("ZED-7")["stage"] == "Todo"
+    assert not world.launches

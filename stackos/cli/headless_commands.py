@@ -43,7 +43,11 @@ def headless_preflight(
     ] = False,
 ) -> None:
     """Check this machine and each project before unattended work."""
-    if not _report(lambda runner: runner.preflight(project, offline=offline))["ok"]:
+    result = _report(lambda runner: runner.preflight(project, offline=offline))
+    for target_name, items in (result.get("warnings") or {}).items():
+        for warning in items:
+            typer.echo(f"headless: warning ({target_name}): {warning}", err=True)
+    if not result["ok"]:
         raise typer.Exit(1)
 
 

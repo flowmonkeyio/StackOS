@@ -258,6 +258,11 @@ def _remove_path(path: Path) -> None:
         path.unlink()
 
 
+def platform_supports_managed_browser() -> bool:
+    """Managed Chromium provisioning is supported only on macOS arm64."""
+    return platform.system() == "Darwin" and platform.machine() == "arm64"
+
+
 def desktop_provisions_browser() -> bool:
     """The packaged launcher schedules the download after daemon readiness."""
     return bool(os.environ.get("STACKOS_PACKAGED_CLI")) or packaged_stackos_root() is not None
@@ -340,7 +345,7 @@ def ensure_browser_runtime(
     timeout_seconds: int = 900,
 ) -> tuple[bool, str]:
     """Install or repair the pinned, self-contained Playwright browser distribution."""
-    if platform.system() != "Darwin" or platform.machine() != "arm64":
+    if not platform_supports_managed_browser():
         return False, "Chromium provisioning is available only for macOS arm64."
     if not driver_ready():
         return False, "The matching Playwright driver is missing. Repair the StackOS installation."
@@ -1079,6 +1084,7 @@ __all__ = [
     "copy_stackos_skill_to",
     "detect_mode",
     "ensure_browser_runtime",
+    "platform_supports_managed_browser",
     "register_mcp_claude",
     "register_mcp_codex",
     "register_plugin_marketplace",

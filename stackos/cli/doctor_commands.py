@@ -32,6 +32,10 @@ _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
     "chromium_executable_path": ("stackos.browser.distribution", "chromium_executable_path"),
     "desktop_provisions_browser": ("stackos.install", "desktop_provisions_browser"),
     "driver_ready": ("stackos.browser.distribution", "driver_ready"),
+    "platform_supports_managed_browser": (
+        "stackos.install",
+        "platform_supports_managed_browser",
+    ),
     "tdlib_runtime_root": ("stackos.integrations.telegram_tdlib.runtime", "tdlib_runtime_root"),
     "verify_browser_runtime": ("stackos.browser.distribution", "verify_browser_runtime"),
     "verify_tdlib_runtime": (
@@ -865,10 +869,13 @@ def _run_doctor(*, json_output: bool = False, installation: bool = False) -> Non
         return 0 if daemon_up else 1
 
     code = exit_code(mcp_registration_ready)
+    browser_required = (
+        _sym("platform_supports_managed_browser")() and not _sym("desktop_provisions_browser")()
+    )
     installation_code = exit_code(
         bool(mcp_host_infos)
         and all(host.get("installation_ok") is True for host in mcp_host_infos),
-        browser_required=not _sym("desktop_provisions_browser")(),
+        browser_required=browser_required,
     )
 
     if json_output:

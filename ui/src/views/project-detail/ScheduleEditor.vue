@@ -5,6 +5,7 @@ import type { SchemaWorkflowTemplateListOut } from '@/api'
 import { UiButton, UiCallout, UiCheckbox, UiConfirmDialog, UiDialog, UiFormField, UiInput, UiLoadingState, UiRadioGroup, UiSelect, UiTextarea } from '@/components/ui'
 import { useProjectFolder } from '@/composables/useProjectFolder'
 import { apiFetch, formatApiError } from '@/lib/client'
+import { randomUUID } from '@/lib/uuid'
 import { readableSchedule } from './schedulePresentation'
 import { useSchedulesStore, type ScheduledJob, type ScheduleConfiguration } from '@/stores/schedules'
 
@@ -30,7 +31,7 @@ const latest = computed(() => job && store.items.find(row => row.id === job.id &
 const changed = computed(() => !!latest.value && initialSettings.value !== settingsOf(latest.value))
 const saveBlocked = computed(() => store.saving || store.loading || !!props.sourceError || scopeChanged.value ||
   changed.value || (!!job && store.schedulesAt !== null && !latest.value))
-const kind = job?.kind ?? `automation-${crypto.randomUUID()}`
+const kind = job?.kind ?? `automation-${randomUUID()}`
 const name = ref(job?.name ?? '')
 const templateKey = ref(job?.template_key ?? '')
 const mode = ref(job?.template_key ? 'workflow' : 'prompt')

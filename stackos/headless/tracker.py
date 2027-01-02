@@ -224,8 +224,11 @@ class Tracker:
             raise TrackerError("The tracker returned an issue without a usable key")
         return issue
 
+    def viewer(self) -> str:
+        return str(self._record("viewer", {})["ref"])
+
     def verify(self, inputs: Json) -> str:
-        viewer = self._record("viewer", {})["ref"]
+        viewer = self.viewer()
         for key, name in inputs.items():
             if key.endswith(("_state", "_label")):
                 self._named("states" if key.endswith("_state") else "labels", name)
@@ -233,7 +236,7 @@ class Tracker:
 
     def conversation(self, comments: list[Comment], owners: set[str]) -> str:
         """Join the owners' comments and StackOS's own, oldest first, for the next builder."""
-        ours, mark = self._record("viewer", {})["ref"], COMMENT_PREFIX.strip()
+        ours, mark = self.viewer(), COMMENT_PREFIX.strip()
         own = {c.ref for c in comments if c.author_ref == ours and c.body.strip().startswith(mark)}
         kept = [c for c in comments if c.ref in own or c.author_ref in owners]
         return "\n\n".join(c.body for c in sorted(kept, key=lambda c: c.created_at))
