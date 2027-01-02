@@ -675,19 +675,26 @@ def test_preflight_surfaces_viewer_principal_and_warns_when_excluded_from_owners
 
 
 @pytest.mark.parametrize(
-    ("config_key", "config_val", "env_key", "env_val", "expected_var"),
+    ("config_key", "config_val", "env_key", "env_val", "unset_key", "expected_var"),
     [
-        ("user.email", "<YOUR_GITHUB_EMAIL>", None, None, "GIT_AUTHOR_IDENT"),
-        ("user.name", "<YOUR_GITHUB_NAME>", None, None, "GIT_AUTHOR_IDENT"),
-        ("user.email", "<USER>@users.noreply.github.com", None, None, "GIT_AUTHOR_IDENT"),
-        ("committer.email", "<YOUR_COMMITTER_EMAIL>", None, None, "GIT_COMMITTER_IDENT"),
-        (None, None, "GIT_AUTHOR_EMAIL", "<YOUR_GITHUB_EMAIL>", "GIT_AUTHOR_IDENT"),
-        (None, None, "GIT_COMMITTER_NAME", "Operator <PLACEHOLDER>", "GIT_COMMITTER_IDENT"),
+        ("user.email", "<YOUR_GITHUB_EMAIL>", None, None, None, "GIT_AUTHOR_IDENT"),
+        ("user.name", "<YOUR_GITHUB_NAME>", None, None, None, "GIT_AUTHOR_IDENT"),
+        ("user.email", "<USER>@users.noreply.github.com", None, None, None, "GIT_AUTHOR_IDENT"),
+        ("committer.email", "<YOUR_COMMITTER_EMAIL>", None, None, None, "GIT_COMMITTER_IDENT"),
+        (None, None, "GIT_AUTHOR_EMAIL", "<YOUR_GITHUB_EMAIL>", None, "GIT_AUTHOR_IDENT"),
+        (None, None, "GIT_COMMITTER_NAME", "Operator <PLACEHOLDER>", None, "GIT_COMMITTER_IDENT"),
+        (None, None, "EMAIL", "<YOUR_GITHUB_EMAIL>", "user.email", "GIT_AUTHOR_IDENT"),
     ],
 )
 def test_preflight_rejects_angle_bracket_git_identity_placeholders(
-    world, monkeypatch, config_key, config_val, env_key, env_val, expected_var
+    world, monkeypatch, tmp_path, config_key, config_val, env_key, env_val, unset_key, expected_var
 ):
+    if unset_key:
+        empty_home = tmp_path / "empty-git-home"
+        empty_home.mkdir(exist_ok=True)
+        monkeypatch.setenv("HOME", str(empty_home))
+        monkeypatch.setenv("XDG_CONFIG_HOME", str(empty_home))
+        git(world.root, "config", "--unset-all", unset_key)
     if config_key and config_val:
         git(world.root, "config", config_key, config_val)
     if env_key and env_val:
@@ -706,3 +713,62 @@ def test_preflight_rejects_angle_bracket_git_identity_placeholders(
     assert expected_var in tick["detail"]
     assert world.tracker.ticket("ZED-7")["stage"] == "Todo"
     assert not world.launches
+
+
+def test_preflight_rejects_reserved_configuration_repo_selector(world, tmp_path):
+    import yaml
+
+    from stackos.db.models import Project, TaskTracker, WorkspaceBinding
+    from stackos.repositories.tracker.utils import DEFAULT_TRACKER_KEY
+    from tests.helpers.headless_world import make_repository
+
+    other_dir = tmp_path / "other"
+    other_dir.mkdir()
+    other_root, other_remote = make_repository(other_dir)
+    with world.session() as session:
+        other = Project(
+            slug="other", name="Other", domain="", niche="", locale="en-US", is_active=True
+        )
+        session.add(other)
+        session.flush()
+        assert other.id is not None
+        other_id = other.id
+        session.add(
+            WorkspaceBinding(
+                project_id=other_id,
+                repo_fingerprint="path:other",
+                git_remote_url=str(other_remote),
+                last_known_root=str(other_root),
+            )
+        )
+        session.add(TaskTracker(project_id=other_id, key=DEFAULT_TRACKER_KEY, name="Main"))
+        session.commit()
+
+    sample_spec = yaml.safe_load(world.repos_file.read_text(encoding="utf-8"))["repos"]["sample"]
+    world.repos_file.write_text(
+        yaml.safe_dump(
+            {
+                "repos": {
+                    "configuration": {**sample_spec, "path": str(other_root)},
+                    "sample": sample_spec,
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    world.repos_file.chmod(0o600)
+    runner = world.runner()
+
+    for valid_selector in ("sample", str(world.project_id)):
+        selected = runner.preflight(valid_selector)
+        assert selected["ok"] is True
+        assert selected["checks"]["configuration"]["detail"] == ["sample"]
+        assert selected["checks"]["sample"]["status"] == "ok"
+    assert runner.deliver("ZED-7", "sample", dry_run=True)["outcome"] == "dry_run"
+
+    for bad_selector in (None, "configuration", "other", str(other_id)):
+        rejected = runner.preflight(bad_selector, offline=True)
+        assert rejected["ok"] is False
+        assert rejected["status"] == "ACTION_REQUIRED"
+        assert rejected["checks"]["configuration"]["status"] == "ACTION_REQUIRED"
+        assert "reserved" in rejected["checks"]["configuration"]["detail"]

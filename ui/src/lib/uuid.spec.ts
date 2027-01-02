@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it, vi } from 'vitest'
 
 import { ensureCryptoRandomUUID, formatUuidV4FromBytes, randomUUID, type UuidV4 } from './uuid'
@@ -39,19 +40,112 @@ describe('uuid plain-HTTP fallback', () => {
     expect(id).toMatch(UUID_V4_RE)
   })
 
-  it('installs crypto.randomUUID polyfill on insecure contexts lacking native randomUUID', () => {
+  it('installs crypto.randomUUID polyfill on insecure contexts and dispatches per receiver and detached', () => {
     class InsecureCrypto {
+      calls = 0
       getRandomValues(array: Uint8Array): Uint8Array {
+        this.calls += 1
         for (let i = 0; i < array.length; i += 1) array[i] = (i * 29 + 7) & 0xff
         return array
       }
     }
-    const instance = new InsecureCrypto() as InsecureCrypto & { randomUUID?: () => UuidV4 }
+    const c1 = new InsecureCrypto() as InsecureCrypto & { randomUUID?: () => UuidV4 }
+    const c2 = new InsecureCrypto() as InsecureCrypto & { randomUUID?: () => UuidV4 }
     ensureCryptoRandomUUID({
-      crypto: instance,
+      crypto: c1,
       Crypto: InsecureCrypto as unknown as { readonly prototype?: { randomUUID?: () => UuidV4 } },
     })
-    expect(typeof instance.randomUUID).toBe('function')
-    expect(instance.randomUUID!()).toMatch(UUID_V4_RE)
+    expect(typeof c1.randomUUID).toBe('function')
+    expect(c2.randomUUID!()).toMatch(UUID_V4_RE)
+    expect(c1.calls).toBe(0)
+    expect(c2.calls).toBe(1)
+    const detached = c1.randomUUID!
+    expect(detached()).toMatch(UUID_V4_RE)
+    expect(c1.calls).toBe(1)
+  })
+
+  it('does not throw when Crypto.prototype and crypto instance are frozen or non-configurable', () => {
+    class LockedCrypto {
+      getRandomValues(array: Uint8Array): Uint8Array {
+        for (let i = 0; i < array.length; i += 1) array[i] = (i * 13 + 3) & 0xff
+        return array
+      }
+    }
+    Object.freeze(LockedCrypto.prototype)
+    const frozenInstance = Object.freeze(new LockedCrypto())
+    expect(() =>
+      ensureCryptoRandomUUID({
+        crypto: frozenInstance,
+        Crypto: LockedCrypto as unknown as { readonly prototype?: { randomUUID?: () => UuidV4 } },
+      }),
+    ).not.toThrow()
+    expect(randomUUID(frozenInstance)).toMatch(UUID_V4_RE)
+
+    const nonConfigurable: {
+      randomUUID?: () => UuidV4
+      getRandomValues: (array: Uint8Array) => Uint8Array
+    } = {
+      getRandomValues: (array: Uint8Array) => array,
+    }
+    Object.defineProperty(nonConfigurable, 'randomUUID', {
+      value: undefined,
+      configurable: false,
+      writable: false,
+    })
+    expect(() => ensureCryptoRandomUUID({ crypto: nonConfigurable })).not.toThrow()
+    expect(randomUUID(nonConfigurable)).toMatch(UUID_V4_RE)
+  })
+
+  it('does not throw when crypto, randomUUID, getRandomValues, or Crypto getters throw', () => {
+    const throwingCryptoGetter = {}
+    Object.defineProperty(throwingCryptoGetter, 'crypto', {
+      get() {
+        throw new Error('crypto getter blocked')
+      },
+    })
+    expect(() => ensureCryptoRandomUUID(throwingCryptoGetter)).not.toThrow()
+
+    const throwingRandomUuidGetter = {
+      getRandomValues: (array: Uint8Array): Uint8Array => {
+        for (let i = 0; i < array.length; i += 1) array[i] = (i * 11 + 1) & 0xff
+        return array
+      },
+    } as { randomUUID?: () => UuidV4; getRandomValues: (array: Uint8Array) => Uint8Array }
+    Object.defineProperty(throwingRandomUuidGetter, 'randomUUID', {
+      get() {
+        throw new Error('randomUUID requires secure context')
+      },
+    })
+    expect(() => ensureCryptoRandomUUID({ crypto: throwingRandomUuidGetter })).not.toThrow()
+    expect(randomUUID(throwingRandomUuidGetter)).toMatch(UUID_V4_RE)
+
+    const throwingGetRandomValuesGetter = {} as {
+      getRandomValues?: (array: Uint8Array) => Uint8Array
+    }
+    Object.defineProperty(throwingGetRandomValuesGetter, 'getRandomValues', {
+      get() {
+        throw new Error('getRandomValues getter blocked')
+      },
+    })
+    expect(() => ensureCryptoRandomUUID({ crypto: throwingGetRandomValuesGetter })).not.toThrow()
+
+    const instanceWithThrowingCtor: {
+      randomUUID?: () => UuidV4
+      getRandomValues: (array: Uint8Array) => Uint8Array
+    } = {
+      getRandomValues: (array: Uint8Array) => array,
+    }
+    const targetWithThrowingCryptoCtor: {
+      crypto: typeof instanceWithThrowingCtor
+      Crypto?: { readonly prototype?: { randomUUID?: () => UuidV4 } }
+    } = { crypto: instanceWithThrowingCtor }
+    Object.defineProperty(targetWithThrowingCryptoCtor, 'Crypto', {
+      get() {
+        throw new Error('Crypto constructor getter blocked')
+      },
+    })
+    expect(() => ensureCryptoRandomUUID(targetWithThrowingCryptoCtor)).not.toThrow()
+    expect(typeof instanceWithThrowingCtor.randomUUID).toBe('function')
+    expect(instanceWithThrowingCtor.randomUUID!()).toMatch(UUID_V4_RE)
   })
 })
