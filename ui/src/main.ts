@@ -12,9 +12,12 @@ import App from './App.vue'
 import router from './router'
 
 import { ApiError } from '@/lib/client'
+import { ensureCryptoRandomUUID } from '@/lib/uuid'
 import { registerAuthStoreWithClient, useAuthStore } from '@/stores/auth'
 import { useToastsStore } from '@/stores/toasts'
 import { useProjectsStore } from '@/stores/projects'
+
+ensureCryptoRandomUUID()
 
 async function start(): Promise<void> {
   const app = createApp(App)

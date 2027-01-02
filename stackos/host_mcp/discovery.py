@@ -8,7 +8,7 @@ import re
 import shutil
 import subprocess
 import time
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from pathlib import Path
 from threading import Lock
 
@@ -124,8 +124,61 @@ def resolve_cli_bins(
     )
 
 
+# Tracker, forge and daemon credentials belong to the controller. Native CLIs use
+# their own sign-in; model-provider keys therefore stay available to them.
+CONTROLLER_SECRET_ENV_KEYS = frozenset(
+    {
+        "GH_ENTERPRISE_TOKEN",
+        "GH_TOKEN",
+        "GITHUB_ENTERPRISE_TOKEN",
+        "GITHUB_TOKEN",
+        "GITLAB_TOKEN",
+        "LINEAR_API_KEY",
+        "STACKOS_API_TOKEN",
+        "STACKOS_AUTH_TOKEN",
+        "STACKOS_TOKEN",
+    }
+)
+
+_GIT_OPTIONS = "GIT_CONFIG_PARAMETERS"
+_NETWORK_REMOTES = ("https://", "http://", "ssh://", "git://", "git+ssh://", "ssh+git://", "git@")
+# Other names a Git host CLI takes a sign-in from, or a host that it then looks one up for.
+_GIT_HOST_NAMES = frozenset({"GH_HOST", "GITLAB_ACCESS_TOKEN", "GITLAB_HOST", "OAUTH_TOKEN"})
+
+
+def unattended_env(env: Mapping[str, str], project_dir: Path) -> dict[str, str]:
+    """Keep the operator's Git host access away from a process nobody is watching.
+
+    A Git host CLI finds no saved sign-in. A push to a network address or to a remote of this
+    repository goes to an address that does not exist. Fetching still works, unless Git signs
+    in through that CLI. This stops mistakes, not a process that sets out to undo it.
+    """
+    hidden = CONTROLLER_SECRET_ENV_KEYS | _GIT_HOST_NAMES
+    kept = {k: v for k, v in env.items() if k.upper() not in hidden}
+    kept.update(GH_CONFIG_DIR="/dev/null", GLAB_CONFIG_DIR="/dev/null")
+    listing = ["git", "config", "-z", "--get-regexp", r"^remote\..*\.(push)?url$"]
+    found = subprocess.run(listing, cwd=project_dir, env=kept, capture_output=True, check=False)
+    rules = [("pushInsteadOf", prefix) for prefix in _NETWORK_REMOTES]
+    # Git leaves a pushurl alone and prefers the longest match, so each full address gets a
+    # rule as well. It beats a shorter one that the operator set for the same host.
+    for row in os.fsdecode(found.stdout).split("\0")[:-1]:
+        name, _, url = row.partition("\n")
+        if url:  # An empty one would match every address.
+            rules.append(("insteadOf" if name.endswith(".pushurl") else "pushInsteadOf", url))
+    quoted = ((kind, url.replace("'", "'\\''")) for kind, url in rules)
+    refuse = [f"'url.unattended-push-refused://.{kind}'='{url}'" for kind, url in quoted]
+    # This variable reaches every Git process below, as it does for `git -c`. Git rejects the
+    # whole value when it starts with a space.
+    kept[_GIT_OPTIONS] = " ".join(filter(None, [env.get(_GIT_OPTIONS), *refuse]))
+    return kept
+
+
 def subprocess_env_for_cli(cli_bin: str) -> dict[str, str]:
-    env = os.environ.copy()
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if key.upper() not in CONTROLLER_SECRET_ENV_KEYS
+    }
     parent = str(Path(cli_bin).expanduser().parent)
     path = env.get("PATH", "")
     parts = [parent, *[part for part in path.split(os.pathsep) if part]]

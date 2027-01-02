@@ -7,6 +7,43 @@
     <meta name="color-scheme" content="light dark" />
     <title>StackOS</title>
     <script>
+      // Plain-HTTP Tailscale/LAN origins run with window.isSecureContext === false,
+      // where browsers omit crypto.randomUUID() while keeping crypto.getRandomValues().
+      try {
+        const c = globalThis.crypto
+        if (c && typeof c.randomUUID !== 'function' && typeof c.getRandomValues === 'function') {
+          const defaultGetRandomValues = c.getRandomValues.bind(c)
+          const randomUUID = function () {
+            const bytes = new Uint8Array(16)
+            if (this && typeof this.getRandomValues === 'function') {
+              this.getRandomValues(bytes)
+            } else {
+              defaultGetRandomValues(bytes)
+            }
+            bytes[6] = (bytes[6] & 0x0f) | 0x40
+            bytes[8] = (bytes[8] & 0x3f) | 0x80
+            const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0'))
+            return (
+              hex[0] + hex[1] + hex[2] + hex[3] + '-' +
+              hex[4] + hex[5] + '-' +
+              hex[6] + hex[7] + '-' +
+              hex[8] + hex[9] + '-' +
+              hex[10] + hex[11] + hex[12] + hex[13] + hex[14] + hex[15]
+            )
+          }
+          try {
+            const proto = typeof Crypto === 'function' ? Crypto.prototype : null
+            if (proto && typeof proto.randomUUID !== 'function') {
+              Object.defineProperty(proto, 'randomUUID', { value: randomUUID, configurable: true, writable: true })
+            }
+          } catch { /* Fall back to instance property below. */ }
+          if (typeof c.randomUUID !== 'function') {
+            try {
+              Object.defineProperty(c, 'randomUUID', { value: randomUUID, configurable: true, writable: true })
+            } catch { /* Frozen or non-configurable crypto; module helper still falls back. */ }
+          }
+        }
+      } catch { /* Never block theme initialization or module load recovery. */ }
       // Resolve the console preference before the first paint, even on a slow local service.
       {
         let theme
@@ -45,8 +82,8 @@
         document.addEventListener('error', entrySettled, true)
       }
     </script>
-    <script type="module" crossorigin src="/assets/index-D4XnnRo-.js"></script>
-    <link rel="stylesheet" crossorigin href="/assets/index-xtkOBQrl.css">
+    <script type="module" crossorigin src="/assets/index-D6Z_AOSi.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-CQ6f3-Lq.css">
   </head>
   <body class="bg-bg-app text-fg-default antialiased">
     <div id="app">

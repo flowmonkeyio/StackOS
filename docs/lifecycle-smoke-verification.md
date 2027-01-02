@@ -118,7 +118,7 @@ home:
 - absent optional and unselected available hosts are nonblocking;
 - only selected StackOS-owned stale entries report `repair_needed`;
 - unmanaged same-name entries report `review_required` and are not mutated;
-- ChatGPT-bundled Codex capability probing falls back to standalone Codex;
+- Codex probes standalone CLIs before falling back to desktop bundles;
 - Hermes remains unselected during bulk repair, and an explicit existing
   profile preserves sibling skills and profile state.
 

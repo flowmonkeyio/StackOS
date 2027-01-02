@@ -15,7 +15,7 @@ from stackos.host_mcp import run_agent, service
 from stackos.host_mcp.adapters import antigravity_execution as native
 from stackos.host_mcp.adapters.retired_gemini import remove_owned_registration
 from stackos.host_mcp.agent_execution import ManagedProcessControl
-from stackos.host_mcp.result import normalize_usage
+from stackos.host_mcp.result import AgentRunResult, normalize_usage
 
 SCHEMA = {"type": "object", "properties": {"summary": {"type": "string"}}, "required": ["summary"]}
 COUNTS = {
@@ -840,6 +840,173 @@ def test_session_local_policy_keeps_scoped_mcp_and_sandbox_controls(tmp_path, mo
         rule in {"command(*)", "mcp(*)", "mcp(stackos/*)"}
         for rule in settings["permissions"]["allow"]
     )
+
+
+def test_an_unattended_session_denies_every_mcp_tool(tmp_path):
+    """Deny wins over ask and allow, and over tools a server declares read-only."""
+    path = tmp_path / ".gemini/antigravity-cli/settings.json"
+    path.parent.mkdir(parents=True)
+    saved = {"allow": ["mcp(stackos/toolbox_call)"], "deny": ["command(rm)"]}
+    path.write_text(json.dumps({"permissions": saved}))
+    for sandbox in ("normal", "workspace-write"):
+        rules = native._session_settings(sandbox, tmp_path, unattended=True)["permissions"]
+        assert rules["deny"] == ["command(rm)", "mcp(*)"]
+        assert rules["allow"] == saved["allow"]
+
+
+@pytest.mark.parametrize("unattended", [True, False])
+@pytest.mark.parametrize("phase", ["delivery", "review"])
+def test_linked_turn_inspects_unchanged_sibling_and_common_git_dir(
+    tmp_path, monkeypatch, unattended, phase
+):
+    """A native protocol double checks its grants before reading real worktree data."""
+    from stackos.host_mcp import bridge
+
+    review = phase == "review"
+    sandbox = service.agent_review_sandbox("antigravity") if review else "workspace-write"
+    monkeypatch.delenv("GIT_OPTIONAL_LOCKS", raising=False)
+    repo = tmp_path / "sample repo"
+    tree = repo / ".worktrees" / "TASK-1"
+    repo.mkdir()
+
+    def git(cwd, *args):
+        command = ["git", "-c", "user.name=Test", "-c", "user.email=test@example.org", *args]
+        return subprocess.check_output(command, cwd=cwd, text=True).strip()
+
+    git(repo, "init", "-q")
+    (repo / "sibling.py").write_text("LIMIT = 17\n")
+    git(repo, "add", "sibling.py")
+    git(repo, "commit", "-qm", "Base")
+    git(repo, "worktree", "add", "-q", "--detach", str(tree))
+    (tree / "caller.py").write_text("from sibling import LIMIT\n")
+    git(tree, "add", "caller.py")
+    git(tree, "commit", "-qm", "Use sibling")
+    patch = git(tree, "diff", "-U8", "HEAD^", "HEAD")
+    assert "LIMIT = 17" not in patch
+    route = None
+    if not unattended:
+        monkeypatch.setattr(service, "default_home", lambda: tmp_path)
+        command = bridge.resolve_bridge_command(runtime="antigravity", workspace_root=tree)
+        config = tree / ".agents/mcp_config.json"
+        config.parent.mkdir()
+        server = {"command": command[0], "args": command[1:]}
+        config.write_text(json.dumps({"mcpServers": {"stackos": server, "workspace-tool": {}}}))
+        global_config = native.config_path(tmp_path)
+        global_config.parent.mkdir(parents=True)
+        global_config.write_text(json.dumps({"mcpServers": {"personal-tool": {}}}))
+        plugin = tmp_path / "plugin"
+        plugin.mkdir()
+        (plugin / "mcp_config.json").write_text(json.dumps({"mcpServers": {"plugin-tool": {}}}))
+        saved = tmp_path / ".gemini/antigravity-cli/settings.json"
+        saved.parent.mkdir()
+        permissions = {"allow": ["command(*)", "mcp(*)"], "deny": ["command(rm)"]}
+        saved.write_text(json.dumps({"permissions": permissions}))
+        route = service.task_mcp_route("antigravity", tree, None)
+    script = tmp_path / "agy-fixture"
+    script.write_text(
+        f"""#!{sys.executable}
+import json, os, subprocess, sys
+from pathlib import Path
+if sys.argv[1:] == ["plugin", "list", "--json"]:
+    assert {not unattended} and os.environ["GH_CONFIG_DIR"] == "/dev/null"
+    print(json.dumps([dict(enabled=True, path={str(tmp_path / "plugin")!r})]))
+    sys.exit(0)
+settings = json.loads(sys.argv[sys.argv.index("--settings") + 1])
+assert settings["enableTerminalSandbox"] and not settings["allowNonWorkspaceAccess"]
+assert settings["toolPermission"] == "proceed-in-sandbox"
+assert settings["agentMode"] == {("" if review else "accept-edits")!r}
+assert "--add-dir" not in sys.argv and "--dangerously-skip-permissions" not in sys.argv
+rules = settings["permissions"]
+common = Path({str(repo.resolve())!r}) / ".git"
+assert [r for r in rules["allow"] if not r.startswith("mcp(")] == [
+    f"read_file({{Path.cwd()}})", f"read_file({{common}})"
+]
+assert ("mcp(*)" in rules.get("deny", [])) is {unattended}
+assert ("mcp(stackos/toolbox_call)" in rules["allow"]) is {not unattended}
+assert ("write_file(*)" in rules["deny"]) is {review}
+if {not unattended}:
+    assert "command(rm)" in rules["deny"]
+    assert "mcp(stackos/browser_session_start)" in rules["deny"]
+    assert all("mcp(" + name + "/*)" in rules["deny"] for name in
+               ["personal-tool", "workspace-tool", "plugin-tool"])
+    assert all(not r.startswith("mcp(") or r.startswith("mcp(stackos/") for r in rules["allow"])
+assert os.environ.get("GIT_OPTIONAL_LOCKS") == {("0" if review else None)!r}
+assert os.environ["GH_CONFIG_DIR"] == "/dev/null"
+assert os.environ["STACKOS_WORKSPACE_ROOT"] == str(Path.cwd())
+data = Path("sibling.py").read_text()
+assert subprocess.check_output(["git", "show", "HEAD^:sibling.py"], text=True) == data
+assert subprocess.check_output(["git", "status", "--porcelain", "-uno"]) == b""
+print(json.dumps(dict(event="init", conversation_id="review",
+    init=dict(cwd=os.getcwd(), permission_mode=settings["toolPermission"]))))
+print(json.dumps(dict(event="result", result=dict(status="SUCCESS", conversation_id="review",
+    structured_output=dict(summary=data.strip())))))
+"""
+    )
+    script.chmod(0o755)
+    monkeypatch.setattr(native, "resolve_antigravity_bin", lambda: str(script))
+    result = run_agent(
+        "antigravity",
+        tree,
+        "Inspect the sibling module.",
+        patch,
+        SCHEMA,
+        sandbox=sandbox,
+        unattended=unattended,
+        mcp_route_identity=route,
+        execution_scope=service.AgentExecutionScope(
+            1,
+            "fixture",
+            "child",
+            "reviewer" if review else "builder",
+            1,
+            phase,
+            restrict_publication=not unattended,
+        ),
+    )
+    assert result.ok and not result.diagnostics, result.error
+    assert result.result == {"summary": "LIMIT = 17"}
+    if not unattended:
+        assert json.loads(saved.read_text()) == {"permissions": permissions}
+    # A valid Git lookup with a mismatched backlink must not extend sandbox access.
+    admin = Path(git(tree, "rev-parse", "--absolute-git-dir"))
+    (admin / "gitdir").write_text(str(repo / ".git") + "\n")
+    monkeypatch.setattr(native, "resolve_antigravity_bin", lambda: pytest.fail("must not launch"))
+    refused = native.run_agent(tree, "role", "packet", SCHEMA, sandbox=sandbox)
+    assert not refused.ok and "worktree" in refused.error
+
+
+def test_restricted_review_requires_a_real_stackos_route(tmp_path, monkeypatch):
+    monkeypatch.setattr(service, "default_home", lambda: tmp_path)
+    monkeypatch.setattr(native, "resolve_antigravity_bin", lambda: "agy")
+    monkeypatch.setattr(native, "execute_json_agent", lambda *a, **kw: pytest.fail("no launch"))
+    result = run_agent(
+        "antigravity",
+        tmp_path,
+        "Inspect the change.",
+        "Review",
+        SCHEMA,
+        sandbox="normal",
+        execution_scope=service.AgentExecutionScope(
+            1, "fixture", "child", "reviewer", 1, "review", restrict_publication=True
+        ),
+    )
+    assert not result.ok and "native workspace servers" in result.error
+
+
+@pytest.mark.parametrize("unattended", [True, False])
+def test_only_an_unattended_launch_loses_its_connections(tmp_path, monkeypatch, unattended):
+    launched = {}
+
+    def execute(command, _folder, _input, _schema, _host, _decode, env, **_options):
+        settings = json.loads(command[command.index("--settings") + 1])
+        launched.update(rules=settings["permissions"], env=env)
+        return AgentRunResult(0, result={"summary": "done"})
+
+    monkeypatch.setattr(native, "resolve_antigravity_bin", lambda: "/bin/agy")
+    monkeypatch.setattr(native, "execute_json_agent", execute)
+    assert run_agent("antigravity", tmp_path, "role", "go", SCHEMA, unattended=unattended).ok
+    assert ("mcp(*)" in launched["rules"].get("deny", [])) is unattended
+    assert (launched["env"].get("GH_CONFIG_DIR") == "/dev/null") is unattended
 
 
 def test_session_policy_preserves_saved_ask_and_deny_without_writes(tmp_path):

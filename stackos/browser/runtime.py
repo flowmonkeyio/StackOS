@@ -149,6 +149,22 @@ def _alive(pid: object) -> bool:
     return True
 
 
+def _legacy_start_stamp(pid: int) -> str:
+    if sys.platform == "darwin":
+        from stackos.host_mcp.agent_execution import process_started
+
+        return process_started(pid) or ""
+    result = subprocess.run(
+        ["/bin/ps", "-p", str(pid), "-o", "lstart="],
+        env={"LC_ALL": "C", "TZ": "UTC"},
+        capture_output=True,
+        text=True,
+        timeout=2,
+        check=True,
+    )
+    return result.stdout.strip()
+
+
 def _legacy_pid_reused(pid: int, started_at: object) -> bool:
     """Only a process born after the old server's timestamp proves PID reuse."""
     if not isinstance(started_at, str):
@@ -157,15 +173,9 @@ def _legacy_pid_reused(pid: int, started_at: object) -> bool:
         recorded = datetime.fromisoformat(started_at)
         if recorded.tzinfo is None:
             return False
-        result = subprocess.run(
-            ["/bin/ps", "-p", str(pid), "-o", "lstart="],
-            env={"LC_ALL": "C", "TZ": "UTC"},
-            capture_output=True,
-            text=True,
-            timeout=2,
-            check=True,
+        start = datetime.strptime(_legacy_start_stamp(pid), "%a %b %d %H:%M:%S %Y").replace(
+            tzinfo=UTC
         )
-        start = datetime.strptime(result.stdout.strip(), "%a %b %d %H:%M:%S %Y").replace(tzinfo=UTC)
         # Preserve the legacy clock tolerance. App moves make server paths unreliable.
         return start - recorded > timedelta(seconds=5)
     except (OSError, ValueError, subprocess.SubprocessError):

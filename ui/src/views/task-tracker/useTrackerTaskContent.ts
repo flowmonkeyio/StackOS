@@ -2,6 +2,7 @@ import { computed, onBeforeUnmount, ref, type Ref } from 'vue'
 import { ApiError } from '@/lib/client'
 import { callOperation } from '@/lib/operations'
 import type { TrackerTask } from '@/lib/task-tracker/types'
+import { randomUUID } from '@/lib/uuid'
 
 interface ContentIntent {
   project_id: number
@@ -107,7 +108,7 @@ export function useTrackerTaskContent(options: {
       project_id: task.project_id,
       task_key: task.key,
       expected_updated_at: expectedUpdatedAt.value,
-      idempotency_key: crypto.randomUUID(),
+      idempotency_key: randomUUID(),
       ...(descriptionChanged.value ? { description: description.value } : {}),
       ...(additionalInput.value.trim() ? { additional_input: additionalInput.value } : {}),
     }

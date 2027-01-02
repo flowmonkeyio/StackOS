@@ -1185,6 +1185,13 @@ def _validate_upgrade_checkpoint(session, task, state, checkpoint, *, consumed=F
     evidence_key = "continuation_evidence_digest" if consumed else "evidence_digest"
     if _upgrade_evidence_digest(evidence) != checkpoint.get(evidence_key):
         raise ValidationError("Checkpoint candidate, session or attempt evidence changed")
+    if (deadline := checkpoint.get("quota_reset_at")) is not None and (
+        checkpoint.get("phase") != "delivery"
+        or deadline != evidence.get("delivery", {}).get("quota_reset_at")
+        or (consumed and datetime.now(UTC).timestamp() < deadline)
+        or _committed_head(state["project_dir"]) != evidence["candidate"]["base_commit_sha"]
+    ):
+        raise ValidationError("Quota continuation deadline or clean baseline changed")
     phase = checkpoint.get("phase")
     ticket = (
         TrackerRepository(session)
@@ -1909,15 +1916,7 @@ def _select_work(repo, plans, project_id, task_key, state):
     ) == recovery.get("replacement_id"):
         if target.status != TrackerItemStatus.IN_PROGRESS or target.blocked_by:
             raise _replacement_error("prerequisites", "Replacement review prerequisites changed")
-        if target.run_plan_step_id is not None:
-            plan = plans.get(target.run_plan_id, project_id=project_id)
-            if (
-                next(s for s in plan.steps if s.id == target.run_plan_step_id).status
-                != RunPlanStepStatus.RUNNING
-            ):
-                raise _replacement_error(
-                    "prerequisites", "Replacement review attachment step is not running"
-                )
+        _require_review_attachment(plans, project_id, state, target)
         return target, None, False
     for ticket in repo.delivery_ready(project_id=project_id, task_key=task_key):
         step = _workflow_step(plans, state, ticket)
@@ -2314,6 +2313,68 @@ def _review_replacement_replay(previous, request):
     return False
 
 
+def _replacement_reviewer(previous, evidence):
+    """Identify the retired reviewer without fabricating a native session."""
+    delivery = evidence.get("delivery", {})
+    review = evidence.get("review", {})
+    retired = evidence.get("sessions", {}).get("review") or {}
+    expected_role = (previous.get("agent_assignments") or {}).get(
+        previous.get("ticket_key"), "delivery_agent"
+    )
+    if (
+        delivery.get("validated_outcome") != "success"
+        or delivery.get("selected_role") != expected_role
+        or expected_role == "review_agent"
+        or review.get("selected_role") != "review_agent"
+        or review.get("validated_outcome") in {"success", "repair"}
+        or not evidence.get("sessions", {}).get("delivery")
+        or evidence.get("review_replacement_pending")
+        or (review.get("thread_id") is not None and review["thread_id"] != retired.get("thread_id"))
+        or any(
+            review.get("launch", {}).get(key) != value
+            for key, value in retired.items()
+            if key not in {"thread_id", "agent_snapshot"}
+        )
+    ):
+        return None
+    if retired.get("thread_id"):
+        return retired.get("agent_snapshot")
+    launch = review.get("launch", {})
+    stop = previous.get("stop_context") or {}
+    if (
+        previous.get("run_plan_id")
+        and stop.get("phase") == "review"
+        and stop.get("code") == "native_failure"
+        and launch.get("inspection_head") == evidence.get("candidate", {}).get("commit_sha")
+        and _retired_inspection(review, previous)
+    ):
+        reviewer = _ticket_agents(previous, evidence).get("review_agent")
+        if reviewer and (launch.get("agent"), launch.get("host_key")) == (
+            reviewer["name"],
+            reviewer["host_key"],
+        ):
+            return reviewer
+    return None
+
+
+def _require_review_attachment(plans, project_id, state, ticket):
+    if not state.get("run_plan_id"):
+        return
+    plan = plans.get(state["run_plan_id"], project_id=project_id)
+    if not any(
+        step.status == RunPlanStepStatus.RUNNING
+        and (
+            step.id == ticket.run_plan_step_id
+            if ticket.run_plan_step_id is not None
+            else step.step_id == state["step_id"]
+        )
+        for step in plan.steps
+    ):
+        raise _replacement_error(
+            "prerequisites", "Replacement review attachment step is not running"
+        )
+
+
 def _prepare_review_replacement(session, repo, project_id, task, previous, request):
     """Validate and stage one transition inside the existing admission transaction."""
     from stackos.artifacts import redact_secret_text
@@ -2328,9 +2389,10 @@ def _prepare_review_replacement(session, repo, project_id, task, previous, reque
         )
     ticket = repo.brief(project_id=project_id, ticket_key=request["ticket_key"]).ticket
     evidence = deepcopy((ticket.completion_evidence_json or {}).get("automatic_delivery", {}))
-    review, delivery = evidence.get("review", {}), evidence.get("delivery", {})
-    retired = evidence.get("sessions", {}).get("review", {})
+    delivery = evidence.get("delivery", {})
+    retired = evidence.get("sessions", {}).get("review") or {}
     candidate = evidence.get("candidate", {})
+    old_agent = _replacement_reviewer(previous, evidence)
     if (
         not previous.get("handoff_id")
         or previous.get("job_ref")
@@ -2342,16 +2404,7 @@ def _prepare_review_replacement(session, repo, project_id, task, previous, reque
         or previous.get("ticket_key") != ticket.key
         or _workflow_step(RunPlanRepository(session), previous, ticket) is not None
         or ticket.blocked_by
-        or delivery.get("validated_outcome") != "success"
-        or delivery.get("selected_role")
-        != (previous.get("agent_assignments") or {}).get(ticket.key, "delivery_agent")
-        or delivery.get("selected_role") == "review_agent"
-        or review.get("selected_role") != "review_agent"
-        or review.get("validated_outcome") in {"success", "repair"}
-        or not retired.get("thread_id")
-        or not retired.get("agent_snapshot")
-        or not evidence.get("sessions", {}).get("delivery")
-        or evidence.get("review_replacement_pending")
+        or not old_agent
     ):
         raise _replacement_error(
             "ineligible",
@@ -2360,14 +2413,8 @@ def _prepare_review_replacement(session, repo, project_id, task, previous, reque
         )
     if (
         evidence.get("attempt") != request["expected_attempt"]
-        or retired["thread_id"] != request["expected_review_thread_id"]
+        or retired.get("thread_id") != request["expected_review_thread_id"]
         or candidate.get("commit_sha") != request["expected_candidate_commit_sha"]
-        or (review.get("thread_id") is not None and review["thread_id"] != retired["thread_id"])
-        or any(
-            review.get("launch", {}).get(key) != value
-            for key, value in retired.items()
-            if key not in {"thread_id", "agent_snapshot"}
-        )
     ):
         raise _replacement_error(
             "stale_target", "Stopped review attempt, native identity or candidate changed"
@@ -2400,7 +2447,9 @@ def _prepare_review_replacement(session, repo, project_id, task, previous, reque
     digest = sha256(json.dumps(reviewer, sort_keys=True).encode()).hexdigest()
     if digest != request["expected_reviewer_snapshot_digest"]:
         raise _replacement_error("stale_snapshot", "Current resolved reviewer snapshot changed")
-    old_agent = retired["agent_snapshot"]
+    if not retired.get("thread_id") and reviewer != old_agent:
+        raise _replacement_error("stale_snapshot", "Pre-session reviewer settings changed")
+    _require_review_attachment(RunPlanRepository(session), project_id, previous, ticket)
     if any(reviewer.get(key) != old_agent.get(key) for key in ("host_key", "provider", "profile")):
         raise _replacement_error(
             "execution_identity", "Replacement must preserve reviewer host, provider and profile"
@@ -2435,7 +2484,7 @@ def _prepare_review_replacement(session, repo, project_id, task, previous, reque
     _archive_attempt(evidence)
     evidence["delivery"] = delivery
     evidence["delivery_reused_from_attempt"] = delivery_attempt
-    evidence["sessions"].pop("review")
+    evidence["sessions"].pop("review", None)
     evidence["repair_count"] = evidence.get(
         "repair_count", int(bool(evidence.get("repair_pass_used")))
     )
@@ -2556,7 +2605,9 @@ def _queue_delivery(session: Session, repo: TrackerRepository, project_id, task_
             task,
             changes.get("run_plan_id"),
             changes.get("step_id"),
-            starting=True,
+            # The original handoff step can have finished before a child ran.
+            # Replacement checks the child's live attachment in this transaction.
+            starting=replacement is None,
         )
         if replacement is None and reconciliation is None:
             _validate_start_placement(task, workflow=changes.get("run_plan_id") is not None)
@@ -3091,6 +3142,23 @@ def _evidence_only_candidate(
         _git(project_dir, "merge-base", "--is-ancestor", base, prior_sha)
         return candidate
     raise ValidationError("Evidence-only intent does not match the prior candidate and base")
+
+
+def _retired_inspection(receipt: dict[str, Any], state: dict[str, Any]) -> bool:
+    """A failed read-only launch before session creation has no thread to resume."""
+    execution = receipt.get("execution") or {}
+    launch = receipt.get("launch") or {}
+    return bool(
+        launch.get("inspection_head")
+        and not launch.get("resume_thread_id")
+        and not receipt.get("thread_id")
+        and not receipt.get("result")
+        and not execution.get("thread_id")
+        and not execution.get("cancelled")
+        and execution.get("finished") is True
+        and _native_retired(state, "review", execution)
+        and launch["inspection_head"] == _committed_head(state["project_dir"])
+    )
 
 
 def _archive_attempt(evidence: dict[str, Any]) -> None:
@@ -4311,7 +4379,7 @@ def delivery_capacity(
         }
 
 
-def _reserve_delivery(session_factory, scheduler):
+def _reserve_delivery(session_factory, scheduler, deferred):
     """Reserve one slot under the existing launch lock, before job registration."""
     from stackos.repositories.projects import ProjectRepository
 
@@ -4349,6 +4417,10 @@ def _reserve_delivery(session_factory, scheduler):
                 continue  # Explicit finish must revalidate and clear this retained hold.
             if state.get("slot_reserved"):
                 continue
+            deadline = (state.get("continuation_intent") or {}).get("quota_reset_at")
+            if deadline is not None and datetime.now(UTC).timestamp() < deadline:
+                deferred[state["job_ref"]] = (task.project_id, task.key, state)
+                continue
             try:
                 ProjectRepository(session).require_available(task.project_id, reserve=True)
             except (NotFoundError, ConflictError):
@@ -4383,7 +4455,8 @@ def drain_delivery(*, session_factory, scheduler: BaseScheduler) -> None:
         scheduler, "task_delivery_started", False
     ):
         return
-    while reserved := _reserve_delivery(session_factory, scheduler):
+    deferred: dict[str, tuple[int, str, dict[str, Any]]] = {}
+    while reserved := _reserve_delivery(session_factory, scheduler, deferred):
         project_id, task_key, state = reserved
         # Keep registration outside managed_launch_lock. Abort must be able to
         # fence a callback even while scheduler registration is blocked.
@@ -4455,6 +4528,38 @@ def drain_delivery(*, session_factory, scheduler: BaseScheduler) -> None:
                 task_key=task_key,
                 handoff_id=state["handoff_id"],
             )
+    # A date callback only wakes the normal queue. It never owns a ticket or
+    # a slot. Startup recreates it from the retained continuation deadline.
+    for job_ref, (project_id, task_key, state) in deferred.items():
+        deadline = state["continuation_intent"]["quota_reset_at"]
+        try:
+            scheduler.add_job(
+                _request_delivery_drain,
+                trigger="date",
+                run_date=datetime.fromtimestamp(deadline, UTC),
+                id=f"{job_ref}:quota",
+                jobstore="memory",
+                replace_existing=True,
+                misfire_grace_time=None,
+                kwargs={"session_factory": session_factory, "scheduler": scheduler},
+            )
+        except Exception:
+            with managed_launch_lock, session_factory() as session:
+                repo = TrackerRepository(session)
+                task = _task(repo, project_id, task_key)
+                current = (task.metadata_json or {}).get("delivery", {})
+                if (
+                    current.get("handoff_id") == state["handoff_id"]
+                    and current.get("status") == "queued"
+                    and not current.get("slot_reserved")
+                ):
+                    _update_delivery(
+                        repo,
+                        project_id,
+                        task_key,
+                        status="stopped",
+                        reason="Could not schedule quota continuation.",
+                    )
 
 
 def _release_delivery_slot(*, session_factory, project_id, task_key, handoff_id, confirmed=False):
@@ -4661,8 +4766,10 @@ def start_delivery(
             raise _replacement_error(
                 "settings_override", "Review replacement cannot override execution settings"
             )
-        replace_review = ReviewReplacement.model_validate(replace_review).model_dump(
-            exclude_none=True
+        validated = ReviewReplacement.model_validate(replace_review)
+        # Preserve explicit null thread pins and the original optional-source replay digest.
+        replace_review = validated.model_dump(
+            exclude={"reviewer_source"} if validated.reviewer_source is None else set()
         )
         if (previous.get("run_plan_id"), previous.get("step_id")) != (run_plan_id, step_id):
             raise _replacement_error("scope", "Replacement must retain its admitted workflow scope")
@@ -4866,6 +4973,9 @@ def start_delivery(
                 assignments.get(ticket.key, "delivery_agent") for ticket in ordinary
             )
         if plan:
+            # A later review may be the only pending step. Revalidate every frozen
+            # route (including completed roles) without scheduling completed work.
+            selected_roles.update(previous.get("mcp_route_identities") or {})
             available_roles = set(defaults.get("agents") or {}) | set(agents or {})
             for step in plan.steps:
                 if step.status in {RunPlanStepStatus.SUCCESS, RunPlanStepStatus.SKIPPED}:
@@ -5215,6 +5325,61 @@ def _record_execution_transition(
             record_execution_change(session, call, active)
 
 
+def _queue_quota_continuation(repo, task, ticket_key, evidence):
+    """Permit one exact-session continuation after a host-reported quota reset."""
+    receipt = evidence["delivery"]
+    deadline = receipt.get("quota_reset_at")
+    now = datetime.now(UTC).timestamp()
+    if type(deadline) is not int or not now < deadline <= now + 6 * 3600:
+        return False
+    state = deepcopy(task.metadata_json["delivery"])
+    intent = state.get("continuation_intent") or {}
+    execution = receipt.get("execution") or {}
+    thread = receipt.get("thread_id")
+    base = evidence.get("candidate", {}).get("base_commit_sha")
+    if (
+        not thread
+        or thread != evidence.get("sessions", {}).get("delivery", {}).get("thread_id")
+        or not execution.get("invocation_id")
+        or not execution.get("finished")
+        or execution.get("cancelled")
+        or not _native_retired(state, "delivery", execution)
+        or receipt.get("result") is not None
+        or receipt.get("exit_code") != 1
+        or not base
+        or evidence.get("owned_work")
+        or evidence.get("repair_count", 0) >= MAX_REPAIR_PASSES
+        or any(
+            (item.get("receipt") or {}).get("quota_reset_at")
+            for item in evidence.get("runtime_interruptions", [])
+        )
+        or intent.get("kind") != "runtime"
+        or intent.get("settings_digest") != _upgrade_settings_digest(state)
+        or intent.get("handoff_id") != state["handoff_id"]
+        or intent.get("phase") != "delivery"
+        or intent.get("ticket_key") != ticket_key
+        or intent.get("attempt") != evidence["attempt"]
+        or _committed_head(state["project_dir"]) != base
+    ):
+        return False
+    # Preserve the incoming authority and settings digests. The next launch
+    # checks the complete checkpoint again under the normal admission fence.
+    _save_evidence(repo, task.project_id, ticket_key, evidence, _commit=False)
+    intent["quota_reset_at"] = deadline
+    _queue_continuation(
+        repo,
+        task,
+        state,
+        intent,
+        "delivery",
+        evidence,
+        state["admission_id"],
+        "quota_reset",
+        reason=f"Waiting for quota reset at {datetime.fromtimestamp(deadline, UTC).isoformat()}",
+    )
+    return True
+
+
 def run_delivery(
     *,
     session_factory: Callable[[], Session],
@@ -5306,6 +5471,22 @@ def run_delivery(
                             repo, project_id, task_key, status="stopped", reason=str(error)
                         )
                         return
+                plans = RunPlanRepository(session)
+                adapter_context: dict[str, Any] = {}
+                if state.get("run_plan_id"):
+                    plan = plans.get(state["run_plan_id"], project_id=project_id)
+                    context = plan.inputs_json.get("repo_context")
+                    if isinstance(context, dict) and context.get("adapter_publishes") is True:
+                        metadata = plan.metadata_json or {}
+                        adapter_context = {
+                            "publication": (
+                                "Commit changes locally. Only the controller may push, create a "
+                                "draft pull request or update the external tracker. Never merge."
+                            ),
+                            "run_id": plan.run_id,
+                            "base_sha": metadata.get("delivery_base", context.get("base_sha")),
+                            "owner_replies": metadata.get("owner_replies", {}),
+                        }
                 snapshot = repo.get(project_id=project_id, task_key=task_key, include_graph=False)
                 tickets_by_key = {t.key: t for t in snapshot.tickets}
                 if snapshot.tickets and all(
@@ -5313,7 +5494,17 @@ def run_delivery(
                     for t in snapshot.tickets
                 ):
                     _update_delivery(
-                        repo, project_id, task_key, status="complete", ticket_key=None, reason=None
+                        repo,
+                        project_id,
+                        task_key,
+                        status="complete",
+                        ticket_key=None,
+                        reason=None,
+                        **(
+                            {"completed_head": _committed_head(state["project_dir"])}
+                            if adapter_context
+                            else {}
+                        ),
                     )
                     return
                 if task.status == TrackerItemStatus.COMPLETE:
@@ -5321,7 +5512,6 @@ def run_delivery(
                 _workflow_scope(
                     repo, project_id, task, state.get("run_plan_id"), state.get("step_id")
                 )
-                plans = RunPlanRepository(session)
                 if state.get("run_plan_id"):
                     plans.validate_delivery_controller(
                         run_plan_id=state["run_plan_id"],
@@ -5567,7 +5757,16 @@ def run_delivery(
                             "Ticket role session selection changed; cannot resume"
                         )
                     resume_thread_id = native_session["thread_id"]
-                elif any(phase in attempt for attempt in evidence["attempts"]) and not replacement:
+                elif (
+                    any(phase in attempt for attempt in evidence["attempts"])
+                    and not replacement
+                    and not (
+                        adapter_context
+                        and workflow_step is not None
+                        and phase == "review"
+                        and _retired_inspection(evidence["attempts"][-1].get(phase, {}), state)
+                    )
+                ):
                     raise ValidationError(f"Cannot resume {phase}: missing native session ID")
                 resuming_interruption = bool(upgrade_phase and resume_thread_id)
                 if phase == "review" and evidence.get("candidate", {}).get("kind") == "archives":
@@ -5679,8 +5878,14 @@ def run_delivery(
                         # review consumes the next pass only after candidate admission.
                         evidence["repair_count"] += 1
                         occurrence["repair_count"] = evidence["repair_count"]
+                    inspection_head = None
+                    if adapter_context and selected_role == "review_agent":
+                        failure_code = "candidate_validation"
+                        inspection_head = _committed_head(state["project_dir"])
+                        failure_code = "unknown"
                     launch = {
                         **identity,
+                        **({"inspection_head": inspection_head} if inspection_head else {}),
                         "sandbox": sandbox,
                         "started_at": datetime.now(UTC).isoformat(),
                         **({"resume_thread_id": resume_thread_id} if resume_thread_id else {}),
@@ -5878,6 +6083,7 @@ def run_delivery(
                                     if reporting_correction is not None
                                     else {}
                                 ),
+                                **adapter_context,
                                 "lifecycle": LAUNCH_AUTHORITY_BOUNDARY,
                                 "brief": brief,
                                 "delivery_result": evidence.get("delivery"),
@@ -5900,6 +6106,7 @@ def run_delivery(
                         agent=agent["name"],
                         attempt=evidence["attempt"],
                         phase=phase,
+                        restrict_publication=bool(adapter_context),
                     ),
                     on_execution_change=execution_changed,
                     on_process_started=partial(
@@ -5937,6 +6144,11 @@ def run_delivery(
                     ),
                     **({"resume_thread_id": resume_thread_id} if resume_thread_id else {}),
                 )
+                if inspection_head:
+                    failure_code = "candidate_validation"
+                    if _committed_head(state["project_dir"]) != inspection_head:
+                        raise ValidationError("The reviewer changed the committed candidate")
+                    failure_code = "unknown"
                 # The shared schema owner also protects controlled/injected harnesses.
                 result = validate_agent_result(result, schema, host_key)
                 observed = evidence[phase]
@@ -6691,6 +6903,14 @@ def run_delivery(
                         )
                         if setup_context is not None:
                             session.commit()
+                    elif (
+                        scheduler is not None
+                        and phase == "delivery"
+                        and not result.ok
+                        and not validation_error
+                        and _queue_quota_continuation(repo, task, ticket_key, evidence)
+                    ):
+                        return
                     else:
                         _save_evidence(
                             repo, project_id, ticket_key, evidence, accepted=accepted, **patch

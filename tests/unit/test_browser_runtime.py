@@ -181,7 +181,7 @@ async def test_legacy_reused_pid_is_not_an_owner_unless_identity_is_uncertain(
     assert "reopen" in (await current.inspect_session(**args)).repair
     assert (await current.stop_session(**args)).status == "stale"
     assert old.read_bytes() == original
-    monkeypatch.setattr(runtime.subprocess, "run", Mock(side_effect=PermissionError))
+    monkeypatch.setattr(runtime, "_legacy_start_stamp", Mock(side_effect=PermissionError))
     assert current.project_busy(project_id=4, data_dir=tmp_path)
     with pytest.raises(ConflictError, match="Close the old browser normally"):
         await current.start_session(**args)

@@ -13,6 +13,7 @@ import tomlkit
 
 from stackos.host_mcp import bridge, service
 from stackos.host_mcp.adapters import antigravity, antigravity_execution, claude_code, grok
+from stackos.host_mcp.agent_execution import ManagedProcessControl
 from stackos.host_mcp.result import AgentRunResult
 
 SCHEMA = {"type": "object", "properties": {"summary": {"type": "string"}}}
@@ -419,6 +420,61 @@ def test_claude_worktree_retains_common_repository_mcp_disable(tmp_path, monkeyp
     path.write_text(json.dumps(content))
     with pytest.raises(ValueError, match="disabled in native project settings"):
         service.task_mcp_route("claude-code", tree, ref)
+
+
+@pytest.mark.parametrize("explicit", [False, True])
+@pytest.mark.parametrize("resume", [None, "owned"])
+def test_scoped_claude_keeps_only_the_verified_step_bridge(tmp_path, monkeypatch, explicit, resume):
+    tree, path, content, _, ref = route_fixture(tmp_path, monkeypatch, "claude-code")
+    content["mcpServers"]["other"] = {"command": "other"}
+    path.write_text(json.dumps(content))
+    (tree / ".mcp.json").write_text(json.dumps({"mcpServers": {"local": {"command": "local"}}}))
+    if explicit:
+        fragment = Path(ref["path"])
+        fragment.write_text(
+            fragment.read_text()
+            + '\nenv = {ROUTE_LABEL = "selected"}\n[mcp_servers.other]\nargs = ["routed"]'
+        )
+        ref["sha256"] = hashlib.sha256(fragment.read_bytes()).hexdigest()
+    else:
+        ref = None
+    expected = content["mcpServers"]["stackos"].copy()
+    if explicit:
+        expected["env"] = {"ROUTE_LABEL": "selected"}
+    monkeypatch.setattr(claude_code.claude_mcp, "resolve_claude_bin", lambda: "/native/claude")
+    monkeypatch.setattr(claude_code, "_native_version", lambda *_: "2.1.330")
+    calls = []
+
+    def execute(command, *args, **kwargs):
+        calls.append(command)
+        assert "--strict-mcp-config" in command
+        servers = json.loads(command[command.index("--mcp-config") + 1])
+        assert servers == {"mcpServers": {"stackos": expected}}
+        assert command[command.index("--disallowedTools") + 1] == "mcp__stackos__browser_*"
+        assert ("--resume" in command) == bool(resume)
+        return AgentRunResult(0, thread_id=resume or "fresh", result={"summary": "read"})
+
+    monkeypatch.setattr(claude_code, "execute_json_agent", execute)
+    control = ManagedProcessControl()
+    control.publication_root = tree
+
+    def launch():
+        return claude_code.run_agent(
+            tree,
+            "role",
+            "read",
+            SCHEMA,
+            mcp_config_ref=ref,
+            process_control=control,
+            resume_thread_id=resume,
+        )
+
+    result = launch()
+    assert result.ok, result.error
+    content["mcpServers"]["stackos"]["cwd"] = str(tmp_path)
+    path.write_text(json.dumps(content))
+    assert "different project root" in launch().error
+    assert len(calls) == 1
 
 
 def test_claude_adapter_rechecks_frozen_route_at_payload_read(tmp_path, monkeypatch):

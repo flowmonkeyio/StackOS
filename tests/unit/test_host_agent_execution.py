@@ -1683,3 +1683,331 @@ def test_plain_stdout_auth_failure_is_preserved_at_zero_exit(project, monkeypatc
     result = run_agent(host, project, "Instructions", "packet", SCHEMA)
     assert not result.ok
     assert "No credentials for selected model" in result.error
+
+
+@pytest.mark.parametrize("unsupported", ["platform", "no_auto_review", "help_failed"])
+def test_unattended_codex_skips_incompatible_mcp_capable_cli(monkeypatch, unsupported):
+    calls = []
+
+    def probe(binary, args):
+        calls.append((binary, args))
+        text = ""
+        if args == ["sandbox", "--help"]:
+            text = "Usage: codex sandbox [OPTIONS] [COMMAND]... [COMMAND]"
+            if binary == "bundle" and unsupported == "platform":
+                text = "Usage: codex sandbox [OPTIONS] <COMMAND>\nCommands:\n  macos"
+        elif args == ["exec", "--help"]:
+            text = "  -s, --sandbox <MODE>\n"
+            if binary == "standalone" or unsupported != "no_auto_review":
+                text += "      --approve-for-me\n"
+        else:
+            assert args == ["mcp", "list"]
+        failed = binary == "bundle" and unsupported == "help_failed" and "--help" in args
+        return subprocess.CompletedProcess(args, int(failed), text, "")
+
+    monkeypatch.setattr(codex, "_iter_codex_bins", lambda: iter(["bundle", "standalone"]))
+    monkeypatch.setattr(codex, "_run_codex", probe)
+    assert codex._select_codex_bin() == "bundle"
+    assert calls == [("bundle", ["mcp", "list"])]
+    assert codex._select_codex_bin(unattended="workspace-write") == "standalone"
+    expected = "bundle" if unsupported == "no_auto_review" else "standalone"
+    assert codex._select_codex_bin(unattended="read-only") == expected
+
+
+@pytest.mark.parametrize(
+    ("sandbox", "usage"),
+    [
+        ("workspace-write", "--approve-for-me,--other"),
+        ("read-only", "-s,--sandbox=<MODE>"),
+    ],
+)
+def test_unattended_codex_checks_option_boundaries_and_live_mcp(monkeypatch, sandbox, usage):
+    checks = []
+
+    def probe(binary, args):
+        if args == ["mcp", "list"]:
+            checks.append(binary)
+            return subprocess.CompletedProcess(args, int(binary == "broken"), "", "")
+        if args == ["sandbox", "--help"]:
+            text = "Usage: codex sandbox [OPTIONS] [COMMAND]..."
+        else:
+            assert args == ["exec", "--help"]
+            text = "--sandbox-extra --no--approve-for-me" if binary == "old" else usage
+        return subprocess.CompletedProcess(args, 0, text, "")
+
+    monkeypatch.setattr(codex, "_iter_codex_bins", lambda: iter(["old", "broken", "working"]))
+    monkeypatch.setattr(codex, "_run_codex", probe)
+    assert codex.unattended_cli(sandbox) == "broken"
+    assert checks == []
+    assert codex.unattended_cli(sandbox, live=True) == "working"
+    assert checks == ["old", "broken", "working"]
+
+
+def test_unattended_codex_never_ignores_an_incompatible_pin(tmp_path, monkeypatch):
+    pinned = tmp_path / "codex"
+    pinned.touch(mode=0o700)
+    monkeypatch.setenv(codex.CODEX_BIN_ENV, str(pinned))
+
+    def probe(binary, args):
+        assert binary == str(pinned)
+        assert args in (["mcp", "list"], ["sandbox", "--help"])
+        return subprocess.CompletedProcess(args, 0, "Usage: codex sandbox [OPTIONS] <COMMAND>", "")
+
+    monkeypatch.setattr(codex, "_run_codex", probe)
+    result = run_agent("codex", tmp_path, "role", "prompt", SCHEMA, unattended=True)
+    assert result.exit_code is None and "STACKOS_CODEX_BIN" in result.error
+
+
+@pytest.mark.parametrize("trouble", ["", "from_plugin", "GIT_CONFIG_PARAMETERS", "no sandbox"])
+def test_unattended_codex_starts_only_with_its_limits_in_place(tmp_path, monkeypatch, trouble):
+    """Native 0.180.0 merges an empty mcp_servers table, so each server is named instead."""
+    launched, stubborn = [], trouble == "from_plugin"
+
+    def listing(_binary, arguments, *, cwd, env=None):
+        assert cwd == tmp_path
+        if arguments[0] == "sandbox":
+            shown = [f"{name}={value}" for name, value in env.items() if name != trouble]
+            failed = trouble == "no sandbox"
+            return subprocess.CompletedProcess([], failed, "\n".join(shown), trouble)
+        off = {part for part in arguments if part.endswith(".enabled=false")}
+        servers = {"stackos": "mcp_servers.stackos.enabled=false", "saved_off": None}
+        rows = [{"name": n, "enabled": bool(o) and o not in off} for n, o in servers.items()]
+        if "plugins" not in arguments or stubborn:
+            rows.append({"name": "from_plugin", "enabled": True})
+        return subprocess.CompletedProcess([], 0, json.dumps(rows), "")
+
+    def execute(command, **kwargs):
+        if command[0] == "git":
+            return subprocess.CompletedProcess(command, 0, b"", b"")
+        launched.append((command, kwargs["env"]))
+        Path(command[command.index("-o") + 1]).write_text('{"summary":"checked"}')
+        return subprocess.CompletedProcess(
+            command, 0, '{"type":"thread.started","thread_id":"t"}', ""
+        )
+
+    monkeypatch.setattr(codex, "_select_codex_bin", lambda *, unattended: "/native/codex")
+    monkeypatch.setattr(codex, "_run_codex", listing)
+    monkeypatch.setattr(codex.subprocess, "run", execute)
+    result = run_agent("codex", tmp_path, "role", "prompt", SCHEMA, unattended=True)
+    if trouble:
+        assert launched == [] and trouble in result.error
+        return
+    assert result.ok, result.error
+    ((command, env),) = launched
+    assert "mcp_servers.stackos.enabled=false" in command
+    assert (
+        command[command.index("plugins") - 1] == command[command.index("apps") - 1] == "--disable"
+    )
+    assert env["GH_CONFIG_DIR"] == "/dev/null"
+
+
+def test_unattended_claude_has_no_mcp_server_and_no_git_host_sign_in(tmp_path, monkeypatch):
+    launched = []
+    monkeypatch.setattr(claude_code.claude_mcp, "resolve_claude_bin", lambda: "/native/claude")
+    monkeypatch.setattr(claude_code, "_native_version", lambda *_: "2.1.353")
+    monkeypatch.setattr(
+        claude_code,
+        "execute_json_agent",
+        lambda *args, **_: launched.append((args[0], args[6])) or AgentRunResult(1),
+    )
+    for sandbox in ("workspace-write", "read-only"):
+        run_agent(
+            "claude-code", tmp_path, "role", "prompt", SCHEMA, sandbox=sandbox, unattended=True
+        )
+    run_agent("claude-code", tmp_path, "role", "prompt", SCHEMA)
+    for command, env in launched[:2]:
+        assert json.loads(command[command.index("--mcp-config") + 1]) == {"mcpServers": {}}
+        assert "--strict-mcp-config" in command
+        assert command[command.index("--disallowedTools") + 1] == "mcp__*"
+        assert env["GH_CONFIG_DIR"] == "/dev/null"
+    assert "--strict-mcp-config" not in launched[2][0], "tracked delivery keeps its connection"
+
+
+def test_a_host_that_cannot_drop_its_mcp_servers_never_runs_unattended(tmp_path, monkeypatch):
+    monkeypatch.setattr(grok, "resolve_grok_bin", lambda _: pytest.fail("must not be looked up"))
+    result = run_agent("grok", tmp_path, "role", "prompt", SCHEMA, unattended=True)
+    assert "without its MCP servers" in result.error
+    assert "without its MCP servers" in service.unattended_execution_error("grok")
+    assert "managed execution" in service.unattended_execution_error("nowhere").lower()
+    assert service.unattended_execution_error("codex") is None
+    routed = run_agent(
+        "codex", tmp_path, "role", "prompt", SCHEMA, unattended=True, mcp_config_ref={"path": "x"}
+    )
+    assert routed.error == "An unattended run cannot have an MCP route."
+
+
+@pytest.mark.parametrize("trouble", ["", "dotted.server"])
+def test_unattended_codex_overrides_native_settings_and_rejects_dotted_mcp_names(
+    tmp_path, monkeypatch, trouble
+):
+    seen, launched = [], []
+
+    def listing(_binary, arguments, *, cwd, env=None):
+        assert cwd == tmp_path.resolve()
+        seen.append(arguments)
+        if arguments[0] == "sandbox":
+            assert 'model_reasoning_summary="concise"' in arguments
+            assert "features.plugins=false" in arguments
+            shown = [f"{name}={value}" for name, value in env.items()]
+            return subprocess.CompletedProcess([], 0, "\n".join(shown), "")
+        assert arguments.index('model_reasoning_summary="concise"') < arguments.index(
+            "features.plugins=false"
+        )
+        plugins_on = "features.plugins=true" in arguments and arguments.index(
+            "features.plugins=true"
+        ) > arguments.index("features.plugins=false")
+        rows = [{"name": "plugin_srv", "enabled": True}] if plugins_on else []
+        if trouble and not any(a.endswith(".enabled=false") for a in arguments):
+            rows.append({"name": trouble, "enabled": True})
+        return subprocess.CompletedProcess([], 0, json.dumps(rows), "")
+
+    def execute(command, **kwargs):
+        if command[0] == "git":
+            return subprocess.CompletedProcess(command, 0, b"", b"")
+        launched.append(command)
+        Path(command[command.index("-o") + 1]).write_text('{"summary":"checked"}')
+        return subprocess.CompletedProcess(
+            command, 0, '{"type":"thread.started","thread_id":"t"}', ""
+        )
+
+    monkeypatch.setattr(codex, "_select_codex_bin", lambda *, unattended: "/native/codex")
+    monkeypatch.setattr(codex, "_run_codex", listing)
+    monkeypatch.setattr(codex.subprocess, "run", execute)
+    if not trouble:
+        effective = codex.isolated_mcp_overrides(
+            tmp_path,
+            "/native/codex",
+            ["-c", 'model_reasoning_summary="concise"', "-c", "features.plugins=true"],
+        )
+        assert effective.index("features.plugins=true") < effective.index("features.plugins=false")
+    result = run_agent(
+        "codex",
+        tmp_path,
+        "role",
+        "prompt",
+        SCHEMA,
+        unattended=True,
+        native_settings={"model_reasoning_summary": "concise", "features": {"shell_tool": False}},
+    )
+    if trouble:
+        assert launched == [] and "cannot be switched off" in result.error
+        return
+    assert result.ok, result.error
+    (command,) = launched
+    assert command.index('model_reasoning_summary="concise"') < command.index(
+        "features.plugins=false"
+    )
+    assert any(args[0] == "sandbox" and "features.plugins=false" in args for args in seen)
+
+
+@pytest.mark.parametrize("resume", [None, "owned"])
+@pytest.mark.parametrize(
+    "failure",
+    [
+        "",
+        "masked",
+        "credentials",
+        "disabled",
+        "root",
+        "daemon",
+        "stubborn",
+        "drift",
+        "missing_cwd",
+        "missing_env",
+    ],
+)
+def test_scoped_codex_keeps_worktree_bridge_and_verifies_publication_limits(
+    tmp_path, monkeypatch, resume, failure
+):
+    tree = tmp_path / "work tree"
+    tree.mkdir()
+    monkeypatch.delenv("STACKOS_WORKSPACE_ROOT", raising=False)
+    monkeypatch.setenv("GH_TOKEN", "fixture")
+    monkeypatch.delenv("GIT_CONFIG_PARAMETERS", raising=False)
+    cli = tmp_path / "codex"
+    cli.write_text(
+        f"""#!{sys.executable}
+import json, os, sys
+from pathlib import Path
+Path("started").touch()
+assert sys.argv[1] == "exec" and "--approve-for-me" in sys.argv
+assert "mcp_servers.stackos.cwd=" + json.dumps(os.getcwd()) in sys.argv
+assert "mcp_servers.stackos.env.STACKOS_WORKSPACE_ROOT=" + json.dumps(os.getcwd()) in sys.argv
+assert "mcp_servers.other.enabled=false" in sys.argv
+assert "mcp_servers.stackos.enabled=false" not in sys.argv
+for name in ("plugins", "apps"):
+    assert sys.argv[sys.argv.index(name) - 1] == "--disable"
+    assert "features." + name + "=false" in sys.argv
+assert os.environ["STACKOS_WORKSPACE_ROOT"] == os.getcwd()
+assert "GH_TOKEN" not in os.environ and os.environ["GH_CONFIG_DIR"] == "/dev/null"
+assert os.environ["GIT_CONFIG_PARAMETERS"].count("='https://'") == 1
+Path(sys.argv[sys.argv.index("-o") + 1]).write_text(json.dumps(dict(summary="checked")))
+print(json.dumps(dict(type="thread.started", thread_id="owned")))
+print(json.dumps(dict(type="turn.completed")))
+"""
+    )
+    cli.chmod(0o755)
+
+    def select(*, unattended):
+        assert unattended == "workspace-write"
+        return str(cli)
+
+    verified = False
+
+    def probe(binary, args, *, cwd, env):
+        nonlocal verified
+        assert binary == str(cli) and cwd == tree
+        assert "GH_TOKEN" not in env and env["GH_CONFIG_DIR"] == "/dev/null"
+        assert "features.plugins=false" in args and "features.apps=false" in args
+        if args[0] == "sandbox":
+            assert verified
+            assert f'mcp_servers.stackos.cwd="{tree}"' in args
+            shown = [f"{k}={v}" for k, v in env.items()]
+            if failure == "masked":
+                shown = [line.replace("GH_CONFIG_DIR=", "OTHER_GH_CONFIG_DIR=") for line in shown]
+            if failure == "credentials":
+                shown.append("GH_TOKEN=restored")
+            return subprocess.CompletedProcess(args, 0, "\n".join(shown), "")
+        assert args[-3:] == ["mcp", "list", "--json"]
+        verified = "mcp_servers.other.enabled=false" in args
+        if verified:
+            assert f'mcp_servers.stackos.cwd="{tree}"' in args
+            assert f'mcp_servers.stackos.env.STACKOS_WORKSPACE_ROOT="{tree}"' in args
+        bridge = codex.resolve_bridge_command(runtime="codex")
+        server = {"type": "stdio", "command": bridge[0], "args": bridge[1:]}
+        if verified and failure != "missing_cwd":
+            server["cwd"] = str(tree)
+        if verified and failure != "missing_env":
+            server["env"] = {"STACKOS_WORKSPACE_ROOT": str(tree)}
+        if failure == "root":
+            server["args"] += ["--workspace-root", str(tmp_path)]
+        if failure == "daemon" or (verified and failure == "drift"):
+            server.setdefault("env", {})["STACKOS_PORT"] = "invalid"
+        row = {"name": "stackos", "enabled": failure != "disabled", "transport": server}
+        other = {"name": "other", "enabled": not verified or failure == "stubborn"}
+        return subprocess.CompletedProcess(args, 0, json.dumps([row, other]), "")
+
+    monkeypatch.setattr(codex, "_select_codex_bin", select)
+    monkeypatch.setattr(codex, "_run_codex", probe)
+    result = run_agent(
+        "codex",
+        tree,
+        "instructions",
+        "work",
+        SCHEMA,
+        resume_thread_id=resume,
+        execution_scope=service.AgentExecutionScope(
+            1, "fixture", "ticket", "worker", 1, "delivery", restrict_publication=True
+        ),
+    )
+    if failure:
+        assert not result.ok and not (tree / "started").exists()
+        expected = {
+            "masked": "GH_CONFIG_DIR",
+            "credentials": "controller credentials",
+            "stubborn": "keeps these MCP servers on",
+        }.get(failure, "StackOS bridge")
+        assert expected in result.error and "GH_TOKEN=restored" not in result.error
+    else:
+        assert result.ok and result.result == {"summary": "checked"}, result.error
+        assert (tree / "started").exists()

@@ -40,6 +40,42 @@ def process_stop_boundary(monkeypatch):
     return control, process, clock
 
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="native macOS process inspection")
+def test_a_managed_group_remains_identifiable_without_ps(monkeypatch):
+    def denied(*args, **kwargs):
+        raise PermissionError("ps")
+
+    monkeypatch.setattr(subprocess, "run", denied)
+    control = ManagedProcessControl()
+    child = control.spawn([sys.executable, "-c", "import time; time.sleep(20)"])
+    try:
+        assert control.identity is not None
+        assert control.identity["started"] == agent_execution.process_started(child.pid)
+        assert control.observe_identity(control.identity) == "surviving_native_owner"
+    finally:
+        control.stop()
+    assert control.observe_identity(control.identity) == "stopped"
+
+
+def test_darwin_native_and_ps_stamps_are_interchangeable(monkeypatch):
+    pid = os.getpid()
+    stamp = "Thu Jan 1 00:00:01 1970"
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(agent_execution, "_darwin_identity", lambda pid: (pid, stamp))
+    identity = ManagedProcessControl._identity(pid)
+    assert identity and identity["started"] == stamp
+    monkeypatch.setattr(agent_execution, "_darwin_identity", lambda pid: None)
+
+    def inspect(command, **kwargs):
+        assert kwargs["env"]["TZ"] == "UTC" and kwargs["env"]["LC_ALL"] == "C"
+        prefix = f" {pid} " if "pgid" in command[-1] else ""
+        return subprocess.CompletedProcess(command, 0, prefix + "Thu Jan  1 00:00:01 1970")
+
+    monkeypatch.setattr(subprocess, "run", inspect)
+    assert agent_execution.process_started(pid) == stamp
+    assert ManagedProcessControl.observe_identity(identity) == "surviving_native_owner"
+
+
 def test_recovered_identity_holds_surviving_child_without_signalling_it():
     control = ManagedProcessControl()
     child = control.spawn(

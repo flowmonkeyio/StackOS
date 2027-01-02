@@ -3,6 +3,7 @@ import type {
   SchemaFinanceQueryInput,
   SchemaFinanceSnapshotOut,
 } from '@/api'
+import { randomUUID } from '@/lib/uuid'
 
 export type FinanceQuery = Pick<
   SchemaFinanceQueryInput,
@@ -200,7 +201,7 @@ export function comparisonWindow(
   return { start: a, end: b, clamped }
 }
 export function newIntentId(): string {
-  return `console-${crypto.randomUUID()}`
+  return `console-${randomUUID()}`
 }
 export function contentBlob(base64: string, mime: string): Blob {
   const decoded = atob(base64)

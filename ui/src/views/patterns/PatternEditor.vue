@@ -6,6 +6,7 @@ import { UiButton, UiCallout, UiDialog, UiFormField, UiIcon, UiInput, UiTextarea
 import type { PatternDraft, usePatterns } from '@/composables/usePatterns'
 import { ApiError, formatApiError } from '@/lib/client'
 import { copyTextToClipboard } from '@/lib/clipboard'
+import { randomUUID } from '@/lib/uuid'
 
 const props = defineProps<{
   entry: SchemaPatternDetail | null
@@ -22,7 +23,7 @@ const emit = defineEmits<{
 const title = computed(() => props.missing ? 'Unsaved draft' : props.entry ? 'Edit pattern' : 'Add pattern')
 const original = props.entry
 const initial = {
-  key: original?.key ?? `pattern-${crypto.randomUUID()}`,
+  key: original?.key ?? `pattern-${randomUUID()}`,
   title: original?.title ?? '',
   summary: original?.summary ?? '',
   body: original?.body ?? '',

@@ -1,6 +1,7 @@
 import { computed, ref, type Ref } from 'vue'
 import { ApiError } from '@/lib/client'
 import { placeTask, reorderTask, saveTaskPriority, type TaskPlacementIntent, type TaskPriorityIntent, type TaskReorderIntent } from '@/lib/stackos/taskBoard'
+import { randomUUID } from '@/lib/uuid'
 import type { TrackerTask } from '@/lib/task-tracker/types'
 import { taskDeliveryState } from '@/lib/task-tracker/delivery'
 import type { TaskProgressRow } from './viewTypes'
@@ -77,7 +78,7 @@ export function useTaskBoardEdits(options: {
     const projectId = options.projectId.value
     const base = {
       project_id: projectId, task_key: row.key, expected_status: row.task.status,
-      expected_updated_at: row.task.updated_at, idempotency_key: crypto.randomUUID(),
+      expected_updated_at: row.task.updated_at, idempotency_key: randomUUID(),
     }
     // Each explicit edit has one snapshot and idempotency key. A failed save
     // refreshes the Board before the user makes another edit.

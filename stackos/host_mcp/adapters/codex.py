@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import sys
 from collections.abc import Callable, Iterator, Sequence
@@ -16,6 +17,8 @@ from stackos.host_mcp.adapters.codex_accounts import CodexAccounts
 from stackos.host_mcp.agent_execution import InvocationCancelled, ManagedProcessControl
 from stackos.host_mcp.bridge import (
     MCP_SERVER_NAME,
+    WORKSPACE_ROOT_ENV,
+    _bridge_context,
     command_from_output_row,
     command_line_mentions,
     command_matches,
@@ -24,7 +27,12 @@ from stackos.host_mcp.bridge import (
     resolve_bridge_command,
     token_preflight,
 )
-from stackos.host_mcp.discovery import iter_cli_bins, resolve_cli_bins, subprocess_env_for_cli
+from stackos.host_mcp.discovery import (
+    CONTROLLER_SECRET_ENV_KEYS,
+    iter_cli_bins,
+    subprocess_env_for_cli,
+    unattended_env,
+)
 from stackos.host_mcp.result import (
     AgentRunResult,
     AgentSandbox,
@@ -120,22 +128,50 @@ def run_agent(
     mcp_config_ref: dict[str, str] | None = None,
     native_settings: dict[str, Any] | None = None,
     process_control: ManagedProcessControl | None = None,
+    unattended: bool = False,
 ) -> AgentRunResult:
     """Run supplied instructions in a new or explicitly selected native thread."""
     if not instructions.strip():
         return AgentRunResult(None, error="Project-agent instructions must not be empty.")
 
-    codex_bin = _select_codex_bin()
+    sandbox = native_agent_sandbox(sandbox, native_settings or {})
+    publication_root = process_control.publication_root if process_control else None
+    fenced = publication_root is not None or unattended
+    codex_bin = _select_codex_bin(unattended=sandbox) if fenced else _select_codex_bin()
     if codex_bin is None:
+        if fenced:
+            required = "--approve-for-me" if sandbox == "workspace-write" else "--sandbox"
+            return AgentRunResult(
+                None,
+                error=f"No usable Codex CLI supports direct sandbox commands and exec {required}. "
+                "Check the installed CLI and STACKOS_CODEX_BIN.",
+            )
         return AgentRunResult(None, error="No usable Codex CLI was found by host discovery.")
     try:
-        overrides = (
-            task_mcp_overrides(project_dir, mcp_config_ref, codex_bin=codex_bin)[1]
-            if mcp_config_ref is not None
-            else []
-        )
-        overrides += native_agent_overrides(native_settings or {})
-        sandbox = native_agent_sandbox(sandbox, native_settings or {})
+        if unattended and mcp_config_ref is not None:
+            raise ValueError("An unattended run cannot have an MCP route.")
+        overrides = [
+            *(
+                task_mcp_overrides(project_dir, mcp_config_ref, codex_bin=codex_bin)[1]
+                if mcp_config_ref is not None
+                else []
+            ),
+            *native_agent_overrides(native_settings or {}),
+        ]
+        env = subprocess_env_for_cli(codex_bin)
+        if fenced:
+            if publication_root is not None and process_control is not None:
+                if publication_root.resolve() != project_dir:
+                    raise ValueError("Codex publication controls target another directory")
+                # Probes and spawn independently fence the original environment, exactly once.
+                env[WORKSPACE_ROOT_ENV] = str(project_dir)
+                probe_env = process_control.launch_env(env)
+            else:
+                env = probe_env = unattended_env(env, project_dir)
+            overrides = isolated_mcp_overrides(
+                project_dir, codex_bin, overrides, env=probe_env, keep_stackos=not unattended
+            )
+            _require_shell_env(project_dir, codex_bin, probe_env, overrides)
     except ValueError as error:
         return AgentRunResult(None, error=str(error))
     return _exec_agent(
@@ -151,9 +187,9 @@ def run_agent(
         resume_thread_id=resume_thread_id,
         on_session=on_session,
         process_control=process_control,
-        env=subprocess_env_for_cli(codex_bin),
+        env=env,
         inherited=(),
-        private_diagnostics=mcp_config_ref is not None,
+        private_diagnostics=mcp_config_ref is not None or publication_root is not None,
     )
 
 
@@ -352,7 +388,10 @@ def _exec_agent(
                 # No final is expected after a positively identified cancellation.
                 # Keep the native cause/exit/usage; this remains an unsuccessful call.
                 return AgentRunResult(
-                    exit_code, thread_id=thread_id, usage=usage, error=execution_error
+                    exit_code,
+                    thread_id=thread_id,
+                    usage=usage,
+                    error=execution_error,
                 )
             if private_diagnostics:
                 return AgentRunResult(
@@ -460,6 +499,133 @@ def native_agent_overrides(settings: dict[str, Any]) -> list[str]:
         if key != "sandbox_mode":
             append(key, value)
     return overrides
+
+
+_MCP_NAME = re.compile(r"[A-Za-z0-9_-]+\Z")
+
+
+def isolated_mcp_overrides(
+    project_dir: Path,
+    codex_bin: str,
+    base_overrides: Sequence[str] = (),
+    *,
+    env: dict[str, str] | None = None,
+    keep_stackos: bool = False,
+) -> list[str]:
+    """Disable unrelated servers and verify effective settings before native launch.
+
+    Native configuration layers are merged, so an empty mcp_servers table changes nothing.
+    Plugin and app servers cannot be named in an override, so both `--disable` and `-c` layers
+    turn those features off after native_agent_overrides.
+    """
+    overrides = [
+        *base_overrides,
+        "--disable",
+        "plugins",
+        "--disable",
+        "apps",
+        "-c",
+        "features.plugins=false",
+        "-c",
+        "features.apps=false",
+    ]
+    names: list[str] = []
+    for verify in (False, True):
+        arguments = [*overrides, "--cd", str(project_dir), "mcp", "list", "--json"]
+        result = _run_codex(codex_bin, arguments, cwd=project_dir, env=env)
+        try:
+            rows = json.loads(result.stdout)
+            if result.returncode or not isinstance(rows, list):
+                raise ValueError
+            names = []
+            for row in rows:
+                name = row["name"]
+                if not isinstance(name, str) or not name or not isinstance(row["enabled"], bool):
+                    raise ValueError
+                if row["enabled"] and not (keep_stackos and name == MCP_SERVER_NAME):
+                    names.append(name)
+        except (ValueError, TypeError, KeyError):
+            raise ValueError(
+                "Codex did not list its MCP servers, so none can be ruled out"
+            ) from None
+        if keep_stackos:
+            route = _workspace_route(project_dir, rows, require_pins=verify)
+            if not verify:
+                overrides += route
+        if verify:
+            break
+        if not names and not keep_stackos:
+            return overrides
+        if bad := next((n for n in names if not _MCP_NAME.fullmatch(n)), None):
+            raise ValueError(f"Codex MCP server {bad!r} cannot be switched off on the command line")
+        overrides += [arg for n in names for arg in ("-c", f"mcp_servers.{n}.enabled=false")]
+    if names:
+        raise ValueError(f"Codex keeps these MCP servers on: {', '.join(names)}")
+    return overrides
+
+
+def _workspace_route(root: Path, rows: list[dict[str, Any]], *, require_pins: bool) -> list[str]:
+    """Verify the effective StackOS bridge and pin it to this checkout."""
+    try:
+        (row,) = (r for r in rows if r["name"] == MCP_SERVER_NAME)
+        server = row["transport"]
+        if row["enabled"] is not True or server["type"] != "stdio":
+            raise ValueError
+        command = [server["command"], *server["args"]]
+        actual = _bridge_context(command)
+        expected = _bridge_context(resolve_bridge_command(runtime=HOST_KEY))
+        if not actual or not expected:
+            raise ValueError
+        settings = actual[1]
+        server_env = server.get("env") or {}
+        pins = (server.get("cwd"), server_env.get(WORKSPACE_ROOT_ENV))
+        if require_pins and pins != (str(root), str(root)):
+            raise ValueError
+        if any(
+            value is not None and (not Path(value).is_absolute() or Path(value).resolve() != root)
+            for value in (settings["--workspace-root"], *pins)
+        ):
+            raise ValueError
+        for key in ("--runtime", "--host", "--port", "--data-dir", "--state-dir"):
+            var = "STACKOS_" + key[2:].replace("-", "_").upper()
+            if (
+                settings[key] != expected[1][key]
+                or server_env.get(var, settings[key]) != settings[key]
+            ):
+                raise ValueError
+    except (ValueError, OSError, RuntimeError, KeyError, TypeError, AttributeError):
+        raise ValueError(
+            "Codex requires an enabled StackOS bridge for the selected worktree and daemon"
+        ) from None
+    return [
+        "-c",
+        f"mcp_servers.{MCP_SERVER_NAME}.cwd={json.dumps(str(root))}",
+        "-c",
+        f"mcp_servers.{MCP_SERVER_NAME}.env.{WORKSPACE_ROOT_ENV}={json.dumps(str(root))}",
+    ]
+
+
+def _require_shell_env(
+    project_dir: Path, codex_bin: str, env: dict[str, str], overrides: Sequence[str] = ()
+) -> None:
+    """Refuse a shell_environment_policy that hides the push and sign-in limits.
+
+    `codex sandbox --cd` requires `--permission-profile` in 0.180.0; `cwd` selects the project
+    config stack while `overrides` layers the effective flags onto the sandboxed probe.
+    """
+    root = project_dir.resolve()
+    shown = _run_codex(codex_bin, ["sandbox", *overrides, "--", "/usr/bin/env"], cwd=root, env=env)
+    if shown.returncode:
+        raise ValueError(f"Codex cannot run a sandboxed command: {shown.stderr.strip()[-300:]}")
+    names = ("GH_CONFIG_DIR", "GLAB_CONFIG_DIR", "GIT_CONFIG_PARAMETERS")
+    lines = set(shown.stdout.splitlines())
+    if any(line.partition("=")[0].upper() in CONTROLLER_SECRET_ENV_KEYS for line in lines):
+        raise ValueError("Codex shell_environment_policy restored controller credentials")
+    if missing := [name for name in names if f"{name}={env[name]}" not in lines]:
+        raise ValueError(
+            f"Codex does not pass {', '.join(missing)} to its commands, so pushes could not be "
+            "refused. Review shell_environment_policy in the Codex configuration."
+        )
 
 
 def task_mcp_overrides(
@@ -757,10 +923,11 @@ def _iter_codex_bins(codex_bin: str | None = None) -> Iterator[str]:
         "codex",
         explicit=codex_bin,
         env_var=CODEX_BIN_ENV,
-        preferred_candidates=(MACOS_CHATGPT_BUNDLE_CANDIDATES if sys.platform == "darwin" else ()),
         common_candidates=COMMON_CODEX_CLI_CANDIDATES,
         app_bundle_candidates=(
-            MACOS_CODEX_APP_BUNDLE_CANDIDATES if sys.platform == "darwin" else ()
+            MACOS_CHATGPT_BUNDLE_CANDIDATES + MACOS_CODEX_APP_BUNDLE_CANDIDATES
+            if sys.platform == "darwin"
+            else ()
         ),
     )
 
@@ -776,23 +943,21 @@ accounts = CodexAccounts(resolve_codex_bin)
 
 
 def resolve_codex_bins(codex_bin: str | None = None) -> list[str]:
-    return resolve_cli_bins(
-        "codex",
-        explicit=codex_bin,
-        env_var=CODEX_BIN_ENV,
-        preferred_candidates=(MACOS_CHATGPT_BUNDLE_CANDIDATES if sys.platform == "darwin" else ()),
-        common_candidates=COMMON_CODEX_CLI_CANDIDATES,
-        app_bundle_candidates=(
-            MACOS_CODEX_APP_BUNDLE_CANDIDATES if sys.platform == "darwin" else ()
-        ),
-    )
+    return list(_iter_codex_bins(codex_bin))
 
 
 _DEFAULT_RESOLVE_CODEX_BINS = resolve_codex_bins
 
 
-def _select_codex_bin() -> str | None:
-    """Return the first preferred Codex executable whose MCP surface responds."""
+def unattended_cli(sandbox: AgentSandbox, live: bool = False) -> str | None:
+    """Only live discovery probes MCP. Launch verifies the actual project sandbox."""
+    return _select_codex_bin(unattended=sandbox, check_mcp=live)
+
+
+def _select_codex_bin(
+    *, unattended: AgentSandbox | None = None, check_mcp: bool = True
+) -> str | None:
+    """Discover one compatible CLI before checking any project-specific permissions."""
 
     candidates = (
         _iter_codex_bins()
@@ -800,13 +965,33 @@ def _select_codex_bin() -> str | None:
         else resolve_codex_bins()
     )
     for candidate in candidates:
-        if _run_codex(candidate, ["mcp", "list"]).returncode == 0:
-            return candidate
+        if check_mcp and _run_codex(candidate, ["mcp", "list"]).returncode != 0:
+            continue
+        if unattended:
+            # Older bundles expose MCP but require a platform subcommand and lack
+            # automatic approval review. Do not relax policy or switch after launch.
+            probe = _run_codex(candidate, ["sandbox", "--help"])
+            if probe.returncode or not any(
+                line.startswith("Usage:") and "[COMMAND]..." in line
+                for line in probe.stdout.splitlines()
+            ):
+                continue
+            option = "--approve-for-me" if unattended == "workspace-write" else "--sandbox"
+            execution = _run_codex(candidate, ["exec", "--help"])
+            if execution.returncode or not re.search(
+                rf"(?:^|[\s,]){re.escape(option)}(?:$|[\s=,])", execution.stdout
+            ):
+                continue
+        return candidate
     return None
 
 
 def _run_codex(
-    codex_bin: str, args: Sequence[str], *, cwd: Path | None = None
+    codex_bin: str,
+    args: Sequence[str],
+    *,
+    cwd: Path | None = None,
+    env: dict[str, str] | None = None,
 ) -> subprocess.CompletedProcess[str]:
     try:
         return subprocess.run(
@@ -816,7 +1001,7 @@ def _run_codex(
             text=True,
             check=False,
             timeout=20,
-            env=subprocess_env_for_cli(codex_bin),
+            env=subprocess_env_for_cli(codex_bin) if env is None else env,
         )
     except subprocess.TimeoutExpired as exc:
         return subprocess.CompletedProcess(

@@ -128,6 +128,8 @@ class AgentRunResult:
     usage: dict[str, Any] | None = None
     model_observation: ModelObservation | None = None
     diagnostics: list[NativeDiagnostic] = field(default_factory=list)
+    # Absolute Unix seconds from a native quota rejection, never from agent text.
+    quota_reset_at: int | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "diagnostics", normalize_native_diagnostics(self.diagnostics))

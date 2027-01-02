@@ -28,6 +28,7 @@ import { ApiError, apiFetch, formatApiError } from '@/lib/client'
 import { createProjectRequestGate } from '@/lib/stackos/projectRequestGate'
 import { callOperation } from '@/lib/operations'
 import { isProjectPluginEnabled } from '@/lib/stackos/pluginPage'
+import { randomUUID } from '@/lib/uuid'
 
 /** Safe projection of one project-authorized Telegram Account session. */
 export type TelegramAccountSessionStatus = SchemaAccountSessionOut
@@ -219,7 +220,7 @@ export const useStackOsCatalogStore = defineStore('stackosCatalog', () => {
         actions.value = actions.value.filter(row => row.plugin_slug !== slug)
       }
       for (const [slug, id] of enabled) {
-        if (!pluginScopes.has(slug)) pluginScopes.set(slug, { id, scopeId: crypto.randomUUID() })
+        if (!pluginScopes.has(slug)) pluginScopes.set(slug, { id, scopeId: randomUUID() })
       }
       plugins.value = pluginRows
       pluginProjectId.value = projectId

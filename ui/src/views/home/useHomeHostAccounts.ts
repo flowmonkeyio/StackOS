@@ -1,6 +1,7 @@
 import { onBeforeUnmount, ref } from 'vue'
 import { callOperation } from '@/lib/operations'
 import { ApiError, formatApiError } from '@/lib/client'
+import { randomUUID } from '@/lib/uuid'
 import { useToastsStore } from '@/stores/toasts'
 import { useHomeSubscriptions } from './useHomeSubscriptions'
 
@@ -290,7 +291,7 @@ export function useHomeHostAccounts(canAdopt: (host: string) => boolean) {
       }
       if (!current()) return
       const result = await callOperation<Envelope<Enrollment>>('hostMcp.addAccount', {
-        host_key: host, enrollment_ref: crypto.randomUUID(),
+        host_key: host, enrollment_ref: randomUUID(),
       })
       if (!current()) return
       enrollment.value = { host, value: result.data }
